@@ -66,6 +66,7 @@ namespace VolumetricAsteroids.Core
             if (_d.Length < _s * _s * _s) _d = new double[_s * _s * _s];
             ChunkCoord c = key.Coord;
             bool edits = _field.HasEditsNear(key.Level, c) || border && _field.HasEditsNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1));
+            if (!edits && !Possible(key)) return null;
             _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d);
             int top = border ? N : N - 1;
             for (int z = 0; z <= top; z++)
@@ -80,6 +81,22 @@ namespace VolumetricAsteroids.Core
             if (_tris.Count == 0) return null;
             Project(edits);
             return Finish(surface);
+        }
+
+        // Bounds of small parts are much tighter than the whole node's, and far cheaper than sampling it.
+        private bool Possible(LodKey key)
+        {
+            double voxel = _field.VoxelSize * (1 << key.Level), part = voxel * (_s - 1) / 4, q = _field.VoxelSize / DensityField.PerVoxel;
+            for (int z = 0; z < 4; z++)
+                for (int y = 0; y < 4; y++)
+                    for (int x = 0; x < 4; x++)
+                    {
+                        var c = new Double3(((double)key.Coord.X * N + _first) * voxel + (x + 0.5) * part, ((double)key.Coord.Y * N + _first) * voxel + (y + 0.5) * part, ((double)key.Coord.Z * N + _first) * voxel + (z + 0.5) * part);
+                        // reaches one cell into the next part, so that every cell's corners are within one part
+                        Interval i = _field.Shape.Bound(c, (part * 0.5 + voxel) * 1.7320508075688772 * 1.000001);
+                        if (i.Lo <= q && i.Hi >= -q) return true;
+                    }
+            return false;
         }
 
         private double At(int x, int y, int z) => _d[((z - _first) * _s + y - _first) * _s + x - _first];

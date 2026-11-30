@@ -7,3 +7,7 @@
 - Measured every asteroid class in both games (`docs/ASTEROID_CLASSES.md`).
 - Core: density field, shape recipes, surface-nets mesher and digs, with unit tests; same result in both games.
 - Physics spike in both games. Collision will be a kinematic shell (`docs/PHYSICS_SPIKE.md`).
+- Asteroids are drawn from their density field, in several levels of detail, with the game's own asteroid material
+  (`docs/RENDERING.md`). Stock's asteroid stays visible if anything fails. Stock colliders are still in use.
+- Settings file, with full detail around every loaded craft as an option (off by default).
+- Shader source for a later bundle build, never compiled.

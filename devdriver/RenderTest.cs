@@ -38,9 +38,10 @@ namespace VolumetricAsteroidsDev
             yield return EnterFlight("render", () => new[] { ProtoVessel.CreatePartNode("probeCoreCube", NewPartId()) });
             FlightGlobals.ActiveVessel.vesselRanges.orbit.load = 20000; // and the rocks', below
             GameEvents.onHideUI.Fire();
+            QualitySettings.vSyncCount = 0; Application.targetFrameRate = -1;
             _rt = new RenderTexture(W, H, 24);
             _read = new Texture2D(W, H, TextureFormat.RGB24, false);
-            foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "fallback", "save" })
+            foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "fallback", "save", "material" })
                 if (Want(t)) yield return Guarded(Test(t), t);
             _done = true;
         }
@@ -62,6 +63,7 @@ namespace VolumetricAsteroidsDev
                     yield return Spawn(UntrackedObjectClass.H, 20017, 1, 1000);
                     Check(_m.RecipeName == "devHuge" && _m.Extent > 2000, "recipe " + _m.RecipeName + ", reaches " + S(_m.Extent) + " m, voxel " + S(_m.Field.VoxelSize));
                     yield return Approach(t, 2500); yield return Toggle(t); break;
+                case "material": yield return MaterialTrial(); break;
                 case "fallback": yield return Fallback(); break;
                 case "save": yield return SaveLoad(); break;
             }
@@ -114,9 +116,13 @@ namespace VolumetricAsteroidsDev
 
         private IEnumerator Settle()
         {
-            yield return null; yield return null;
-            yield return Until(() => !_m.Surface.Busy, 120, "detail to settle");
-            yield return null;
+            // a set can finish for an older viewpoint: wait until nothing starts for some frames
+            for (int calm = 0; calm < 4;)
+            {
+                yield return Until(() => !_m.Surface.Busy, 120, "detail to settle");
+                yield return null;
+                calm = _m.Surface.Busy ? 0 : calm + 1;
+            }
         }
 
         private IEnumerator Shot(string name)
@@ -213,6 +219,92 @@ namespace VolumetricAsteroidsDev
             _rock.rootPart.SetHighlight(false, false); _rock.rootPart.SetHighlightDefault();
             Check(lit > noise * 3 + 200, t + " highlight changes the screen: " + lit + " px, " + noise + " without");
         }
+
+        private IEnumerator MaterialTrial()
+        {
+            yield return Spawn(UntrackedObjectClass.E, 20014);
+            yield return Highlight("ours");
+            _m.Surface.gameObject.SetActive(false); _m.enabled = false; _m.StockRenderer.enabled = true;
+            yield return Highlight("stock's mesh");
+            _m.StockRenderer.enabled = false; _m.enabled = true; _m.Surface.gameObject.SetActive(true);
+            yield return Cavity("trial");
+            Vector3 dir = _cavityDir; float ground = _cavityGround, deep = _cavityDeep;
+            Place(dir * (ground - deep * 0.35f), dir * (ground - deep));
+            yield return Settle();
+            var lamp = new GameObject("lamp").AddComponent<Light>();
+            lamp.range = 30; lamp.transform.position = Frame.TransformPoint(dir * (ground - deep * 0.35f)) ;
+            Trace("NOTE ambient " + RenderSettings.ambientMode + " " + RenderSettings.ambientLight + " x" + RenderSettings.ambientIntensity);
+            var metre = _m.Surface.GetComponentsInChildren<MeshFilter>().Where(f => f.GetComponent<MeshRenderer>().enabled).ToList();
+            var uv = metre.Select(f => f.sharedMesh.uv).ToList();
+            for (int trial = 0; trial < 6; trial++)
+            {
+                for (int k = 0; k < metre.Count; k++)
+                {
+                    Mesh mesh = metre[k].sharedMesh;
+                    byte g = (byte)new[] { 64, 255, 255, 255, 255, 128 }[trial];
+                    mesh.colors32 = Enumerable.Repeat(new Color32(g, g, g, 255), mesh.vertexCount).ToArray();
+                    mesh.uv = uv[k].Select(u => new Vector2(trial == 2 ? 0 : u.x, trial == 3 ? 0.7f : trial == 4 ? 0.3f : u.y)).ToArray();
+                }
+                foreach (float power in new[] { 0f, 1f })
+                {
+                    lamp.intensity = power;
+                    Color32[] p = Render();
+                    Trace("NOTE trial " + trial + " lamp " + power + " mean " + S(Math.Round(p.Average(c => (c.r + c.g + c.b) / 3.0), 2)) + " max " + p.Max(c => c.g) + " background " + p.Count(Bg));
+                }
+                if (trial == 1 || trial == 3) yield return Shot("trial" + trial);
+            }
+            Destroy(lamp.gameObject);
+            _rock.Die(); yield return new WaitForSecondsRealtime(1);
+
+            yield return Spawn(UntrackedObjectClass.H, 20017, 1, 1000);
+            Material m = _m.Surface.GetComponentInChildren<MeshRenderer>().sharedMaterial;
+            dir = Sunny(); ground = (float)SurfaceAlong(dir);
+            Place(dir * (ground + 8), dir * (ground - 6) + Vector3.Cross(dir, Vector3.up).normalized * 14);
+            yield return Settle();
+            float near = m.GetFloat("_lowNearTiling"), steep = m.GetFloat("_steepNearTiling"), far = m.GetFloat("_lowMultiFactor"), steepFar = m.GetFloat("_steepTiling");
+            foreach (float k in new[] { 1f, 8f, 32f, 128f })
+            {
+                m.SetFloat("_lowNearTiling", near * k); m.SetFloat("_steepNearTiling", steep * k);
+                yield return Shot("tiling" + k);
+                Color32[] p = Render();
+                double edge = 0; for (int i = 1; i < p.Length; i++) edge += Math.Abs(p[i].g - p[i - 1].g);
+                Trace("NOTE tiling x" + k + ": mean step between pixels " + S(Math.Round(edge / p.Length, 3)));
+            }
+            m.SetFloat("_lowNearTiling", near); m.SetFloat("_steepNearTiling", steep);
+            // where mesh origins change, 500 m off an axis plane
+            Vector3 d = new Vector3(Mathf.Abs(dir.x) < 0.9f && Mathf.Abs(dir.x) > 0.1f ? dir.x : 0.5f, dir.y, dir.z).normalized;
+            for (int i = 0; i < 20; i++) { float g2 = (float)SurfaceAlong(d); float x = Mathf.Sign(d.x) * 500 / g2; Vector2 yz = new Vector2(d.y, d.z).normalized * Mathf.Sqrt(1 - x * x); d = new Vector3(x, yz.x, yz.y); }
+            float h = (float)SurfaceAlong(d);
+            Place(d * (h + 25), d * h);
+            yield return Settle();
+            Trace("NOTE origins in view: " + string.Join(" ", _m.Surface.GetComponentsInChildren<MeshRenderer>().Where(r => r.enabled && (r.bounds.center - Frame.TransformPoint(d * h)).magnitude < 25).Select(r => r.transform.localPosition.ToString()).Distinct()));
+            yield return Shot("origin-border");
+            m.SetFloat("_lowNearTiling", near * 8); m.SetFloat("_steepNearTiling", steep * 8);
+            yield return Shot("origin-border8");
+            m.SetFloat("_lowNearTiling", near); m.SetFloat("_steepNearTiling", steep);
+        }
+
+        private Vector3 _cavityDir; private float _cavityGround, _cavityDeep;
+
+        private IEnumerator Highlight(string t)
+        {
+            Look(Sunny(), (float)_m.Extent * 2.2f);
+            if (t == "ours") yield return Settle();
+            yield return new WaitForSecondsRealtime(1);
+            yield return Grab(); int before = Green(_grab);
+            _rock.rootPart.RefreshHighlighter();
+            _rock.rootPart.highlightType = Part.HighlightType.AlwaysOn; _rock.rootPart.SetHighlightColor(Color.green); _rock.rootPart.SetHighlight(true, false);
+            yield return new WaitForSecondsRealtime(1);
+            yield return Grab(); int on = Green(_grab);
+            yield return Shot("highlight-" + t.Replace("'", "").Replace(' ', '-'));
+            _rock.rootPart.SetHighlight(false, false); _rock.rootPart.SetHighlightDefault();
+            yield return new WaitForSecondsRealtime(1);
+            Trace("NOTE highlight, " + t + ": green pixels " + before + " -> " + on + "; edge highlighting setting " + GameSettings.INFLIGHT_HIGHLIGHT + " " + GameSettings.PART_HIGHLIGHTER_BRIGHTNESSFACTOR);
+            _green = on - before;
+        }
+        private int _green;
+
+        private static int Green(Color32[] p) => p.Count(c => c.g > 60 && c.g > c.r * 1.6f && c.g > c.b * 1.6f);
 
         private Color32[] _grab;
         private IEnumerator Grab()
@@ -352,6 +444,7 @@ namespace VolumetricAsteroidsDev
             float ground = (float)SurfaceAlong(dir), deep = Mathf.Min(16, ground * 0.75f), w = Mathf.Min(3.5f, ground * 0.2f);
             Double3 D(Vector3 v) => new Double3(v.x, v.y, v.z);
             Vector3 mouth = dir * (ground + 2), end = dir * (ground - deep);
+            _cavityDir = dir; _cavityGround = ground; _cavityDeep = deep;
             _m.Field.Dig(new DigCapsule(D(mouth), D(end), w));
             _m.Field.Dig(new DigCapsule(D(end), D(end + side * deep * 0.3f), w * 1.2f));
             _m.Surface.Refresh();

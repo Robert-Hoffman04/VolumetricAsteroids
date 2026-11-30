@@ -10,7 +10,8 @@ ref-decomp/
 deploy/
 runs/
 dist/
-unity/*/Library/
-unity/*/Temp/
+unity/Library/
+unity/Temp/
+unity/Bundles/
 # test instances: state, prefixes and local paths
 /instances/

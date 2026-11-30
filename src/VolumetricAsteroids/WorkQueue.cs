@@ -17,7 +17,7 @@ namespace VolumetricAsteroids
                 if (!_started)
                 {
                     _started = true;
-                    int n = Settings.Workers > 0 ? Settings.Workers : Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
+                    int n = Settings.Workers > 0 ? Settings.Workers : Math.Max(1, Math.Min(8, Environment.ProcessorCount / 2));
                     for (int i = 0; i < n; i++)
                         new Thread(Loop) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "VolumetricAsteroids " + i }.Start();
                 }

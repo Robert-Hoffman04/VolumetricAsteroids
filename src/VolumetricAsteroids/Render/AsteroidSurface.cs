@@ -276,6 +276,7 @@ namespace VolumetricAsteroids
             bool first = !Ready;
             var next = new Dictionary<LodKey, Piece>(r.Wanted.Count);
             int pieces = 0, triangles = 0;
+            bool changed = r.Missing > 0 || r.Wanted.Count != _shown.Count;
             foreach (LodKey k in r.Wanted)
             {
                 if (!r.New.TryGetValue(k, out Piece p)) p = _shown[k];
@@ -290,9 +291,9 @@ namespace VolumetricAsteroids
                 Recycle(old.Value);
             }
             _shown = next; _request = null; SwapPending = false;
-            Pieces = pieces; Triangles = triangles; Swaps++;
+            Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
-            if (_part != null) _part.RefreshHighlighter(); // its outline covers whichever renderers exist
+            if (changed && _part != null) _part.RefreshHighlighter(); // its outline covers whichever renderers exist
             LastBuildMs = r.Age.Elapsed.TotalMilliseconds;
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
             Swapped?.Invoke();
