@@ -114,6 +114,8 @@ VOLUMETRIC_ASTEROID_SHAPE          // illustrative; the final schema is an M1 ta
   fewer, better-shaped triangles, which helps colliders. One-sample overlap between chunks avoids seams.
 - **Scheduling:** re-mesh only edited chunks, nearest first, with a main-thread upload budget of 2 ms per frame.
 - **Distance:** beyond about 2 asteroid radii, draw one low-detail mesh. Undamaged asteroids use stock's mesh there.
+- **Detail never affects collision** (§6). Because a distant craft on low-detail terrain can look sunk in or floating, full
+  visual detail can also be drawn around every loaded craft. This may cost a lot of performance, so it is a toggle.
 - **Material:** triplanar rock, so cave walls need no UVs, with a darker interior. Must also
   support stock's glowing secondary asteroids, part highlighting and Deferred.
 - **Darkness:** interiors need real shadows; a depth-based ambient term darkens caves. Lights and helmet lamps must work.
@@ -138,6 +140,12 @@ M1 builds both as a spike, in both games, and the numbers decide. The winner mus
   handled);
 - floating-origin shifts, time warp and vessel switching leave contacts intact;
 - raycasts still resolve to the asteroid's part.
+
+**Collision is independent of visual detail.** Colliders are always built from the full-resolution field at the asteroid's
+fixed voxel size, never from a lower-detail mesh, and never change resolution with distance or asteroid size. The same chunk
+with the same edits always gives an identical collider, in both games. Streaming decides only whether a collider exists, and
+follows every loaded rigidbody, not the camera or the active vessel. A collider is never swapped or removed under something
+touching it, except by digging. Otherwise parts would break or bounce.
 
 Either way, colliders exist only near loaded rigidbodies (about 30 m, predicted by velocity). Physics baking runs off the
 main thread where the game allows it (`COMPATIBILITY.md`). A craft with an unbaked wall ahead is a hard bug: the nearest
