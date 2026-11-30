@@ -18,7 +18,6 @@ namespace VolumetricAsteroids
             public LodSurface Surface;
             public ShapeNode Resolved;
             public double Extent, Ms;
-            public MassShape Mass;
             public DugVolume Volume;
             public double StartScale = 1;
             public EditTree Edits;         // what was saved, or null
@@ -290,7 +289,8 @@ namespace VolumetricAsteroids
             _restGoal = _volume.Rest(edits).Unit;
             if (!_restSet) { _rest = _restGoal; _restSet = true; }
             _centreGoal = AsteroidCollision.V(_restGoal.Centre);
-            _hasGoal = _restMoving = true;
+            _hasGoal = !TestCentre.HasValue;
+            _restMoving = true;
         }
 
         // A little in every step and only with physics: see docs/MASS.md.
@@ -408,7 +408,6 @@ namespace VolumetricAsteroids
                     }
                 }
                 else ShapeExtent.Heights(shape, plan.Extent, 1000, out s.LowestRadius, out s.HighestRadius);
-                plan.Mass = MassShape.Of(shape, plan.Extent);
                 plan.Volume = new DugVolume(field, plan.Extent);
                 plan.Volume.Removed(field.Edits);
                 if (scale && shape.Resolved.Get("name") != ShapeRecipe.Default.Name)
@@ -459,10 +458,15 @@ namespace VolumetricAsteroids
                 _edits = edits;
                 _stale = true; _change++; _changed = Time.realtimeSinceStartup;
             };
-            _mass = plan.Mass;
-            _restGoal = _rest = _volume.Original.Unit;
-            _restSet = true;
-            if (plan.Edits != null) { _restSet = false; AimAt(plan.Edits); _mass = MassShape.Of(_rest); }
+            _restSet = false;
+            AimAt(plan.Surface.Field.Edits);
+            _mass = MassShape.Of(_rest);
+            // at once only where nothing would notice; otherwise MoveCentre takes it there
+            if (!_hasCentre && !TestCentre.HasValue && vessel.packed && !NearOpening())
+            {
+                part.CoMOffset = _centre = _centreGoal;
+                _hasCentre = true;
+            }
             _phase = Phase.Surfacing;
         }
 

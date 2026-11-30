@@ -28,7 +28,9 @@ namespace VolumetricAsteroidsDev
             ModuleAsteroidInfo info = Info;
             double mass0 = info.currentMassVal, limit0 = info.massThresholdVal, v0 = _m.Volume.Original.V;
             var pa = _rock.GetComponentInChildren<PAsteroid>();
-            Check(_m.Share == 1 && _rock.CoMOffset == Vector3.zero && Near(mass0, pa.volume * _rock.FindModuleImplementing<ModuleAsteroid>().density, 1e-5),
+            // a craft is near, so the centre may still be on its way
+            for (int i = 0; i < 40 && !_m.CentreSettled; i++) yield return Steps(50);
+            Check(_m.Share == 1 && (_rock.CoMOffset - _m.CentreGoal).magnitude < 1e-3f && Near(mass0, pa.volume * _rock.FindModuleImplementing<ModuleAsteroid>().density, 1e-5),
                 "M undug: mass " + G(mass0) + " limit " + G(limit0) + " volume " + F(v0) + ", stock's " + F(pa.volume) + ", recipe " + _m.RecipeName);
 
             // a ball deep inside

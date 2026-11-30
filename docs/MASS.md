@@ -11,8 +11,9 @@
 - **Starting mass.** A recipe other than `stock` multiplies both values once by its volume against the stock shape's. Rocks that already have a
   mass in the save, or were opened by an earlier build, keep theirs.
 - **Dug away.** At least 0.001 of the rock's mass stays, so the limit never gets to zero (the game would choose a new one).
-- **Centre and inertia.** Undug rocks keep stock's centre. From the first dig on, the centre goes to that of the remaining rock, by at most
-  0.5 m/s and only with physics; inertia follows within seconds. A class F starts 11 m off, so its first dig moves it that far. The velocity is set
+- **Centre and inertia.** Both are always those of the remaining rock, dug or not; stock's centre isn't used. A rock that never had one gets it
+  at once while it loads, before physics; if a craft is attached or near, and after each dig, the centre goes there by at most 0.5 m/s and only
+  with physics. Inertia follows within seconds. The velocity is set
   so that no point of the rock changes its own. The centre on the way is saved and set again before `OnStart` ends.
 
 Measured (class F): ball of 10 m, expected share 0.971690, got 0.971672; ore and mass exact to 1e-9 of that. Against a dense count after 200
