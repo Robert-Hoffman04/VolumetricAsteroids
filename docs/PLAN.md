@@ -66,11 +66,13 @@ stock collider coroutine.
 
 - **Value:** signed distance to the surface in asteroid-local metres (positive is rock), stored as one byte per sample,
   clamped to ±2 voxels. Digging only lowers it.
-- **Chunks:** 16³ cells. Untouched chunks are computed from the shape and never stored; only edited chunks are. This
-  matters: the part config's largest drag-cube size is 270 m, and 270 m at 0.5 m voxels is about 157 million samples if
-  stored densely.
-- **Voxel size:** configurable; by default 0.25 m for small classes up to 1 m for the largest. Fixed per asteroid at first
-  load and saved. Final defaults come from M1 measurements.
+- **Chunks:** 16³ cells. Untouched chunks are computed from the shape and never stored; only edited chunks are.
+- **Size:** there is no maximum. Stock asteroids measured in M0 reach 5 m (class A) to 47 m (class F) from the centre, but
+  far larger ones are a future goal, and the implementation must handle both, up to several kilometres and beyond without
+  redesign. Cost must therefore follow the surface near the player and the dug volume, never the asteroid's total volume:
+  no dense whole-asteroid arrays, no fixed-size grids, and positions far from the centre must not lose precision.
+- **Voxel size:** configurable and not tied to a size class; by default finer for small asteroids and coarser for large
+  ones. Fixed per asteroid at first load and saved. Final defaults come from M1 measurements.
 
 ### Shape configuration
 
