@@ -15,3 +15,5 @@ unity/Temp/
 unity/Bundles/
 # test instances: state, prefixes and local paths
 /instances/
+# third-party tools fetched locally (io_object_mu is GPL v2; not part of this repo)
+tools/vendor/

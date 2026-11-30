@@ -19,9 +19,7 @@
 Measured (class F): ball of 10 m, expected share 0.971690, got 0.971672; ore and mass exact to 1e-9 of that. Against a dense count after 200
 digs the removed volume is 0.8 % off, the rest 0.3 %, the centre 6 cm. Moving the centre by 0.55 m: relative speed changes by
 at most 1.3e-5 m/s in a step, a craft inside moves 3 to 4 mm, an attached part 0.3 mm. Two loads: the same numbers.
-Stock drill, Retooled: 1 t of ore, then 0.98630199 t after a dig with factor 0.98630199; stops at the limit.
+Stock drill, both games (runs 20261130-160333-stock and 20261130-161023-retooled, every M check passed, undug centre included): 1 t of ore, then 0.98630199 t after a dig with factor 0.98630199; stops at the limit.
 
 Open:
-- The drill check was never run to its end on stock KSP: in both its runs the test's own drill set-up was wrong (no stack node, then not
-  deployed). The corrected test passed on Retooled.
 - In game untested: recipe starting mass, a spinning rock, craft clawed by a real claw, digs taken back, saves moved between the games.

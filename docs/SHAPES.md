@@ -84,3 +84,7 @@ VOLUMETRIC_ASTEROID_SHAPE
   this for the built-in operations; `Bound` decides which parts are skipped, so a wrong one leaves holes.
 - `HeightMaps.Register(name, new HeightMap(width, height, greyBytes))` registers a map for `heightmap`: longitude across,
   latitude from south to north.
+
+In game (candidate R): renders and digs in both games (runs 20261130-160333-stock, 20261130-161023-retooled). The collider check failed in stock
+because the test left no craft near the checked chunks (colliders exist only around craft), and in Retooled the corrected test placed the craft
+inside the recipe's outer lobe. Fixed in the test, not run again: **collision of a non-stock recipe is untested in game.**

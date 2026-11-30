@@ -27,12 +27,20 @@ namespace VolumetricAsteroidsDev
             {
                 yield return Adopt(false);
                 Check(_m.RecipeName == "devManyOps" && _m.Shown, "R recipe " + _m.RecipeName + " shown, reaches " + F(_m.Extent, "F0") + " m");
-                Same("R collider matches the field", _mouth, 30);
+                // colliders are made only around craft: bring the craft to the mouth first
+                // this recipe has gaps: Adopt's mouth can lie in one, so take the outermost rock along the line
+                float r = (float)_m.Extent + 2;
+                while (r > 0 && _m.Field.Evaluate(P(_outward * r)) <= 0) r -= 0.1f;
+                _mouth = _outward * r;
+                Place(_craft, _mouth + _outward * 10, -_outward, Vector3.zero, 5);
+                yield return Steps(150);
+                Same("R collider matches the field", _mouth, 20);
                 double share = _m.Share;
-                Vector3 deep = -_outward * 10;
+                Vector3 deep = _mouth - _outward * 5;
                 yield return DigBall(deep, 8);
                 Check(_m.Share < share && !_m.HasFailed, "R dug: share " + G(share) + " -> " + G(_m.Share));
-                Same("R collider after the dig", deep, 20);
+                yield return Steps(100);
+                Same("R collider after the dig", _mouth, 20);
             }
             finally { Recipes.Reload(); }
         }
