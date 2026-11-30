@@ -1,22 +1,24 @@
 # Volumetric Asteroids: plan
 
-**Status: draft, awaiting the project owner's approval.** §9 lists the decisions still needed.
+**Status: draft, awaiting the project owner's approval.** §9 records the decisions made so far.
 
 ## 1. Goal
 
 Replace stock asteroids with ones whose inside is real. Each asteroid is a 3D density field. Digging lowers the density,
-the surface is rebuilt from the field, and craft and kerbals can fly, walk and build inside the result.
+the surface is rebuilt from the field, and craft and EVA kerbals can fly inside the result.
 
 Version 1 is finished when a player can, in **both stock KSP and KSP Retooled**:
 
-1. Rendezvous with any asteroid, new or already in their save, and see its usual size and shape.
-2. Dig a tunnel with a drill, and with a handheld tool on EVA.
-3. Enter the tunnel and collide with its walls correctly.
-4. Find ore of varying richness at different depths, and have mass and ore fall as they dig.
+1. Rendezvous with any asteroid, new or already in their save, and see a close match to its stock size and shape.
+2. Dig a tunnel with the mod's own digging drill.
+3. Fly a craft or an EVA kerbal into the tunnel and collide with its walls correctly.
+4. Mine ore exactly as in stock. The only change: digging rock away also removes the ore that rock contained.
 5. Save, quickload, revert, dock, grab with the claw, leave, come back, and find everything as they left it.
-6. Remove the mod and get a normal stock asteroid back.
 
-Not in version 1: comets, asteroids breaking apart, loose rubble, cave-ins, digging planets, new asteroid sizes or orbits.
+Asteroid shape must also be extremely configurable (§4); the default configuration is the close match in point 1.
+
+Not in version 1: comets, an EVA digging tool, asteroids breaking apart, loose debris, cave-ins, digging planets, new
+asteroid orbits.
 
 ## 2. What stock does
 
@@ -40,16 +42,16 @@ work; and **keep every collider below the asteroid part**, so lookups through pa
 
 ```
 VolumetricAsteroids.Core   no Unity; unit tested
-  Field     base shape, ore field, sparse edited chunks
+  Field     configurable shape, sparse edited chunks
   Meshing   chunk of density -> vertices and triangles
-  Edits     dig shapes, removed volume and ore
+  Edits     dig shapes, removed volume
   Save      versioned binary format
         |
 VolumetricAsteroids        KSP plugin
-  Module    ModuleVolumetricAsteroid: lifecycle, persistence, mass, ore
+  Module    ModuleVolumetricAsteroid: lifecycle, persistence, mass
   Render    chunk meshes, material, level of detail
   Physics   collider streaming
-  Tools     drill hook, EVA tool
+  Tools     digging drill
   Compat    stock / Retooled differences
 ```
 
@@ -58,19 +60,51 @@ reads the shape, builds the field, shows its own surface and switches the stock 
 fails, stock's asteroid stays on.** Harmony is added only if this can't work without it; the likely case is stopping the
 stock collider coroutine.
 
-## 4. Density field
+## 4. Density field and shape
+
+### Storage
 
 - **Value:** signed distance to the surface in asteroid-local metres (positive is rock), stored as one byte per sample,
   clamped to ±2 voxels. Digging only lowers it.
-- **Base shape:** bake the stock visual mesh into a cube map of heights on first load. Density at a point is the height
-  in that direction minus the distance from the centre. This keeps the silhouette and does not depend on prefab internals.
-- **Storage:** 16³-cell chunks. Untouched chunks are computed from the base shape and never stored; only edited chunks
-  are. This matters: the part config's largest drag-cube size is 270 m, and 270 m at 0.5 m voxels is about 157 million
-  samples if stored densely.
-- **Voxel size:** 0.25 m for small classes up to 1 m for the largest, fixed per asteroid at first load and saved. A kerbal
-  tunnel should be at least four voxels wide. Final values come from M1 measurements.
-- **Ore field:** a second deterministic field, coarse (4 m), giving veins. Normalised so the total equals the ore mass
-  stock assigned, so balance does not change.
+- **Chunks:** 16³ cells. Untouched chunks are computed from the shape and never stored; only edited chunks are. This
+  matters: the part config's largest drag-cube size is 270 m, and 270 m at 0.5 m voxels is about 157 million samples if
+  stored densely.
+- **Voxel size:** configurable; by default 0.25 m for small classes up to 1 m for the largest. Fixed per asteroid at first
+  load and saved. Final defaults come from M1 measurements.
+
+### Shape configuration
+
+A shape is a **recipe**: an ordered list of density operations in a config node, so it can be changed or added to with
+plain configs and ModuleManager, without code. The mesher, physics, digging and saving see only the resulting density, so
+any recipe works, including ones with caves or overhangs.
+
+| Kind | Planned operations |
+|---|---|
+| Source | `stock` (heights sampled from the asteroid's stock mesh), `sphere`, `ellipsoid`, `capsule`, `heightmap` |
+| Detail | noise layers (simplex, ridged, cellular), domain warp, craters, terracing |
+| Hollow | caves, tunnels, voids |
+| Combine | union, subtract, intersect, each with a smooth-blend radius; per-operation scale, rotation and offset |
+
+- **Every parameter** accepts a fixed value or a seeded random range, and can scale with the asteroid's radius.
+- **Selection:** recipes are chosen by size class, primary or secondary type, weight, and seed.
+- **Extensible:** other mods can register new operations.
+- **Default recipe:** `stock` alone, the close approximation of the standard shape. Undamaged asteroids have no caves by
+  default. The `stock` source bakes the stock mesh into a cube map of heights on first load, so it doesn't depend on prefab
+  internals.
+- **Stable once seen:** the resolved recipe (and the height map, for `stock`) is saved with the asteroid, so later config
+  changes affect only asteroids not yet visited.
+
+```
+VOLUMETRIC_ASTEROID_SHAPE          // illustrative; the final schema is an M1 task
+{
+    name = lumpyRock
+    classes = C,D,E
+    weight = 1
+    OP { type = ellipsoid  size = 0.8-1.2, 0.7-1.0, 1.0 }
+    OP { type = noise  kind = ridged  amplitude = 0.05-0.15  wavelength = 0.5 }
+    OP { type = crater  count = 3-8  radius = 0.1-0.3  combine = subtract  blend = 0.05 }
+}
+```
 
 ## 5. Meshing and rendering
 
@@ -78,7 +112,7 @@ stock collider coroutine.
   fewer, better-shaped triangles, which helps colliders. One-sample overlap between chunks avoids seams.
 - **Scheduling:** re-mesh only edited chunks, nearest first, with a main-thread upload budget of 2 ms per frame.
 - **Distance:** beyond about 2 asteroid radii, draw one low-detail mesh. Undamaged asteroids use stock's mesh there.
-- **Material:** triplanar rock, so cave walls need no UVs, with a darker interior and visible ore veins. Must also
+- **Material:** triplanar rock, so cave walls need no UVs, with a darker interior. Must also
   support stock's glowing secondary asteroids, part highlighting and Deferred.
 - **Darkness:** interiors need real shadows; a depth-based ambient term darkens caves. Lights and helmet lamps must work.
 
@@ -94,7 +128,9 @@ Caves need concave collision, but a dynamic rigidbody can't have a concave mesh 
 
 M1 builds both as a spike, in both games, and the numbers decide. The winner must pass:
 
-- an EVA kerbal and a landed craft rest for 5 minutes inside, with the asteroid rotating, without sliding or shaking;
+- an EVA kerbal drifts into walls and floats inside for 5 minutes, with the asteroid rotating, without being stuck, shaken
+  or thrown;
+- a craft held against a wall by thrust for 5 minutes stays put, without shaking;
 - a 10 m/s impact inside neither tunnels through nor launches anything;
 - a claw-attached ship thrusts, rotates and time-warps without self-collision (same-vessel collisions must be ignored or
   handled);
@@ -107,22 +143,24 @@ chunks bake synchronously if needed.
 
 ## 7. Gameplay and game state
 
-- **Drills:** a running `ModuleAsteroidDrill` also carves at its impact point, removing the volume its mined mass
-  represents. If the drill reaches into empty space it stops with stock's "no impact" status.
-- **EVA tool:** a handheld digger that carves a sphere of adjustable size. Rate depends on engineer level.
-- **Ore:** local richness comes from the ore field. Waste rock vanishes; ore goes to tanks if connected, else is lost.
-- **Mass and ore are one account:** every removed cell lowers `currentMassVal`, and `massThresholdVal` is kept consistent
-  so stock and modded drills still see correct values.
+- **Digging drill:** a new part made for carving. It removes rock at its tip in a configurable shape and size, at a
+  configurable rate, and uses electric charge. It works on an asteroid it touches, whether or not it is attached to it.
+  The removed rock vanishes; the drill collects nothing.
+- **Stock drills and all ore mechanics are unchanged.** They never carve. Their code, rates, abundance and ore limits stay
+  stock.
+- **Digging and ore:** dug rock takes its share of mass and contained ore with it. If digging removes fraction `f` of the
+  remaining volume, both `currentMassVal` and `massThresholdVal` are multiplied by `1 - f`. The remaining ore, which is the
+  difference between them, falls by the same fraction, and abundance is untouched. This also holds for asteroids already
+  partly mined.
+- **Starting mass:** stock's own value with the default shape. Other recipes scale it by their volume relative to the stock
+  shape, with ore kept at stock's share of the mass.
 - **Balance of the part:** centre of mass and inertia follow the remaining rock, updated gradually, never while on rails.
 - **Parts attached to removed rock:** digging is blocked within a small radius of a claw's grip point.
-- **Background mining** (Kerbalism and similar): mass drops while unloaded with no known position; on load, carve the
-  missing volume at the drill.
 - **Saving:** stored in the part module's `ConfigNode`, so quicksave, revert and docking need no special handling. Format:
-  version, voxel size, height map, then edited chunks, run-length encoded and deflated, as base64url text. Plain base64 is
-  unsafe here, since it can contain `//`, which ConfigNode reads as a comment. Budget: 1 MB per asteroid, with a warning
+  version, voxel size, resolved shape, then edited chunks, run-length encoded and deflated, as base64url text. Plain base64
+  is unsafe here, since it can contain `//`, which ConfigNode reads as a comment. Budget: 1 MB per asteroid, with a warning
   above that.
-- **Existing saves:** asteroids convert on first load. An asteroid already partly mined starts with its ore account kept
-  and no carved holes.
+- **Existing saves:** asteroids convert on first load, keeping their current mass and ore.
 
 ## 8. Milestones
 
@@ -131,25 +169,26 @@ Each ends with unit tests plus an in-game run in **both** games. No milestone st
 | | Work | Done when |
 |---|---|---|
 | **M0** | Dev instances `volasteroids-dev` (stock) and `volasteroids-retooled`; deploy and launch-test scripts; test driver; record radii, masses and mesh sizes for each class | Both games load the same DLL and log their version; class table written to `docs/` |
-| **M1** | Field and mesher in Core; physics spike A and B | One approach passes every check in §6 in both games; voxel sizes chosen. **If neither passes, stop and revisit the plan** |
+| **M1** | Field, shape recipe schema with the basic operations, and mesher in Core; physics spike A and B | One approach passes every check in §6 in both games; voxel sizes chosen. **If neither passes, stop and revisit the plan** |
 | **M2** | Replace the visible asteroid; shader bundles; level of detail | Shape matches stock, fallback works, no visible pop from 2.5 km in |
 | **M3** | Digging: edits, re-mesh, streaming colliders, debug dig key | A 50 m tunnel dug and flown through, with no frame over 33 ms caused by the mod |
-| **M4** | Persistence | Quicksave, revert, docking and scene changes keep the hole; a save made in one game opens in the other; uninstalling leaves a stock asteroid |
-| **M5** | Drills, ore field, mass, centre of mass | Mass and ore totals match the removed volume to 1 % |
-| **M6** | EVA tool, part models, UI, localisation | A kerbal digs a tunnel and walks in |
+| **M4** | Persistence | Quicksave, revert, docking and scene changes keep the hole; a save made in one game opens in the other |
+| **M5** | Mass, ore share, centre of mass; full shape operation set | Mass and ore fall with removed volume to within 1 %; stock drills give the same ore as without the mod; every operation renders, collides and digs |
+| **M6** | Digging drill part: model, behaviour, UI, localisation | A craft digs a tunnel with it and an EVA kerbal flies in |
 | **M7** | Compatibility with Deferred, Scatterer, Parallax, KSPCommunityFixes, Kerbalism, MechJeb; optimisation; release | Version 1 list in §1 passes in both games |
 
 Baseline budgets, per loaded asteroid, to be confirmed in M1: 2 ms main thread per frame, 100 MB RAM, 150 MB VRAM.
 
-## 9. Decisions needed
+## 9. Decisions made
 
-| # | Question | Recommendation |
-|---|---|---|
-| 1 | Licence | MIT |
-| 2 | Comets | After version 1; same technique, but they have tails and stock's own break-up code |
-| 3 | Does removed rock disappear, or become loose debris? | Disappears in version 1 |
-| 4 | Natural caves in undamaged asteroids? | Later option; off by default, as it changes mass and shape |
-| 5 | Should drills carve automatically? | Yes, with a difficulty-settings switch |
+| Topic | Decision |
+|---|---|
+| Licence | MIT |
+| Comets | Not for now |
+| Removed rock | Vanishes for now |
+| Shape | Close match to stock by default; extremely configurable in general |
+| Digging | A separate drill part made for it; no EVA tool for now |
+| Ore | Stock mechanics unchanged; removing rock removes the ore it contained |
 
 ## 10. Risks
 

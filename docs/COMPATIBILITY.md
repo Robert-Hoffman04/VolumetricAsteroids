@@ -49,8 +49,9 @@ stock asteroid and log one warning; digging must still work. Whether the 2019.4 
 ## Save compatibility
 
 Saves must move between the two games. The save format is written by `VolumetricAsteroids.Core`, which has no Unity
-references. The base shape is stored, not regenerated from the seed, because Unity's random numbers and `Mathf.PerlinNoise`
-are not guaranteed identical across engine versions.
+references. Each asteroid saves its resolved shape recipe, plus the sampled heights when the `stock` source is used. Noise
+is implemented in Core in double precision, because Unity's random numbers and `Mathf.PerlinNoise` are not guaranteed
+identical across engine versions.
 
 ## Test instances
 
