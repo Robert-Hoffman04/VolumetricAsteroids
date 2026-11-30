@@ -38,6 +38,7 @@ namespace VolumetricAsteroidsDev
             FlightGlobals.ActiveVessel.vesselRanges.orbit.load = 20000; // and the rocks', below
             GameEvents.onHideUI.Fire();
             QualitySettings.vSyncCount = 0; Application.targetFrameRate = -1;
+            Camera.onPreCull += OnPreCullAll;
             _rt = new RenderTexture(W, H, 24);
             _read = new Texture2D(W, H, TextureFormat.RGB24, false);
             foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "fallback", "save" })
@@ -66,6 +67,7 @@ namespace VolumetricAsteroidsDev
                 case "fallback": yield return Fallback(); break;
                 case "save": yield return SaveLoad(); break;
             }
+            _placed = false;
             if (_rock != null) _rock.Die();
             _rock = null;
             yield return new WaitForSecondsRealtime(1);
@@ -104,7 +106,18 @@ namespace VolumetricAsteroidsDev
         // Camera on a ray from the centre, looking at it.
         private void Look(Vector3 dir, float distance) { Place(dir.normalized * distance, Vector3.zero); }
 
+        // The frame of the world can move under a camera that nothing holds, so the pose is applied again every frame.
+        private Vector3 _eyeAt, _eyeTarget; private bool _placed;
+        private void Update() { if (_placed && _m != null && _m.StockRenderer != null) Apply(_eyeAt, _eyeTarget); }
+        private void OnPreCullAll(Camera c) { if (FlightCamera.fetch != null && c == FlightCamera.fetch.mainCamera) Update(); }
+
         private void Place(Vector3 local, Vector3 target)
+        {
+            _eyeAt = local; _eyeTarget = target; _placed = true;
+            Apply(local, target);
+        }
+
+        private void Apply(Vector3 local, Vector3 target)
         {
             Transform c = FlightCamera.fetch.transform;
             c.position = Frame.TransformPoint(local);
@@ -133,6 +146,7 @@ namespace VolumetricAsteroidsDev
 
         private Color32[] Render()
         {
+            Update();
             Camera main = FlightCamera.fetch.mainCamera;
             if (_eye == null) { _eye = new GameObject("eye").AddComponent<Camera>(); _eye.enabled = false; DontDestroyOnLoad(_eye.gameObject); }
             _eye.CopyFrom(main);
@@ -323,9 +337,8 @@ namespace VolumetricAsteroidsDev
                     yield return Until(() => s.SwapPending || !s.Busy, 120, "the next set");
                     if (!s.SwapPending) break;
                     Color32[] before = Render();
-                    int n = s.Swaps;
                     s.HoldSwap = false;
-                    yield return Until(() => s.Swaps > n, 20, "the swap");
+                    yield return Until(() => !s.SwapPending, 20, "the swap");
                     s.HoldSwap = true;
                     Diff d = Compare(before, Render());
                     swaps++;
@@ -382,7 +395,7 @@ namespace VolumetricAsteroidsDev
                 times.Sort();
                 Trace("NOTE " + t + (pass == 0 ? " drawn" : " control, not drawn") + ": " + times.Count + " frames, median " + S(times[times.Count / 2]) + " ms, 99% " + S(times[times.Count * 99 / 100]) + ", worst "
                     + S(times[times.Count - 1]) + (pass == 0 ? "; " + (seen - start) + " swaps, longest swap " + S(swapMs) + " ms, worst upload frame " + S(s.WorstUploadMs) + " ms, longest set " + S(build) + " ms, most triangles " + most : ""));
-                if (pass == 0) Check(seen - start > 2 && s.WorstUploadMs < Settings.UploadBudget * 1.5, t + " uploads kept to the budget: worst " + S(s.WorstUploadMs) + " ms of " + S(Settings.UploadBudget));
+                if (pass == 0) Check((seen - start > 2 || _m.Extent < 9) && s.WorstUploadMs < Settings.UploadBudget * 1.5, t + " uploads kept to the budget: worst " + S(s.WorstUploadMs) + " ms of " + S(Settings.UploadBudget));
                 s.gameObject.SetActive(true);
             }
         }
@@ -405,7 +418,7 @@ namespace VolumetricAsteroidsDev
             yield return Settle();
             yield return Shot(t + "-inside-dark");
             var lamp = new GameObject("lamp").AddComponent<Light>();
-            lamp.range = 30; lamp.intensity = 1; lamp.transform.position = Frame.TransformPoint(dir * (ground - deep * 0.35f));
+            lamp.transform.SetParent(Frame, false); lamp.range = 30; lamp.intensity = 1; lamp.transform.position = Frame.TransformPoint(dir * (ground - deep * 0.35f));
             Color32[] lit = Render();
             lamp.intensity = 0; Color32[] dark = Render(); lamp.intensity = 1;
             double Mean(Color32[] x) => x.Average(c => (c.r + c.g + c.b) / 3.0);

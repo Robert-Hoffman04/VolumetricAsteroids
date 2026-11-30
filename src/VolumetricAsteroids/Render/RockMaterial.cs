@@ -44,7 +44,8 @@ namespace VolumetricAsteroids
                 var big = new Material(m);
                 float k = Mathf.Round((float)extent / 30);
                 foreach (string t in new[] { "_lowNearTiling", "_lowMultiFactor", "_steepNearTiling", "_steepTiling", "_midNearTiling", "_midMultiFactor", "_highNearTiling", "_highMultiFactor" })
-                    if (big.HasProperty(t)) big.SetFloat(t, big.GetFloat(t) * k);
+                    // far off, finer textures would change too much between detail levels
+                    if (big.HasProperty(t)) big.SetFloat(t, big.GetFloat(t) * (t.Contains("Near") ? k : Mathf.Max(1, Mathf.Round(k / 8))));
                 return big;
             }
             // property names are the same as stock's, so textures and colours carry over
@@ -91,7 +92,7 @@ namespace VolumetricAsteroids
             float mean = Mathf.Max(1, (float)(sum / p.Length));
             for (int i = 0; i < p.Length; i++)
             {
-                var g = (byte)Mathf.Clamp(70 * (1 + 1.2f * (p[i].g / mean - 1)), 8, 255);
+                var g = (byte)Mathf.Clamp(110 * (1 + 1.2f * (p[i].g / mean - 1)), 8, 255);
                 p[i] = new Color32(g, g, g, 255);
             }
             t.SetPixels32(p);
