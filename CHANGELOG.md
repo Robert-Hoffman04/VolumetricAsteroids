@@ -13,3 +13,4 @@
 - Shader source for a later bundle build, never compiled.
 - Collision with caves: asteroids are solid exactly where they are drawn, at full resolution, in both games.
 - Digging: rock can be removed, with picture and collision changing together (`docs/DIGGING.md`). A debug dig key, off by default.
+- After a failure, the mod's colliders and picture stay while a vessel is near, and stock's return when it has left (not yet tested).

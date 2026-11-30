@@ -52,11 +52,34 @@ In the 2 km hold the contact noise of 0.02 m/s a step remains. The check that pi
 loaded colliders with a fresh mesh of the field the picture was made from. The stock 0.24 m/s kick did not repeat, in one run;
 an earlier kick also came in only one of two runs, so repeat the hold.
 
-Not repeated here with the new code: 300 s hold, kerbal, claw, momentum, physics warp while digging.
+Arm A (own field, no module), runs 20261130-081753-stock and 20261130-083232-retooled, 64 of 64 each:
+
+| | Stock | Retooled |
+|---|---|---|
+| 300 s hold on class F: worst step dv, moved, contact | 0.0030 m/s, 0.051 m, 15000/15000 | 0.0045, 0.033 m, 15000/15000 |
+| 2 km hold 60 s, three times: worst step dv | 0.031, 0.035, 0.031 m/s | 0.034, 0.032, 0.030 |
+| the same: moved | 0.016, 0.006, 0.015 m | 0.006, 0.008, 0.008 m |
+| Origin shift, class F; 2 km: worst step dv | 0.0014; 0.023 m/s | 0.0027; 0.023 |
+| Kerbal 300 s (contact steps) | stays inside (10110) | stays inside (9653) |
+| Momentum short case, 4 parts on 5 t: rock got, total error | 0.994, 9.5 % | 0.999, 8.3 % |
+
+The claw checks passed without digs. The 0.24 m/s kick came in none of the six 2 km holds. This build was the one before the
+failure fallback.
+
+## Not run yet
+
+Written in `devdriver/DigAcceptance.cs` and compiled against stock, never run: the 50 m tunnel (class F and 2 km), digs at a claw, cells,
+physics warp, 50 m/s, debug key, the dig edge cases, forced failure. The RenderTest after its dig change wasn't run either.
+
+## Failure
+
+After a failure with a vessel within 30 m of the rock's reach, our colliders and the picture stay, digs are refused and streaming
+goes on as far as it works; stock comes back when nothing is near. One warning. Not tested yet.
 
 ## Open
 
 - Several craft in different cells, and craft touching two cells, were not tested beyond what a chamber across cells gives.
-- `Fail` while a craft is inside a cave gives the game's closed colliders back around it: it will be pushed out.
+- After a dig that failed halfway, chunks streamed in later show the dug field, the old ones the undug one.
+- 2 and 3 exceptions or errors in the log of the arm A runs weren't looked at.
 - A dug field isn't saved (M4).
 - The old open ones on light rocks and glancing hits.
