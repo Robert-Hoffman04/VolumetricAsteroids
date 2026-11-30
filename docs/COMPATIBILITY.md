@@ -21,6 +21,12 @@ Checked in game in M0:
   (`Generate` included), and they work in both. `visualMesh` itself is internal; `VisualRenderer` leads to the mesh.
 - A minimal Retooled needs only Squad, SquadExpansion, Retooled and, for this mod, ModuleManager (4.2.3 loaded).
 
+Checked in game in M1 (same DLL in both, `PHYSICS_SPIKE.md`):
+
+- Golden Core shape and all silhouette mesh hashes are bit-identical.
+- Kinematic shell: raycasts, hold, impact, kerbal, claw and r = 2000 m were run in both; one 2 km hold failed on stock; results and limits in the spike document.
+- `GameEvents.onFloatingOriginShift` exists in both, and positions lose the offset in both.
+
 ## Approach: one DLL
 
 1. Ship one plugin, compiled against **stock** as net472. Stock is the older API, and stock plugins run on Retooled.
@@ -41,7 +47,7 @@ milestone is also run in both games.
 | `PSpaceObject.Setup` | Parameters changed from `PhysicMaterial` to `PhysicsMaterial` | Never call it, never patch it by exact signature |
 | Asteroid private members | Names and compiler-generated types differ (`get_vertex` / `GetVertex`, coroutine classes) | Don't reflect into or transpile them |
 | `PhysicMaterial` | Renamed to `PhysicsMaterial`. The old type remains but is an error-level obsolete. | No direct use, including `Collider.sharedMaterial`; copy a stock collider's material through `Compat` |
-| `Physics.BakeMesh` | Stock: `(int, bool)`. Retooled: `(EntityId, bool)`. The int overload is an error-level obsolete, and `GetInstanceID()` returns a legacy id while `EntityId` is 64-bit, so passing one to the other may silently bake nothing (**unverified**). | Resolve through `Compat`; fall back to baking on the main thread |
+| `Physics.BakeMesh` | Stock: `(int, bool)`. Retooled: `(EntityId, bool)`. The int overload is an error-level obsolete, and `GetInstanceID()` returns a legacy id while `EntityId` is 64-bit. Checked in game (M1): on Retooled the int overload bakes nothing the collider uses and `EntityId` works; on stock int works. | Resolve through `Compat`; fall back to baking on the main thread |
 | `Rigidbody.velocity`, `drag` | Still work, marked obsolete | Use as is |
 | `Object.FindObjectsOfType` | Still works, marked obsolete | Avoid in hot paths anyway |
 | `Mesh.MeshDataArray` | Missing in stock's Unity | Use `SetVertexBufferParams` / `SetVertexBufferData`, which are in both |
