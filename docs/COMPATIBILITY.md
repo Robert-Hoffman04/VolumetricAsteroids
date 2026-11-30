@@ -75,6 +75,9 @@ references. Each asteroid saves its resolved shape recipe, plus the sampled heig
 is implemented in Core in double precision, because Unity's random numbers and `Mathf.PerlinNoise` are not guaranteed
 identical across engine versions.
 
+Checked (M4): saves went both ways with identical field and collider hashes (`SAVING.md`). In stock a craft in a tunnel is misplaced
+after a load, so craft in tunnels across the games aren't checked yet.
+
 ## Test instances
 
 `volasteroids-dev` (stock) and `volasteroids-retooled` (Retooled) live in this repository's ignored `instances/` folder, from
