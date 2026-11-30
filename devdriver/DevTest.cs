@@ -24,7 +24,9 @@ namespace VolumetricAsteroidsDev
             {
                 var t = go.AddComponent<PhysicsSpike>();
                 t.Candidates = words.Length > 1 ? words[1] : "AB";
-                t.Only = words.Skip(2).Where(w => !w.StartsWith("range=")).ToArray();
+                t.Only = words.Skip(2).Where(w => !w.Contains("=") && w != "sas").ToArray();
+                t.KeepSas = words.Contains("sas");
+                foreach (string w in words.Where(x => x.StartsWith("steps="))) t.HoldSteps = int.Parse(w.Substring(6));
                 foreach (string w in words.Where(x => x.StartsWith("range="))) t.Range = float.Parse(w.Substring(6), CultureInfo.InvariantCulture);
             }
         }

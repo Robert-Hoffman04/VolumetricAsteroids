@@ -20,6 +20,8 @@ namespace VolumetricAsteroidsDev
         public string[] Only = new string[0];
         protected override bool Complete => _done;
         private bool _done;
+        public int HoldSteps = 15000;  // less only to investigate
+        public bool KeepSas;           // to show what SAS does to a craft on a turning wall
         public float Range; // for B; 0 = the plan's 30 m
 
         private const int Seed = 20015;            // class F of the survey
@@ -33,6 +35,7 @@ namespace VolumetricAsteroidsDev
         private Vector3 _chamber;                  // centre of the test chamber, asteroid-local
         private Vector3 _mouth;                    // where the tunnel to it meets the surface
 
+        private double _frameWith;
         private bool Want(string name) => Only.Length == 0 || Only.Contains(name);
         private static string F(double v, string f = "F4") => v.ToString(f, System.Globalization.CultureInfo.InvariantCulture);
         private void Data(string key, string value) => Trace("DATA\t" + _tag + "\t" + key + "\t" + value);
@@ -415,6 +418,13 @@ namespace VolumetricAsteroidsDev
                 foreach (ModuleEngines e in p.FindModulesImplementing<ModuleEngines>()) if (t > 0 && !e.EngineIgnited) e.Activate();
         }
 
+        // The rock turns under the thrust. SAS would keep the old direction in space, and slide the craft along the wall for it.
+        private void Free()
+        {
+            _craft.ActionGroups.SetGroup(KSPActionGroup.SAS, KeepSas);
+            foreach (ModuleGimbal g in _craft.parts.SelectMany(p => p.FindModulesImplementing<ModuleGimbal>())) g.gimbalLock = !KeepSas;
+        }
+
         private float Thrust() => _craft.parts.SelectMany(p => p.FindModulesImplementing<ModuleEngines>()).Sum(e => e.finalThrust);
 
         // ---- measuring ----
@@ -434,6 +444,8 @@ namespace VolumetricAsteroidsDev
             public readonly List<double> StepDv = new List<double>();
             private bool _have;
             private Vector3 _lastVel;
+            private Quaternion _first, _firstLocal;
+            private Quaternion Local => Quaternion.Inverse(Rock.transform.rotation) * Part.transform.rotation;
 
             public void Clear()
             {
@@ -471,7 +483,7 @@ namespace VolumetricAsteroidsDev
                     StepDv.Add(dv);
                     MaxMove = Math.Max(MaxMove, (local - First).magnitude);
                 }
-                else First = local;
+                else { First = local; _first = Part.transform.rotation; _firstLocal = Local; }
                 MaxSpeed = Math.Max(MaxSpeed, Velocity.magnitude);
                 if (Field != null)
                 {
@@ -489,6 +501,7 @@ namespace VolumetricAsteroidsDev
 
             public string Sum => "steps " + Steps + ", contact " + ContactSteps + ", longest contact gap " + LostMax + " steps, max step move " + F(MaxStep, "F5")
                 + " m, max step dv " + F(MaxDv, "F5") + " m/s, max speed " + F(MaxSpeed) + " m/s, moved up to " + F(MaxMove) + " m, parts " + (Vessel == null ? 0 : Vessel.parts.Count) + "/" + PartCount
+                + (Part == null || Rock == null ? "" : ", turned " + F(Quaternion.Angle(_firstLocal, Local), "F2") + " deg on the rock, " + F(Quaternion.Angle(_first, Part.transform.rotation), "F2") + " in space")
                 + (Kinematic > 0 ? ", kinematic steps " + Kinematic : "");
         }
 
@@ -805,11 +818,14 @@ namespace VolumetricAsteroidsDev
             yield return FlyIn(_craft, true);
             Place(_craft, _chamber + new Vector3(4, 0, 0), Vector3.right, Vector3.zero);
             yield return Bounded(Costs(field), "costs", 300);
+            bool slow = _frameWith > 100;
+            if (slow) Check(false, _tag + " TOO SLOW at range " + F(_col.LoadRange, "F0") + " m: " + F(_frameWith, "F0") + " ms a frame, limit 100; only a short hold and impact follow if asked for");
+            if (slow && !Only.Contains("anyway")) yield break;
             if (Want("raycast")) RayCheck(_tag + ": ");
-            if (Want("hold")) yield return Bounded(Hold(15000, "hold", true), "hold");
+            if (Want("hold")) yield return Bounded(Hold(HoldSteps, "hold", true), "hold");
             if (Want("impact")) yield return Bounded(Impacts("impact"), "impact");
-            if (Want("momentum")) yield return Bounded(MomentumCheck(), "momentum");
-            if (Want("kerbal")) yield return Bounded(Kerbal(15000), "kerbal");
+            if (Want("momentum") || Only.Contains("momentumall")) yield return Bounded(MomentumCheck(), "momentum");
+            if (Want("kerbal")) yield return Bounded(Kerbal(HoldSteps), "kerbal");
             if (Want("claw")) yield return Bounded(Claw(), "claw");
             if (Want("large")) yield return Bounded(Large(convex, template), "large");
         }
@@ -838,7 +854,8 @@ namespace VolumetricAsteroidsDev
             yield return new WaitForSecondsRealtime(2);
             Data("memory without colliders", Memory());
             _col.Streaming = true;
-            Data("frame", "with colliders " + F(with, "F2") + " ms, disabled " + F(without, "F2") + " ms");
+            _frameWith = with;
+            Data("frame", "range " + F(_col.LoadRange, "F0") + " m, with colliders " + F(with, "F2") + " ms, disabled " + F(without, "F2") + " ms");
             yield return new WaitForSecondsRealtime(3);
             Data("inertia", _rock.rb.inertiaTensor.ToString("F0") + ", com " + _rock.rb.centerOfMass.ToString("F3"));
         }
@@ -892,7 +909,7 @@ namespace VolumetricAsteroidsDev
             yield return Steps(60);
             Vector3 wall = Wall(Vector3.right);
             NoseAt(_craft, Vector3.zero, 0.3f);
-            _craft.ActionGroups.SetGroup(KSPActionGroup.SAS, true);
+            Free();
             Tracker t = Tracker.On(_craft, _rock, _col.Field);
             Throttle(1);
             yield return Steps(1500);
@@ -907,6 +924,7 @@ namespace VolumetricAsteroidsDev
             Vector3 vel = _ast.rootPart.rb.velocity;
             if (!events) { yield return HoldControls(t, name, baseStep, baseDv); Destroy(t.gameObject); yield break; }
 
+            if (steps < 15000) { _rock.rb.angularVelocity = WorldDir(Vector3.forward) * 0.0018f; yield return Steps(200); } // the spin 300 s of thrust gives it
             // noise in windows as long as the events'
             var noiseStep = new List<double>(); var noiseDv = new List<double>(); int noiseGap = 0;
             for (int i = 0; i < 12; i++)
@@ -922,10 +940,12 @@ namespace VolumetricAsteroidsDev
 
             // (a) camera and active vessel
             int chunks = _col.Chunks;
+            yield return Rest(t, "camera");
             t.Clear();
             FlightCamera.fetch.SetDistance(5000);
             yield return Steps(150);
             Check(calm(150), _tag + " camera 5 km away: " + t.Sum);
+            yield return Rest(t, "switch");
             ulong before = LoadedHash();
             t.Clear();
             FlightGlobals.ForceSetActiveVessel(_observer);
@@ -939,11 +959,12 @@ namespace VolumetricAsteroidsDev
             t.Clear();
             FlightGlobals.ForceSetActiveVessel(_craft);
             Trace("NOTE after switching back: SAS " + _craft.ActionGroups[KSPActionGroup.SAS] + ", asteroid turning at " + F(_rock.rb.angularVelocity.magnitude, "F6") + " rad/s");
-            _craft.ActionGroups.SetGroup(KSPActionGroup.SAS, true);
+            Free();
             yield return Steps(400);
             Check(calm(400) && FlightGlobals.ActiveVessel == _craft && Thrust() > 1, _tag + " switched back: " + t.Sum);
             FlightCamera.fetch.SetDistance(20);
 
+            yield return Rest(t, "origin shift");
             // floating origin
             Vector3 shiftFrom = _craft.rootPart.transform.position;
             t.Clear();
@@ -952,6 +973,7 @@ namespace VolumetricAsteroidsDev
             yield return Steps(150);
             Check(calm(150) && moved > 300, _tag + " floating origin shifted by " + F(moved, "F0") + " m: " + t.Sum);
 
+            yield return Rest(t, "rebuild");
             // (b) rebuild under the craft, then unload and reload neighbours
             Double3 nose = SpikeColliders.D(wall);
             List<ChunkCoord> all = _col.Loaded.ToList();
@@ -962,12 +984,15 @@ namespace VolumetricAsteroidsDev
             yield return Steps(150);
             Check(near.Count > 0 && before != 0 && calm(150) && LoadedHash() == before, _tag + " identical rebuild of the " + near.Count + " chunks in contact: " + t.Sum);
             t.Clear();
+            yield return Rest(t, "unload");
+            t.Clear();
             foreach (ChunkCoord c in others) _col.Unload(c);
             yield return Steps(3);
             int left = _col.Chunks;
             yield return Steps(150);
             Check(others.Count > 0 && left < all.Count && calm(150) && LoadedHash() == before, _tag + " " + others.Count + " neighbouring chunks unloaded and reloaded identically: " + t.Sum);
 
+            yield return Rest(t, "half-resolution control");
             // control: half resolution must be noticed
             t.Clear();
             DensityField half = Carve(_col.Field.Shape, Voxel * 2, _chamber);
@@ -978,12 +1003,13 @@ namespace VolumetricAsteroidsDev
             ChunkCoord hc = half.ChunkAt(nose);
             for (int z = -1; z <= 1; z++) for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) _col.Rebuild(new ChunkCoord(hc.X + x, hc.Y + y, hc.Z + z), half);
             yield return Steps(150);
-            Check(t.Real(150) && !quiet(), _tag + " control, half-resolution collider swapped in, is detected: " + t.Sum);
+            Check(t.Real(150) && _craft.parts.Count == 4 && !quiet(), _tag + " control, half-resolution collider swapped in, is detected: " + t.Sum);
             _col.UnloadAll();
             _col.Field = full; _col.Streaming = true;
             NoseAt(_craft, Vector3.zero, 0.3f);
             yield return Steps(750);
 
+            yield return Rest(t, "physics warp");
             // game warps
             t.Clear();
             TimeWarp.fetch.Mode = TimeWarp.Modes.LOW;
@@ -999,6 +1025,7 @@ namespace VolumetricAsteroidsDev
             yield return Steps(100);
             Check(t.Real(550) && t.ContactSteps > t.Steps / 2 && t.MaxMove < 0.15 && t.MaxSpeed < 0.5 && t.PartCount == _craft.parts.Count && step > 0.05f, _tag + " physics warp to 4x and back (step up to " + F(step, "F2") + " s): " + t.Sum);
 
+            yield return Rest(t, "rails warp");
             // warp on rails, engine off
             Throttle(0);
             yield return Steps(100);
@@ -1023,17 +1050,36 @@ namespace VolumetricAsteroidsDev
             yield return Steps(750);
             t.Clear();
             yield return Steps(150);
-            Check(t.Real(150) && t.ContactSteps > 100 && t.MaxSpeed < 0.1, _tag + " contact again after the warp: " + t.Sum);
+            Check(t.Real(150) && t.ContactSteps > 100 && t.MaxSpeed < 0.1 && _craft.parts.Count == 4, _tag + " contact again after the warp: " + t.Sum);
             yield return HoldControls(t, name, baseStep, baseDv);
             Destroy(t.gameObject);
         }
 
+        /// <summary>Every check starts from a whole craft measured at rest on the wall, put back there if the last check moved it.</summary>
+        private IEnumerator Rest(Tracker t, string next)
+        {
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                if (_craft.parts.Count != 4 || t.Part == null) break;
+                t.Clear();
+                yield return Steps(50);
+                if (t.Real(50) && t.ContactSteps > 45 && t.MaxSpeed < 0.02 && Thrust() > 1 && _craft.parts.Count == 4) yield break;
+                Trace("NOTE " + _tag + " craft not at rest before " + next + ", put back: " + t.Sum);
+                StillRock();
+                NoseAt(_craft, Vector3.zero, 0.3f);
+                Free(); Throttle(1);
+                yield return Steps(750);
+            }
+            throw new Exception(next + " not tested: the craft isn't whole and at rest (" + t.Sum + ")");
+        }
+
         private IEnumerator HoldControls(Tracker t, string name, double baseStep, double baseDv)
         {
+            yield return Rest(t, "colliders-off control");
             t.Clear();
             _col.Streaming = false; _col.SetEnabled(false);
             yield return Steps(250);
-            Check(t.Real(200) && t.MaxMove > 2, _tag + " " + name + " control, colliders disabled: the craft goes through the wall: " + t.Sum + ", field " + F(t.MaxField, "F2"));
+            Check(t.Real(250) && _craft.parts.Count == 4 && t.MaxMove > 2, _tag + " " + name + " control, colliders disabled: the craft goes through the wall: " + t.Sum + ", field " + F(t.MaxField, "F2"));
             Throttle(0);
             _col.SetEnabled(true); _col.Streaming = true; // no physics step before it is moved out of the rock
             Place(_craft, _chamber + new Vector3(-3, 0, 0), Vector3.right, Vector3.zero);
@@ -1094,7 +1140,7 @@ namespace VolumetricAsteroidsDev
                     if (v == null || v.rootPart == null) break;
                 }
                 yield return Steps(300);
-                Check(v != null && t.Real(450) && Math.Abs(vin - 10) < 0.2 && touched && furthest < wall.x && t.MaxField < 0 && worstOut <= 10.2 && worstPart <= 15 && _col.Late == late,
+                Check(v != null && v.parts.Count == t.PartCount && t.PartCount == (single ? 1 : 4) && t.Real(450) && Math.Abs(vin - 10) < 0.2 && touched && furthest < wall.x && t.MaxField < 0 && worstOut <= 10.2 && worstPart <= 15 && _col.Late == late,
                     _tag + " " + name + (single ? " (one part)" : " (4-part craft)") + " at " + F(vin, "F2") + " m/s: wall at " + F(wall.x, "F2") + " m, furthest centre " + F(furthest, "F2") + " m, deepest field value "
                     + F(t.MaxField, "F2") + " m, fastest after contact " + F(worstOut, "F2") + " m/s (any part " + F(worstPart, "F2") + "), speed now " + F(t.Velocity.magnitude, "F2") + " m/s, parts " + (v == null ? 0 : v.parts.Count) + "/" + t.PartCount);
                 Destroy(t.gameObject);
@@ -1107,13 +1153,21 @@ namespace VolumetricAsteroidsDev
             Tracker n = Tracker.On(_impactor, _rock, _col.Field);
             Place(_impactor, _chamber + new Vector3(-2, 0, 0), Vector3.right, new Vector3(10, 0, 0));
             yield return Steps(100);
-            Check(n.Real(95) && n.LastLocal.x > _chamber.x + 13 && n.MaxField > 0.4, _tag + " " + name + " control, colliders disabled: passes through to x = " + F(n.LastLocal.x, "F2") + " m, field up to " + F(n.MaxField, "F2"));
+            Check(n.Real(95) && _impactor.parts.Count == 1 && n.LastLocal.x > _chamber.x + 13 && n.MaxField > 0.4, _tag + " " + name + " control, colliders disabled: passes through to x = " + F(n.LastLocal.x, "F2") + " m, field up to " + F(n.MaxField, "F2"));
             Destroy(n.gameObject);
             Park(_impactor, 40);
             _col.SetEnabled(true); _col.Streaming = true;
         }
 
         // ---- momentum ----
+
+        /// <summary>How much the rock's velocity against the observer changes in one step because gravity differs between the two.</summary>
+        private Vector3 Tide()
+        {
+            CelestialBody b = _ast.mainBody;
+            Vector3d r1 = (Vector3d)_rock.transform.position - b.position, r2 = (Vector3d)_observer.rootPart.transform.position - b.position;
+            return (Vector3)((r2 / (r2.magnitude * r2.sqrMagnitude) - r1 / (r1.magnitude * r1.sqrMagnitude)) * (b.gravParameter * Time.fixedDeltaTime));
+        }
 
         private struct Motion { public Vector3 Rock, Ship; public double Energy; }
 
@@ -1159,10 +1213,11 @@ namespace VolumetricAsteroidsDev
             for (int i = 0; i < vessels.Length; i++) Place(vessels[i], _chamber + new Vector3(-6.5f * i, 0, 0), Vector3.right, velocity);
             Tracker t = Tracker.On(vessels[0], _rock, _col.Field);
             yield return Steps(3);
+            Vector3 tide = Vector3.zero;
             Motion a = Moves(ship), b = a;
             double top = a.Energy;
-            for (int i = 0; i < steps; i++) { yield return Steps(1); b = Moves(ship); top = Math.Max(top, b.Energy); }
-            Vector3 gave = a.Ship - b.Ship, got = b.Rock - a.Rock;
+            for (int i = 0; i < steps; i++) { tide += Tide(); yield return Steps(1); b = Moves(ship); top = Math.Max(top, b.Energy); }
+            Vector3 gave = a.Ship - b.Ship + tide * m, got = b.Rock - a.Rock - tide * M;
             double ratio = Vector3.Dot(got, gave.normalized) / gave.magnitude, lost = (got - gave).magnitude / gave.magnitude;
             string line = _tag + " momentum, " + name + ": vessels " + F(m, "F3") + " t, rock " + F(M, "F3") + " t, " + F(velocity.magnitude, "F1") + " m/s: gave " + F(gave.magnitude) + " t m/s, rock got ratio " + F(ratio, "F3")
                 + ", total momentum error " + F(lost * 100, "F1") + " % of it; energy " + F(a.Energy, "F3") + " kJ, highest " + F(top, "F3") + ", at end " + F(b.Energy, "F3") + "; " + t.Sum + ", deepest field value " + F(t.MaxField, "F2");
@@ -1170,10 +1225,7 @@ namespace VolumetricAsteroidsDev
             if (control) Check(real && ratio < 0.15, line);
             else
             {
-                // No pass item of the plan: measured and labelled. What must hold is that nothing is thrown and a hit on a rock no
-                // lighter than the vessel makes no energy.
-                Check(real && t.MaxField < 0 && t.MaxSpeed < velocity.magnitude * 1.5 && (M < m * 0.99 || top < a.Energy * 1.05), line);
-                Data("momentum " + name, "transfer " + (lost < 0.1 ? "within 10 %" : lost < 0.2 ? "within 20 %" : "WRONG by " + F(lost * 100, "F0") + " %") + (top > a.Energy * 1.02 ? ", ENERGY ROSE by " + F((top / a.Energy - 1) * 100, "F0") + " %" : ", no energy made"));
+                Check(real && t.MaxField < 0 && lost < 0.2 && top < a.Energy * 1.02, line + " (limits: 20 % of the momentum, 2 % of the energy)");
             }
             Destroy(t.gameObject);
             foreach (Vessel v in vessels) Park(v, v == _craft ? 30 : 40);
@@ -1193,7 +1245,7 @@ namespace VolumetricAsteroidsDev
             for (int i = 0; i < vessels.Length; i++) NoseAt(vessels[i], new Vector3(0, 2.5f * i, 0), 0.3f);
             Rigidbody[] ship = vessels.SelectMany(v => v.parts).Where(p => p.rb != null).Select(p => p.rb).ToArray();
             float m = ship.Sum(b => b.mass), M = _rock.rb.mass;
-            foreach (Vessel v in vessels) v.ActionGroups.SetGroup(KSPActionGroup.SAS, v == _craft);
+            foreach (Vessel v in vessels) v.ActionGroups.SetGroup(KSPActionGroup.SAS, false);
             Tracker t = Tracker.On(vessels[0], _rock, _col.Field);
             Vector3 dir = WorldDir(Vector3.right);
             for (int i = 0; i < 100; i++) { foreach (Rigidbody b in ship) if (b != null) b.AddForce(dir * push, ForceMode.Acceleration); yield return Steps(1); }
@@ -1219,29 +1271,32 @@ namespace VolumetricAsteroidsDev
             double craft = _craft.GetTotalMass();
             yield return Shot("momentum");
             Vector3 x = Vector3.right, slant = new Vector3(1, 0.7f, 0.3f).normalized;
-            yield return Guarded(Thrown("one part", 5, x * 10, 100, false, _impactor), "momentum");
-            yield return Guarded(Thrown("one part, slow", 5, x, 550, false, _impactor), "momentum");
-            yield return Guarded(Thrown("one part, glancing", 5, slant * 10, 100, false, _impactor), "momentum");
             yield return Guarded(Thrown("4-part craft", 5, x * 5, 150, false, _craft), "momentum");
-            yield return WholeCraft();
-            yield return Guarded(Thrown("rock as heavy as the craft", craft, x * 5, 150, false, _craft), "momentum");
-            yield return WholeCraft();
-            yield return Guarded(Thrown("rock a fifth of the craft", craft / 5, x * 5, 150, false, _craft), "momentum");
-            yield return WholeCraft();
-            yield return Guarded(Thrown("rattling 20 s, one part", 5, slant * 5, 1000, false, _impactor), "momentum");
-            yield return Guarded(Thrown("rattling 20 s, rock a third of the craft", craft / 3, slant * 3, 1000, false, _craft), "momentum");
-            yield return WholeCraft();
-            yield return Guarded(Thrown("rattling 20 s, two vessels, light rock", craft, slant * 3, 1000, false, _craft, _impactor), "momentum");
-            yield return WholeCraft();
-            yield return Guarded(Pressed("pressed", 5, 4, _craft), "momentum");
-            yield return Guarded(Pressed("pressed hard, light rock", craft, 12, _craft), "momentum");
-            yield return WholeCraft();
-            yield return Guarded(Pressed("two vessels pressed", 5, 4, _craft, _impactor), "momentum");
-            if (!_col.Convex)
+            if (Only.Contains("momentumall"))
             {
-                _col.Momentum = false;
-                yield return Guarded(Thrown("control, impulses not passed on", 5, x * 10, 100, true, _impactor), "momentum");
-                _col.Momentum = true;
+                yield return Guarded(Thrown("one part", 5, x * 10, 100, false, _impactor), "momentum");
+                yield return Guarded(Thrown("one part, slow", 5, x, 550, false, _impactor), "momentum");
+                yield return Guarded(Thrown("one part, glancing", 5, slant * 10, 100, false, _impactor), "momentum");
+                yield return WholeCraft();
+                yield return Guarded(Thrown("rock as heavy as the craft", craft, x * 5, 150, false, _craft), "momentum");
+                yield return WholeCraft();
+                yield return Guarded(Thrown("rock a fifth of the craft", craft / 5, x * 5, 150, false, _craft), "momentum");
+                yield return WholeCraft();
+                yield return Guarded(Thrown("rattling 20 s, one part", 5, slant * 5, 1000, false, _impactor), "momentum");
+                yield return Guarded(Thrown("rattling 20 s, rock a third of the craft", craft / 3, slant * 3, 1000, false, _craft), "momentum");
+                yield return WholeCraft();
+                yield return Guarded(Thrown("rattling 20 s, two vessels, light rock", craft, slant * 3, 1000, false, _craft, _impactor), "momentum");
+                yield return WholeCraft();
+                yield return Guarded(Pressed("pressed", 5, 4, _craft), "momentum");
+                yield return Guarded(Pressed("pressed hard, light rock", craft, 12, _craft), "momentum");
+                yield return WholeCraft();
+                yield return Guarded(Pressed("two vessels pressed", 5, 4, _craft, _impactor), "momentum");
+                if (!_col.Convex)
+                {
+                    _col.Momentum = false;
+                    yield return Guarded(Thrown("control, impulses not passed on", 5, x * 10, 100, true, _impactor), "momentum");
+                    _col.Momentum = true;
+                }
             }
             _parking = parking;
             Park(_craft, 30); Park(_impactor, 40);
@@ -1380,12 +1435,11 @@ namespace VolumetricAsteroidsDev
             yield return Steps(200);
             t.Clear();
             foreach (Part p in ship) foreach (ModuleEngines e in p.FindModulesImplementing<ModuleEngines>()) e.Activate();
-            Vector3 v0 = _rock.rb.velocity - _observer.rootPart.rb.velocity;
-            float moment = Time.fixedTime;
+            Vector3 v0 = _rock.rb.velocity - _observer.rootPart.rb.velocity, tide = Vector3.zero;
             _throttle = 1;
-            yield return Steps(500);
+            for (int i = 0; i < 500; i++) { tide += Tide(); yield return Steps(1); }
             float thrust = ship.SelectMany(p => p.FindModulesImplementing<ModuleEngines>()).Sum(e => e.finalThrust);
-            float gained = (_rock.rb.velocity - _observer.rootPart.rb.velocity - v0).magnitude, fair = thrust * 10 / (float)whole.GetTotalMass();
+            float gained = (_rock.rb.velocity - _observer.rootPart.rb.velocity - v0 - tide).magnitude, fair = thrust * 10 / (float)whole.GetTotalMass();
             Check(thrust > 1 && t.Real(500) && gained > fair * 0.7 && gained < fair * 1.3 && t.ContactSteps == 0 && t.MaxMove < 0.3 && whole.parts.Count == parts + 1, _tag + " claw: thrust " + F(thrust, "F2") + " kN for 10 s without self-collision (rock gained " + F(gained, "F5") + " of " + F(fair, "F5") + " m/s): " + t.Sum);
             _throttle = 0;
             t.Clear();
@@ -1432,9 +1486,9 @@ namespace VolumetricAsteroidsDev
                 // shows also that the contact probes above would have noticed
                 StillRock();
                 t.Vessel = free; t.Clear();
-                Place(free, _chamber + new Vector3(-2, 0, 0), Vector3.right, new Vector3(2, 0, 0));
+                Place(free, _chamber + new Vector3(-2, 0, 0), Vector3.left, new Vector3(2, 0, 0)); // tail first, or the claw grabs again
                 yield return Steps(400);
-                Check(t.ContactSteps > 0 && t.Real(400), _tag + " claw released: the ship now hits the wall: " + t.Sum);
+                Check(t.ContactSteps > 0 && t.Real(400) && free.parts.Count == parts, _tag + " claw released: the ship now hits the wall: " + t.Sum);
             }
             Destroy(t.gameObject);
             FlightGlobals.ForceSetActiveVessel(old);
@@ -1486,7 +1540,7 @@ namespace VolumetricAsteroidsDev
             RayCheck(_tag + ": ");
             yield return Guarded(Hold(3000, "hold", false), "large hold");
             Throttle(1);
-            _craft.ActionGroups.SetGroup(KSPActionGroup.SAS, true);
+            Free();
             Tracker t = Tracker.On(_craft, _rock, field);
             Vector3 wall = Wall(Vector3.right);
             NoseAt(_craft, Vector3.zero, 0.3f);
