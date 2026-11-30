@@ -35,4 +35,23 @@ namespace VolumetricAsteroids.Core
 
         public double UpperBound(Double3 center, double radius) => Evaluate(center) + radius;
     }
+
+    /// <summary>Another volume without some protected spheres.</summary>
+    public sealed class DigExcept : IDigShape
+    {
+        private readonly IDigShape _inner;
+        private readonly Double3[] _keep;
+        private readonly double _radius;
+        public DigExcept(IDigShape inner, Double3[] keep, double radius) { _inner = inner; _keep = keep; _radius = radius; }
+
+        public double Evaluate(Double3 p)
+        {
+            double d = _inner.Evaluate(p);
+            foreach (Double3 k in _keep) d = Math.Min(d, (p - k).Length - _radius);
+            return d;
+        }
+
+        public void Box(out Double3 min, out Double3 max) => _inner.Box(out min, out max);
+        public double UpperBound(Double3 center, double radius) => _inner.UpperBound(center, radius);
+    }
 }

@@ -13,6 +13,17 @@ namespace VolumetricAsteroids
         public static double UploadBudget = 2;
         /// <summary>Background threads; 0 chooses by processor.</summary>
         public static int Workers;
+        /// <summary>A key that digs where the mouse points. For development.</summary>
+        public static bool DebugDig =
+#if DEBUG
+            true;
+#else
+            false;
+#endif
+        public static UnityEngine.KeyCode DebugDigKey = UnityEngine.KeyCode.Backslash;
+        public static double DebugDigRadius = 2;
+        /// <summary>Rock this close to a claw's grip can't be dug.</summary>
+        public const double GripRadius = 1.5;
 
         public static void Load()
         {
@@ -21,6 +32,9 @@ namespace VolumetricAsteroids
                 if (bool.TryParse(n.GetValue("detailAroundAllCraft"), out bool b)) DetailAroundAllCraft = b;
                 DetailDistance = Number(n, "detailDistance", DetailDistance, 2, 20);
                 UploadBudget = Number(n, "uploadBudget", UploadBudget, 0.1, 100);
+                if (bool.TryParse(n.GetValue("debugDig"), out bool dig)) DebugDig = dig;
+                if (System.Enum.TryParse(n.GetValue("debugDigKey"), true, out UnityEngine.KeyCode key)) DebugDigKey = key;
+                DebugDigRadius = Number(n, "debugDigRadius", DebugDigRadius, 0.25, 20);
                 Workers = (int)Number(n, "workers", Workers, 0, 32);
             }
         }

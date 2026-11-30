@@ -25,7 +25,7 @@ namespace VolumetricAsteroidsDev
             else if (words[0] == "spike")
             {
                 var t = go.AddComponent<PhysicsSpike>();
-                t.Candidates = words.Length > 1 ? words[1] : "AB";
+                t.Candidates = words.Length > 1 ? words[1] : "A";
                 t.Only = words.Skip(2).Where(w => !w.Contains("=") && w != "sas").ToArray();
                 t.KeepSas = words.Contains("sas");
                 foreach (string w in words.Where(x => x.StartsWith("steps="))) t.HoldSteps = int.Parse(w.Substring(6));

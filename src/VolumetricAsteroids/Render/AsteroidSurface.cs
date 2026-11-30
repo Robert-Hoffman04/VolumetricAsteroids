@@ -43,13 +43,14 @@ namespace VolumetricAsteroids
             public volatile Exception Error;
             public volatile bool Cancelled;
             public readonly Dictionary<LodKey, Piece> New = new Dictionary<LodKey, Piece>();
-            public bool Fresh; // reuse nothing
+            public IDigShape[] Digs;
+            public HashSet<ChunkCoord> Changed; // written before Listed is set
+            public AsteroidCollision.Batch Batch;
             public Stopwatch Age;
         }
 
         [ThreadStatic] private static LodMesher _mesher;
-        private static int _budgetFrame;
-        private static double _budgetUsed;
+        private readonly List<IDigShape> _digs = new List<IDigShape>();
 
         private LodSurface _surface;
         private double _extent;
@@ -62,7 +63,9 @@ namespace VolumetricAsteroids
         private readonly Stack<Piece> _pool = new Stack<Piece>();
         private Request _request;
         private Double3[] _eyes;
-        private bool _stale;
+
+        /// <summary>Its dug chunks are swapped in the same frame as their pictures. May be null.</summary>
+        public AsteroidCollision Collision;
 
         /// <summary>Called when the first set is about to be shown, when a later one was, and on an error (once).</summary>
         public Action First, Swapped;
@@ -76,7 +79,10 @@ namespace VolumetricAsteroids
         public double LastSwapMs { get; private set; }
         public double WorstUploadMs { get; set; }
         public double LastBuildMs { get; private set; }
-        public bool Busy => _request != null || _stale;
+        public bool Busy => _request != null || _digs.Count > 0;
+        public double LastDigMs { get; private set; }
+        public int Digs { get; private set; }
+        public double WorstDigSwapMs { get; set; }
         /// <summary>Keeps the current set, for comparing it with the next one.</summary>
         public bool HoldSwap { get; set; }
         /// <summary>The next set is complete and hidden.</summary>
@@ -94,8 +100,8 @@ namespace VolumetricAsteroids
             return s;
         }
 
-        /// <summary>The field was dug: build everything again.</summary>
-        public void Refresh() { _stale = true; }
+        /// <summary>Removes rock. The field is dug in the background, then picture and colliders change together.</summary>
+        public void Dig(IDigShape dig) { _digs.Add(dig); }
 
         private void LateUpdate()
         {
@@ -115,14 +121,16 @@ namespace VolumetricAsteroids
             if (_request == null)
             {
                 Double3[] eyes = Eyes();
-                if (eyes.Length > 0 && (_stale || Moved(eyes))) Begin(eyes);
+                if (eyes.Length > 0 && (_digs.Count > 0 || Moved(eyes))) Begin(eyes);
             }
             Request r = _request;
             if (r == null) return;
             if (r.Error != null) throw new InvalidOperationException("meshing failed", r.Error);
             if (!r.Listed) return;
+            if (r.Batch == null && Collision != null && r.Changed.Count > 0) r.Batch = Collision.Begin(r.Changed, _surface.Field);
+            if (r.Batch != null) Collision.Work(r.Batch); // colliders before pictures
             Upload(r);
-            SwapPending = r.Taken == r.Missing;
+            SwapPending = r.Taken == r.Missing && (r.Batch == null || r.Batch.Ready);
             if (SwapPending && !HoldSwap) Swap(r);
         }
 
@@ -172,23 +180,44 @@ namespace VolumetricAsteroids
 
         private void Begin(Double3[] eyes)
         {
-            var r = new Request { Eyes = eyes, Fresh = _stale, Age = Stopwatch.StartNew() };
-            _request = r; _eyes = eyes; _stale = false;
+            var r = new Request { Eyes = eyes, Digs = _digs.ToArray(), Age = Stopwatch.StartNew() };
+            _digs.Clear();
+            _request = r; _eyes = eyes;
             LodSurface surface = _surface;
             double extent = _extent, factor = Settings.DetailDistance;
-            var have = r.Fresh ? new HashSet<LodKey>() : new HashSet<LodKey>(_shown.Keys);
+            var have = new HashSet<LodKey>(_shown.Keys);
             WorkQueue.Add(() =>
             {
                 try
                 {
+                    // only here, one request at a time, so no picture is ever made from a half-dug field
+                    var changed = new HashSet<ChunkCoord>();
+                    foreach (IDigShape d in r.Digs) changed.UnionWith(surface.Field.Dig(d));
+                    r.Changed = changed;
+                    if (changed.Count > 0)
+                    {
+                        // a node also reads samples of those touching it
+                        var dirty = new HashSet<(int, ChunkCoord)>();
+                        foreach (ChunkCoord c in changed)
+                            for (int l = 0, top = LodTree.TopLevel(extent, surface.Field.VoxelSize); l <= top; l++)
+                                for (int i = 0; i < 27; i++) dirty.Add((l, new ChunkCoord((c.X >> l) + i % 3 - 1, (c.Y >> l) + i / 3 % 3 - 1, (c.Z >> l) + i / 9 - 1)));
+                        have.RemoveWhere(k => dirty.Contains((k.Level, k.Coord)));
+                    }
                     var wanted = new HashSet<LodKey>(new LodTree(surface.Field, extent, factor, eyes).Select());
                     var missing = new List<LodKey>();
                     foreach (LodKey k in wanted) if (!have.Contains(k)) missing.Add(k);
                     r.Wanted = wanted; r.Missing = missing.Count; r.Listed = true;
-                    foreach (LodKey k in missing) WorkQueue.Add(() => Make(r, surface, k));
+                    if (r.Digs.Length > 0) missing.Sort((a, b) => Away(surface, a, eyes[0]).CompareTo(Away(surface, b, eyes[0])));
+                    foreach (LodKey k in missing) WorkQueue.Add(() => Make(r, surface, k), r.Digs.Length > 0);
                 }
                 catch (Exception e) { r.Error = e; r.Listed = true; }
             });
+        }
+
+        private static double Away(LodSurface s, LodKey k, Double3 eye)
+        {
+            double size = s.Field.ChunkSize * (1 << k.Level);
+            return (new Double3((k.Coord.X + 0.5) * size, (k.Coord.Y + 0.5) * size, (k.Coord.Z + 0.5) * size) - eye).LengthSquared;
         }
 
         private static void Make(Request r, LodSurface surface, LodKey k)
@@ -261,11 +290,11 @@ namespace VolumetricAsteroids
 
         private void Upload(Request r)
         {
-            if (_budgetFrame != Time.frameCount) { _budgetFrame = Time.frameCount; _budgetUsed = 0; }
+            double before = FrameBudget.Used;
             var watch = Stopwatch.StartNew();
             // Stops early enough that one more mesh of the usual cost still fits.
             double last = 0;
-            while (_budgetUsed + watch.Elapsed.TotalMilliseconds + last < Settings.UploadBudget && r.Done.TryDequeue(out Made m))
+            while (before + watch.Elapsed.TotalMilliseconds + last < Settings.UploadBudget && r.Done.TryDequeue(out Made m))
             {
                 double t = watch.Elapsed.TotalMilliseconds;
                 r.Taken++;
@@ -273,8 +302,8 @@ namespace VolumetricAsteroids
                 last = watch.Elapsed.TotalMilliseconds - t;
             }
             double used = watch.Elapsed.TotalMilliseconds;
-            _budgetUsed += used;
-            if (_budgetUsed > WorstUploadMs) WorstUploadMs = _budgetUsed;
+            FrameBudget.Add(used);
+            if (before + used > WorstUploadMs) WorstUploadMs = before + used;
         }
 
         private Piece Fill(Made m)
@@ -333,12 +362,14 @@ namespace VolumetricAsteroids
                 if (old.Value == null || next.TryGetValue(old.Key, out Piece p) && p == old.Value) continue;
                 Recycle(old.Value);
             }
+            if (r.Batch != null) Collision.Commit(r.Batch);
             _shown = next; _request = null; SwapPending = false;
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
             if (changed && _part != null) _part.RefreshHighlighter(); // its outline covers whichever renderers exist
             LastBuildMs = r.Age.Elapsed.TotalMilliseconds;
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
+            if (r.Digs.Length > 0) { Digs += r.Digs.Length; LastDigMs = LastBuildMs; WorstDigSwapMs = Math.Max(WorstDigSwapMs, LastSwapMs); }
             Swapped?.Invoke();
         }
 
@@ -354,6 +385,7 @@ namespace VolumetricAsteroids
             if (_request != null)
             {
                 _request.Cancelled = true;
+                if (_request.Batch != null && Collision != null) Collision.Cancel(_request.Batch);
                 foreach (Piece p in _request.New.Values) if (p != null) Destroy(p.Mesh);
             }
             foreach (Piece p in _shown.Values) if (p != null) Destroy(p.Mesh);

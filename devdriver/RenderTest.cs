@@ -407,9 +407,8 @@ namespace VolumetricAsteroidsDev
             Double3 D(Vector3 v) => new Double3(v.x, v.y, v.z);
             Vector3 mouth = dir * (ground + 2), end = dir * (ground - deep);
             _cavityDir = dir; _cavityGround = ground; _cavityDeep = deep;
-            _m.Field.Dig(new DigCapsule(D(mouth), D(end), w));
-            _m.Field.Dig(new DigCapsule(D(end), D(end + side * deep * 0.3f), w * 1.2f));
-            _m.Surface.Refresh();
+            _m.Surface.Dig(new DigCapsule(D(mouth), D(end), w));
+            _m.Surface.Dig(new DigCapsule(D(end), D(end + side * deep * 0.3f), w * 1.2f));
             Place(dir * (ground + w * 4) + side * w * 2, dir * (ground - 1));
             yield return Settle();
             Check(_m.Field.EditedChunkCount > 0 && Depth(end) > 0.3f, t + " cavity drawn: " + _m.Field.EditedChunkCount + " chunks edited, inner surface seen in meshes");
@@ -492,7 +491,7 @@ namespace VolumetricAsteroidsDev
                 {
                     Check(_m.Shown && !_m.StockRenderer.enabled, "surface shown before the late failure");
                     ThrowingOperation.Armed = true;
-                    _m.Surface.Refresh();
+                    _m.Surface.Dig(new DigCapsule(new Double3(0, 0, 0), new Double3(0, 0, 0), 2));
                     yield return Until(() => _m.HasFailed, 60, "the late failure");
                 }
                 yield return new WaitForSecondsRealtime(1);

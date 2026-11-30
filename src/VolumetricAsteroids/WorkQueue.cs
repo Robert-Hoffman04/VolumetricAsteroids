@@ -7,11 +7,11 @@ namespace VolumetricAsteroids
     /// <summary>A few background threads shared by all asteroids. Jobs must not touch Unity objects and must catch their errors.</summary>
     public static class WorkQueue
     {
-        private static readonly ConcurrentQueue<Action> Jobs = new ConcurrentQueue<Action>();
+        private static readonly ConcurrentQueue<Action> Jobs = new ConcurrentQueue<Action>(), First = new ConcurrentQueue<Action>();
         private static readonly SemaphoreSlim Ready = new SemaphoreSlim(0);
         private static bool _started;
 
-        public static void Add(Action job)
+        public static void Add(Action job, bool first = false)
         {
             lock (Ready)
                 if (!_started)
@@ -21,13 +21,13 @@ namespace VolumetricAsteroids
                     for (int i = 0; i < n; i++)
                         new Thread(Loop) { IsBackground = true, Priority = ThreadPriority.BelowNormal, Name = "VolumetricAsteroids " + i }.Start();
                 }
-            Jobs.Enqueue(job);
+            (first ? First : Jobs).Enqueue(job);
             Ready.Release();
         }
 
         private static void Loop()
         {
-            for (;;) { Ready.Wait(); if (Jobs.TryDequeue(out Action job)) job(); }
+            for (;;) { Ready.Wait(); if (First.TryDequeue(out Action job) || Jobs.TryDequeue(out job)) job(); }
         }
     }
 }

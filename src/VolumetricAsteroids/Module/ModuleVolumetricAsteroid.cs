@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
 using VolumetricAsteroids.Core;
@@ -6,8 +7,8 @@ using VolumetricAsteroids.Core;
 namespace VolumetricAsteroids
 {
     /// <summary>
-    /// Replaces the asteroid's picture by a surface made from its density field. Stock's modules, colliders and mass are left
-    /// alone. On any failure stock's own picture stays or comes back.
+    /// Replaces the asteroid's picture by a surface made from its density field. and its collision by one
+    /// that follows caves. On any failure stock's own picture and colliders stay or come back.
     /// </summary>
     public class ModuleVolumetricAsteroid : PartModule
     {
@@ -16,6 +17,7 @@ namespace VolumetricAsteroids
             public LodSurface Surface;
             public ShapeNode Resolved;
             public double Extent, Ms;
+            public MassShape Mass;
             public Exception Error;
         }
 
@@ -26,12 +28,14 @@ namespace VolumetricAsteroids
         private Renderer _stock;
         private Material _made;
         private volatile Plan _plan;
+        private MassShape _mass;
         private bool _destroyed;
         // saved
         private ConfigNode _saved;
         private double _voxel, _radius;
 
         public AsteroidSurface Surface { get; private set; }
+        public AsteroidCollision Collision { get; private set; }
         public DensityField Field { get; private set; }
         public string RecipeName { get; private set; }
         public string Error { get; private set; }
@@ -76,7 +80,11 @@ namespace VolumetricAsteroids
                 if (_phase == Phase.WaitForStock) WaitForStock();
                 else if (_phase == Phase.Building && _plan != null) StartSurface(_plan);
                 // something else may switch stock's renderer on again
-                else if (_phase == Phase.Shown && _stock != null && _stock.enabled) _stock.enabled = false;
+                else if (_phase == Phase.Shown)
+                {
+                    if (_stock != null && _stock.enabled) _stock.enabled = false;
+                    if (Collision == null) StartCollision();
+                }
             }
             catch (Exception e) { Fail(e); }
         }
@@ -140,6 +148,7 @@ namespace VolumetricAsteroids
                     }
                 }
                 else ShapeExtent.Heights(shape, plan.Extent, 1000, out s.LowestRadius, out s.HighestRadius);
+                plan.Mass = MassShape.Of(shape, plan.Extent);
                 plan.Surface = s;
                 plan.Ms = watch.Elapsed.TotalMilliseconds;
             }
@@ -164,7 +173,63 @@ namespace VolumetricAsteroids
                 _voxel = Field.VoxelSize;
                 if (!(_radius > 0)) _radius = Math.Pow(part.GetComponentInChildren<PAsteroid>().volume / 4.1887902047863905, 1.0 / 3);
             };
+            _mass = plan.Mass;
             _phase = Phase.Surfacing;
+        }
+
+        private void StartCollision()
+        {
+            Collider template = null;
+            foreach (Collider c in part.GetComponentInChildren<PAsteroid>().GetComponentsInChildren<Collider>(true)) if (!c.isTrigger) { template = c; break; }
+            if (template == null || part.rb == null) return; // the game is still making them
+            Collision = AsteroidCollision.Create(part, Field, _mass, template);
+            Collision.Failed = Fail;
+            Surface.Collision = Collision;
+        }
+
+        /// <summary>Removes a ball of rock; place in the asteroid's own coordinates. False if there is nothing to dig in yet.</summary>
+        public bool DigSphere(Double3 centre, double radius) => DigCapsule(centre, centre, radius);
+
+        /// <summary>Removes a capsule of rock. Rock held by a claw stays.</summary>
+        public bool DigCapsule(Double3 from, Double3 to, double radius)
+        {
+            if (_phase != Phase.Shown || Surface == null || Collision == null || !Collision.Active || !(radius > 0)) return false;
+            IDigShape dig = new DigCapsule(from, to, radius);
+            Double3[] grips = Grips();
+            if (grips.Length > 0) dig = new DigExcept(dig, grips, Settings.GripRadius);
+            Surface.Dig(dig);
+            return true;
+        }
+
+        /// <summary>Where claws hold this asteroid, in its own coordinates.</summary>
+        public Double3[] Grips()
+        {
+            var list = new List<Double3>();
+            foreach (Part p in vessel.parts)
+            {
+                if (p == part || p.parent != part && part.parent != p) continue;
+                var claw = p.FindModuleImplementing<ModuleGrappleNode>();
+                Transform t = claw != null && claw.nodeTransform != null ? claw.nodeTransform : p.transform;
+                list.Add(AsteroidCollision.D(part.transform.InverseTransformPoint(t.position)));
+            }
+            return list.ToArray();
+        }
+
+        /// <summary>Gives the asteroid back to the game.</summary>
+        public void Release()
+        {
+            if (_phase == Phase.Off) return;
+            if (_phase != Phase.Failed) Clear();
+            _phase = Phase.Off;
+        }
+
+        private void Clear()
+        {
+            if (Surface != null) Destroy(Surface.gameObject);
+            Surface = null;
+            if (Collision != null) Collision.Remove();
+            Collision = null;
+            if (_stock != null) _stock.enabled = true;
         }
 
         private void Fail(Exception e)
@@ -174,9 +239,7 @@ namespace VolumetricAsteroids
             Exception inner = e;
             while (inner.InnerException != null) inner = inner.InnerException;
             Error = inner.Message;
-            if (Surface != null) Destroy(Surface.gameObject);
-            Surface = null;
-            if (_stock != null) _stock.enabled = true;
+            Clear();
             if (!_destroyed) Debug.LogWarning("[VolumetricAsteroids] " + (vessel != null ? vessel.vesselName : "asteroid") + " keeps its stock surface: "
                 + Error.Replace('\n', ' '));
         }

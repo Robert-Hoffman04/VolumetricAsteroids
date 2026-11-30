@@ -28,7 +28,7 @@ namespace VolumetricAsteroidsDev
         private const float Voxel = 0.5f;
         private Vessel _ast, _craft, _observer, _impactor;
         private Part _rock;
-        private SpikeColliders _col;
+        private AsteroidCollision _col;
         private string _tag;
         private float _throttle;
         private Vector3 _parking;                  // outside the rock
@@ -152,7 +152,7 @@ namespace VolumetricAsteroidsDev
                     {
                         Vector3 w = c.transform.TransformPoint(mid + Vector3.Scale(half, new Vector3(x, y, z)));
                         w = newRoot + turn * (w - oldRoot);
-                        Double3 at = SpikeColliders.D(_rock.transform.InverseTransformPoint(w));
+                        Double3 at = AsteroidCollision.D(_rock.transform.InverseTransformPoint(w));
                         worst = Math.Max(worst, wide ? _field.Shape.Evaluate(at) : _field.Evaluate(at));
                         n++;
                     }
@@ -180,7 +180,7 @@ namespace VolumetricAsteroidsDev
             {
                 double d = (i % 2 == 0 ? 1 : -1) * (40 + 10 * (i / 2));
                 Vector3 w = from + along * (float)d;
-                if (_field.Shape.Evaluate(SpikeColliders.D(_rock.transform.InverseTransformPoint(w))) > -30) continue;
+                if (_field.Shape.Evaluate(AsteroidCollision.D(_rock.transform.InverseTransformPoint(w))) > -30) continue;
                 if (FlightGlobals.VesselsLoaded.Any(v => v.rootPart != _rock && (v.CoM - (Vector3d)w).magnitude < 25)) continue;
                 return d;
             }
@@ -236,8 +236,8 @@ namespace VolumetricAsteroidsDev
             if (f > -margin) throw new Exception("bad spawn: " + v.vesselName + " at " + local.ToString("F1") + " would have field " + F(f, "F2") + " m, needs under " + F(-margin, "F2"));
             if (_col != null)
             {
-                _col.Ensure(SpikeColliders.D(local), 6);
-                if (!_col.Exists(SpikeColliders.D(local), 6)) throw new Exception("bad spawn: colliders missing around " + local.ToString("F1"));
+                _col.Ensure(AsteroidCollision.D(local), 6);
+                if (!_col.Exists(AsteroidCollision.D(local), 6)) throw new Exception("bad spawn: colliders missing around " + local.ToString("F1"));
             }
             Move(v, pos, turn, localVelocity);
             StartCoroutine(Confirm(v));
@@ -328,7 +328,7 @@ namespace VolumetricAsteroidsDev
             }
             Vector3 along = _rock.transform.InverseTransformDirection(((Vector3)_ast.obt_velocity).normalized);
             foreach (float d in new[] { 60f, -60f }) // spawns along the orbit from a craft parked at (0, 80, 30), or still in the chamber
-                Trace("AUDIT first layout, spawned " + d + " m from the parked craft: field " + F(shape.Evaluate(SpikeColliders.D(new Vector3(0, 80, 30) + along * d)), "F1") + ", from one in the chamber: " + F(shape.Evaluate(SpikeColliders.D(along * d)), "F1"));
+                Trace("AUDIT first layout, spawned " + d + " m from the parked craft: field " + F(shape.Evaluate(AsteroidCollision.D(new Vector3(0, 80, 30) + along * d)), "F1") + ", from one in the chamber: " + F(shape.Evaluate(AsteroidCollision.D(along * d)), "F1"));
             _field = now;
         }
 
@@ -341,7 +341,7 @@ namespace VolumetricAsteroidsDev
             int n = 0;
             if (_rock != null)
                 foreach (Transform child in _rock.transform)
-                    if (child.name != "spike colliders") n += child.GetComponentsInChildren<Collider>().Count(c => c.enabled);
+                    if (child.name != "VolumetricCollision") n += child.GetComponentsInChildren<Collider>().Count(c => c.enabled);
             return n + (_rock == null ? 0 : _rock.GetComponents<Collider>().Count(c => c.enabled));
         }
 
@@ -358,7 +358,7 @@ namespace VolumetricAsteroidsDev
             light.type = LightType.Point; light.range = 40; light.intensity = 1.2f;
             DensityField f = _field;
             Vector3 centre = radius > 100 ? Vector3.zero : _mouth;
-            ChunkCoord c0 = f.ChunkAt(SpikeColliders.D(centre));
+            ChunkCoord c0 = f.ChunkAt(AsteroidCollision.D(centre));
             int n = (int)Math.Ceiling(Math.Min(radius, 110) / f.ChunkSize);
             var made = new List<ChunkMesh>();
             var job = new Thread(() =>
@@ -474,10 +474,10 @@ namespace VolumetricAsteroidsDev
             private void Log(Vector3 world, Vector3 local)
             {
                 double dv = _have ? (Velocity - _lastVel).magnitude : 0;
-                SpikeColliders col = Rock.GetComponent<SpikeColliders>();
+                AsteroidCollision col = Rock.GetComponent<AsteroidCollision>();
                 _log.Enqueue("  step " + Steps + " speed " + F(Velocity.magnitude, "F4") + " dv " + F(dv, "F4") + " local " + local.ToString("F3") + " turned " + F(Quaternion.Angle(_firstLocal, Local), "F2")
                     + " origin " + F(world.magnitude, "F1") + " rock at " + F(Rock.transform.position.magnitude, "F1") + " v " + F(Rock.rb.velocity.magnitude, "F4") + " w " + F(Rock.rb.angularVelocity.magnitude, "F6") + " inertia " + Rock.rb.inertiaTensor.x.ToString("E2")
-                    + (col == null || col.Shell == null ? "" : " shell off " + F((col.Shell.transform.position - Rock.transform.position).magnitude, "F4") + " resyncs " + col.Resyncs + " limited " + col.Limited)
+                    + (col == null ? "" : " moves " + col.Resyncs + " limited " + col.Limited)
                     + " contact " + Contact + " parts " + (Vessel == null ? 0 : Vessel.parts.Count) + " spins " + (Vessel == null ? "" : string.Join(" ", Vessel.parts.Select(p => p.rb == null ? "-" : F((p.rb.velocity - Part.rb.velocity).magnitude, "F2") + "/" + F(p.rb.angularVelocity.magnitude, "F2")).ToArray())));
                 if (_log.Count > 12) _log.Dequeue();
                 if (_quiet > 0) _quiet--;
@@ -510,7 +510,7 @@ namespace VolumetricAsteroidsDev
                 Log(world, local);
                 if (Field != null)
                 {
-                    double f = Field.Evaluate(SpikeColliders.D(local));
+                    double f = Field.Evaluate(AsteroidCollision.D(local));
                     MaxField = Math.Max(MaxField, f); MinField = Math.Min(MinField, f);
                 }
                 LastLocal = local; _lastVel = Velocity; _have = true;
@@ -573,12 +573,12 @@ namespace VolumetricAsteroidsDev
             foreach (char c in Candidates)
             {
                 _tag = c.ToString();
-                yield return Guarded(Candidate(c == 'B'), "candidate " + c);
+                yield return Guarded(c == 'D' ? Digging() : Candidate(false), "candidate " + c);
                 _deadline = float.MaxValue;
                 _throttle = 0;
                 Time.timeScale = 1;
                 TimeWarp.SetRate(0, true);
-                if (_col != null) { _col.Remove(); _col = null; }
+                if (_col != null) { _col.Remove(false); _col = null; }
                 _field = null;
                 if (_ast != null && _ast != FlightGlobals.ActiveVessel) _ast.Die();
                 yield return Steps(50);
@@ -670,6 +670,7 @@ namespace VolumetricAsteroidsDev
                 && _ast.rootPart.rb != null && !_ast.rootPart.rb.isKinematic, 60, "asteroid to unpack");
             yield return new WaitForSecondsRealtime(4); // its collider coroutine
             _rock = _ast.rootPart;
+            if (!_keepModule) _rock.FindModuleImplementing<ModuleVolumetricAsteroid>().Release(); // this test makes its own field
         }
 
         private Mesh StockMesh() => _rock.GetComponentInChildren<PAsteroid>().VisualRenderer.GetComponent<MeshFilter>().sharedMesh;
@@ -786,9 +787,9 @@ namespace VolumetricAsteroidsDev
         private DensityField Carve(Shape s, double voxel, Vector3 at)
         {
             var f = new DensityField(s, voxel);
-            f.Dig(new DigCapsule(SpikeColliders.D(at + new Vector3(-5, 0, 0)), SpikeColliders.D(at + new Vector3(5, 0, 0)), 5)); // a chamber
-            f.Dig(new DigCapsule(SpikeColliders.D(at), SpikeColliders.D(at + new Vector3(0, 11, 0)), 2.5));                      // a dead-end gallery off it
-            f.Dig(new DigCapsule(SpikeColliders.D(at), SpikeColliders.D(at + _outward * 32), 4));                                // the way in
+            f.Dig(new DigCapsule(AsteroidCollision.D(at + new Vector3(-5, 0, 0)), AsteroidCollision.D(at + new Vector3(5, 0, 0)), 5)); // a chamber
+            f.Dig(new DigCapsule(AsteroidCollision.D(at), AsteroidCollision.D(at + new Vector3(0, 11, 0)), 2.5));                      // a dead-end gallery off it
+            f.Dig(new DigCapsule(AsteroidCollision.D(at), AsteroidCollision.D(at + _outward * 32), 4));                                // the way in
             return f;
         }
 
@@ -810,7 +811,7 @@ namespace VolumetricAsteroidsDev
         private void Locate(Shape s, float from, float to)
         {
             var f = new DensityField(s, Voxel);
-            while (from < to && f.Evaluate(SpikeColliders.D(_outward * from)) > 0) from += 0.05f;
+            while (from < to && f.Evaluate(AsteroidCollision.D(_outward * from)) > 0) from += 0.05f;
             _mouth = _outward * from;
             _chamber = _outward * (from - 22);
         }
@@ -823,7 +824,6 @@ namespace VolumetricAsteroidsDev
             Data("asteroid", "mass " + F(_rock.mass, "F1") + " t, inertia " + _rock.rb.inertiaTensor.ToString("F0") + ", com " + _rock.rb.centerOfMass.ToString("F3") + ", layer " + template.gameObject.layer
                 + ", stock colliders " + _rock.GetComponentsInChildren<MeshCollider>().Length);
             Shape shape = StockShape(StockMesh());
-            foreach (Collider c in _rock.GetComponentsInChildren<Collider>(true)) c.enabled = false;
             Locate(shape, 10, 80);
             _parking = _outward * ((_mouth.magnitude) + 60);
             DensityField field = _field = Carve(shape, Voxel, _chamber);
@@ -832,9 +832,8 @@ namespace VolumetricAsteroidsDev
             AuditFirstLayout(shape);
             yield return Draw(110);
             Data("field", "edited chunks " + field.EditedChunkCount);
-            _col = _rock.gameObject.AddComponent<SpikeColliders>();
-            if (Range > 0 && convex) { _col.LoadRange = Range; _col.KeepRange = Range * 1.5f; }
-            _col.Setup(_rock, field, convex, template);
+            _col = AsteroidCollision.Create(_rock, field, MassShape.Of(shape, 40), template);
+            yield return Until(() => _col.Active, 20, "the mod's colliders to take over");
             StillRock();
             yield return Steps(20);
             Park(_impactor, 40);
@@ -852,6 +851,101 @@ namespace VolumetricAsteroidsDev
             if (Want("claw")) yield return Bounded(Claw(), "claw");
             if (Want("large")) yield return Bounded(Large(convex, template), "large");
         }
+
+        /// <summary>The asteroid's own module, untouched: it takes over, is dug open, and a craft works inside.</summary>
+        private IEnumerator Digging()
+        {
+            Trace("=== digging ===");
+            _keepModule = true;
+            yield return SpawnRock(UntrackedObjectClass.F, Seed, 120);
+            var m = _rock.FindModuleImplementing<ModuleVolumetricAsteroid>();
+            yield return Until(() => m.HasFailed || m.Collision != null && m.Collision.Active, 60, "the module to take over");
+            Check(!m.HasFailed && StockOn() == 0 && m.Collision.Active && !m.StockRenderer.enabled, "module took over: colliders of the game on " + StockOn() + ", error " + m.Error);
+            _col = m.Collision;
+            Locate(m.Field.Shape, 10, 80);
+            _parking = _outward * (_mouth.magnitude + 60);
+            Func<Vector3, Double3> d = AsteroidCollision.D;
+            Vector3 at = _chamber, o = new Vector3(5, 0, 0);
+            bool same = true; int compared = 0; double field = 0;
+            bool compare = true;
+            m.Surface.Swapped = () =>
+            {
+                if (!compare) return; // it costs frame time
+                var nets = new SurfaceNets();
+                foreach (ChunkCoord c in _col.Loaded.Take(80)) { ChunkMesh x = nets.Build(m.Field, c); compared++; if (x == null || x.Hash() != _col.Surface(c).Hash()) same = false; }
+            };
+            bool asked = m.DigCapsule(d(at - o), d(at + o), 5) & m.DigCapsule(d(at), d(at + _outward * 32), 4);
+            yield return Until(() => m.Surface.Digs >= 2, 60, "the digs");
+            Data("cave", "dug in " + F(m.Surface.LastDigMs, "F0") + " ms, edited chunks " + m.Field.EditedChunkCount);
+            Check(asked && m.Field.Evaluate(d(at)) < 0, "digs accepted and the chamber is open");
+            _field = m.Field;
+            StillRock();
+            Park(_impactor, 40);
+            yield return FlyIn(_craft, true);
+            Place(_craft, _chamber + new Vector3(-3, 0, 0), Vector3.right, Vector3.zero);
+            yield return Steps(100);
+            RayCheck("dig: ");
+            yield return Bounded(Hold(1500, "hold", false), "hold");
+            if (_craft == null || _craft.parts.Count != 4) yield return WholeCraft();
+
+            // a dig under a craft that thrusts against the wall
+            for (int arm = 0; arm < 2; arm++)
+            {
+                StillRock();
+                Place(_craft, _chamber + new Vector3(-3, 0, 0), Vector3.right, Vector3.zero);
+                yield return Steps(60);
+                Vector3 wall = Wall(Vector3.right);
+                NoseAt(_craft, Vector3.zero, 0.3f);
+                Free(); Throttle(1);
+                Tracker t = Tracker.On(_craft, _rock, _field);
+                yield return Steps(400);
+                t.Clear(); yield return Steps(50);
+                bool rested = t.Real(50) && t.ContactSteps > 45 && t.MaxSpeed < 0.1;
+                double a = Thrust() / _craft.GetTotalMass();
+                int commits = _col.Commits, digs = m.Surface.Digs;
+                t.Clear();
+                if (arm == 0) m.DigSphere(d(wall), 1.5);          // the support goes: it falls about 1.5 m
+                else m.DigSphere(d(wall + new Vector3(0, 2.2f, 0)), 1.5); // beside the contact
+                double worstFrame = 0;
+                for (float f = Time.realtimeSinceStartup; m.Surface.Digs == digs && Time.realtimeSinceStartup - f < 10;) { yield return null; worstFrame = Math.Max(worstFrame, Time.unscaledDeltaTime); }
+                int steps = t.Steps;
+                double atSwap = t.MaxDv;
+                yield return Steps(300);
+                string sum = t.Sum; double top = t.MaxSpeed, deepest = t.MaxField; bool real = t.Real(300);
+                t.Clear(); yield return Steps(100);
+                double limit = arm == 0 ? Math.Sqrt(2 * a * 2.2) + 0.2 : 0.3;
+                Check(rested && real && _col.Commits > commits && top < limit && deepest < 0 && _craft.parts.Count == 4 && t.ContactSteps > 80,
+                    "dig " + (arm == 0 ? "under" : "beside") + " the contact: limit " + F(limit, "F2") + " m/s, thrust gives " + F(a, "F2") + " m/s2, swap after " + steps + " steps, contact afterwards " + t.ContactSteps + " of " + t.Steps + "; " + sum + ", worst frame " + F(worstFrame * 1000, "F1") + " ms, dig took " + F(m.Surface.LastDigMs, "F0") + " ms");
+                Throttle(0);
+                Destroy(t.gameObject);
+            }
+
+            // many digs in a row, frame times against quiet ones
+            Place(_craft, _chamber + new Vector3(-3, 0, 0), Vector3.right, Vector3.zero);
+            yield return Steps(100);
+            compare = false;
+            double quiet = 0, busy = 0;
+            for (int i = 0; i < 120; i++) { yield return null; quiet = Math.Max(quiet, Time.unscaledDeltaTime); }
+            FrameBudget.Worst = 0; m.Surface.WorstDigSwapMs = 0; m.Surface.WorstUploadMs = 0; _col.StreamMsMax = 0;
+            int before = m.Surface.Digs;
+            for (int i = 0; i < 180; i++)
+            {
+                if (i % 6 == 0 && i < 120) m.DigSphere(d(_chamber + new Vector3(0, 4 + i * 0.05f, 0)), 2);
+                yield return null; busy = Math.Max(busy, Time.unscaledDeltaTime);
+            }
+            compare = true;
+            yield return Until(() => !m.Surface.Busy, 30, "the last dig");
+            m.Surface.Swapped();
+            Data("20 digs in 2 s", "worst frame " + F(busy * 1000, "F1") + " ms, quiet " + F(quiet * 1000, "F1") + " ms, worst upload budget " + F(FrameBudget.Worst, "F2") + ", worst swap " + F(m.Surface.WorstDigSwapMs, "F2") + " ms, worst step " + F(_col.StreamMsMax, "F2") + " ms, last dig to swap " + F(m.Surface.LastDigMs, "F0") + " ms, late chunks " + _col.Late + ", synchronous builds " + _col.SyncBuilds);
+            Check(m.Surface.Digs == before + 20 && same && compared > 0 && !m.HasFailed, "all 20 digs done; at every swap the loaded colliders were those of the field the picture shows (" + compared + " compared), error " + m.Error);
+            yield return Steps(10);
+            Check(StockOn() == 0, "colliders of the game stay off: " + StockOn());
+            m.Surface.Swapped = null;
+            yield return Shot("dug");
+            _col = null;
+            _keepModule = false;
+        }
+        private bool _keepModule;
 
         private void Park(Vessel v, float y) { if (v != null && v.rootPart != null) Place(v, _parking + new Vector3(y, 0, 0), Vector3.up, Vector3.zero, 20); }
 
@@ -898,11 +992,11 @@ namespace VolumetricAsteroidsDev
             var rng = new Rng(4);
             for (int i = 0; i < 300; i++)
             {
-                Vector3 d = SpikeColliders.V(rng.Direction());
+                Vector3 d = AsteroidCollision.V(rng.Direction());
                 float at = 0; // where the field says the wall is
-                while (at < 40 && _field.Evaluate(SpikeColliders.D(_chamber + d * at)) < 0) at += 0.1f;
+                while (at < 40 && _field.Evaluate(AsteroidCollision.D(_chamber + d * at)) < 0) at += 0.1f;
                 if (at >= 40) { open++; continue; }
-                if (!_col.Exists(SpikeColliders.D(_chamber + d * at), 0.6)) continue; // beyond the streaming range
+                if (!_col.Exists(AsteroidCollision.D(_chamber + d * at), 0.6)) continue; // beyond the streaming range
                 want++;
                 RaycastHit h = Physics.RaycastAll(World(_chamber), WorldDir(d), 45, 1 << 0).Where(x => x.collider.transform.IsChildOf(_rock.transform)).OrderBy(x => x.distance).FirstOrDefault();
                 if (h.collider == null) continue;
@@ -945,7 +1039,7 @@ namespace VolumetricAsteroidsDev
             Check(t.Real(steps) && t.MaxMove < 0.1 && t.MaxSpeed < 0.1 && t.ContactSteps > t.Steps * 0.95 && t.PartCount == _craft.parts.Count && Thrust() > 1,
                 _tag + " " + name + ": held by thrust for " + F(t.Steps * 0.02, "F0") + " s: " + t.Sum);
             Vector3 vel = _ast.rootPart.rb.velocity;
-            Data(name + " shell", "shifts over 0.5 m followed " + _col.ShiftsProved + ", not followed " + _col.ShiftsWrong + ", resyncs " + _col.Resyncs + ", anchor moved " + _col.Reanchors + ", limited " + _col.Limited);
+            Data(name + " shell", "moves taken over " + _col.Resyncs + ", largest " + F(_col.LargestMove, "F5") + " m, rock written back " + _col.WroteBack + ", shells " + _col.Shells + ", limited " + _col.Limited);
             if (!events) { yield return HoldControls(t, name, baseStep, baseDv); Destroy(t.gameObject); yield break; }
 
             if (steps < 15000) { _rock.rb.angularVelocity = WorldDir(Vector3.forward) * 0.0018f; yield return Steps(200); } // the spin 300 s of thrust gives it
@@ -998,12 +1092,12 @@ namespace VolumetricAsteroidsDev
             FloatingOrigin.SetOffset(_craft.transform.position + new Vector3(300, -200, 100));
             float moved = (_craft.rootPart.transform.position - shiftFrom).magnitude;
             yield return Steps(150);
-            Data("origin shift", "shifts over 0.5 m followed " + _col.ShiftsProved + ", not followed " + _col.ShiftsWrong + "; shell resyncs " + (_col.Resyncs - resyncs) + " in 150 steps, " + resyncs + " before; shell " + (_col.Shell == null ? "none" : F((_col.Shell.transform.position - _rock.transform.TransformPoint(_col.Shell.transform.localPosition)).magnitude, "F5") + " m off, velocity against the rock " + F((_col.Shell.velocity - _rock.rb.velocity).magnitude, "F5") + " m/s") + ", rock velocity " + F(_rock.rb.velocity.magnitude, "F4") + ", spin " + F(_rock.rb.angularVelocity.magnitude, "F5"));
+            Data("origin shift", "moves taken over " + _col.Resyncs + ", largest " + F(_col.LargestMove, "F5") + " m, rock written back " + _col.WroteBack + "; shell resyncs " + (_col.Resyncs - resyncs) + " in 150 steps, " + resyncs + " before; shell " + (Shell == null ? "none" : F((Shell.transform.position - _rock.transform.TransformPoint(Shell.transform.localPosition)).magnitude, "F5") + " m off, velocity against the rock " + F((Shell.velocity - _rock.rb.velocity).magnitude, "F5") + " m/s") + ", rock velocity " + F(_rock.rb.velocity.magnitude, "F4") + ", spin " + F(_rock.rb.angularVelocity.magnitude, "F5"));
             Check(calm(150) && moved > 300, _tag + " floating origin shifted by " + F(moved, "F0") + " m: " + t.Sum);
 
             yield return Rest(t, "rebuild");
             // (b) rebuild under the craft, then unload and reload neighbours
-            Double3 nose = SpikeColliders.D(wall);
+            Double3 nose = AsteroidCollision.D(wall);
             List<ChunkCoord> all = _col.Loaded.ToList();
             List<ChunkCoord> near = all.Where(c => Touches(c, nose, 2)).ToList(), others = all.Where(c => !Touches(c, nose, 2) && Touches(c, nose, 14)).ToList();
             before = LoadedHash();
@@ -1058,20 +1152,22 @@ namespace VolumetricAsteroidsDev
         }
 
         /// <summary>What makes a resting craft slide once the whole scene has a velocity: one thing changed at a time.</summary>
+        private Rigidbody Shell => _col.ShellAt(AsteroidCollision.D(_rock.transform.InverseTransformPoint(_craft.rootPart.transform.position)));
+
         private IEnumerator Slide(Tracker t)
         {
-            foreach (string arm in new[] { "exact pose", "sync first", "sync first, shift", "as it was, shift", "no transfer, shift" })
+            foreach (string arm in new[] { "as it is", "as it is, shift", "no transfer, shift" })
             {
-                _col.SyncFirst = true; _col.ExactPose = false; _col.Momentum = true;
+                _col.Momentum = true;
                 yield return Guarded(SlideArm(t, arm), arm);
             }
-            _col.SyncFirst = true; _col.ExactPose = false; _col.Momentum = true;
+            _col.Momentum = true;
         }
 
         private IEnumerator SlideArm(Tracker t, string arm)
         {
             yield return Rest(t, arm);
-            _col.SyncFirst = arm.StartsWith("sync"); _col.ExactPose = arm.StartsWith("exact"); _col.Momentum = !arm.StartsWith("no");
+            _col.Momentum = !arm.StartsWith("no");
             Vector3 v0 = _rock.rb.velocity;
             if (arm.EndsWith("shift")) FloatingOrigin.SetOffset(_craft.transform.position + new Vector3(300, -200, 100));
             t.Clear();
@@ -1079,7 +1175,7 @@ namespace VolumetricAsteroidsDev
             for (int i = 0; i < 150; i++)
             {
                 yield return Steps(1);
-                double d = (_col.Shell.GetPointVelocity(_rock.transform.position) - _rock.rb.velocity).magnitude;
+                double d = (Shell.GetPointVelocity(_rock.transform.position) - _rock.rb.velocity).magnitude;
                 off = Math.Max(off, d); if (d > 0.01) late++;
             }
             Data("slide, " + arm, "rock velocity " + F(v0.magnitude) + " -> " + F(_rock.rb.velocity.magnitude) + ", shell's velocity differs by up to " + F(off) + " (" + late + " steps over 0.01), resyncs " + _col.Resyncs + ": " + t.Sum);
@@ -1127,7 +1223,7 @@ namespace VolumetricAsteroidsDev
         private ulong LoadedHash()
         {
             ulong h = 0;
-            Double3 p = SpikeColliders.D(_rock.transform.InverseTransformPoint(_craft.rootPart.transform.position));
+            Double3 p = AsteroidCollision.D(_rock.transform.InverseTransformPoint(_craft.rootPart.transform.position));
             foreach (ChunkCoord c in _col.Loaded.Where(c => Touches(c, p, 14)).OrderBy(c => c.X).ThenBy(c => c.Y).ThenBy(c => c.Z)) h = unchecked(h * 31 + _col.Surface(c).Hash());
             return h;
         }
@@ -1326,7 +1422,7 @@ namespace VolumetricAsteroidsDev
                 yield return Guarded(Pressed("pressed hard, light rock", craft, 12, _craft), "momentum");
                 yield return WholeCraft();
                 yield return Guarded(Pressed("two vessels pressed", 5, 4, _craft, _impactor), "momentum");
-                if (!_col.Convex)
+                
                 {
                     _col.Momentum = false;
                     yield return Guarded(Thrown("control, impulses not passed on", 5, x * 10, 100, true, _impactor), "momentum");
@@ -1541,7 +1637,7 @@ namespace VolumetricAsteroidsDev
             const double R = 2000;
             Throttle(0);
             StillRock();
-            _col.Remove();
+            _col.Remove(false);
             yield return Steps(5);
             _tag += " r2000";
             foreach (Vessel v in new[] { _ast, _craft, _observer, _impactor }) Ranges(v);
@@ -1563,16 +1659,15 @@ namespace VolumetricAsteroidsDev
             Park(_impactor, 40); Park(_craft, 30);
             foreach (Vessel v in FlightGlobals.VesselsLoaded) if (v != _ast) NoteSpawn(v, "when the large rock appears", 20);
             yield return Draw(60);
-            _col = _rock.gameObject.AddComponent<SpikeColliders>();
-            if (Range > 0 && convex) { _col.LoadRange = Range; _col.KeepRange = Range * 1.5f; }
-            _col.Inertia = (float)(0.4 * _rock.rb.mass * R * R); // the real asteroid is 47 m: its inertia would spin up under a push 2 km out
-            _col.Setup(_rock, field, convex, template);
+            MassShape mass = MassShape.Of(s, R * 1.05);
+            _col = AsteroidCollision.Create(_rock, field, mass, template);
+            yield return Until(() => _col.Active, 20, "the mod's colliders to take over");
             yield return Steps(5);
             yield return FlyIn(_craft, true);
             Place(_craft, _chamber, Vector3.right, Vector3.zero);
             yield return Guarded(Costs(field), "large costs");
             Check(ready(), _tag + " everything is unpacked");
-            Data("shell", "shifts over 0.5 m followed " + _col.ShiftsProved + ", not followed " + _col.ShiftsWrong + ", resyncs " + _col.Resyncs + ", anchor moved " + _col.Reanchors);
+            Data("shell", "moves taken over " + _col.Resyncs + ", largest " + F(_col.LargestMove, "F5") + " m, rock written back " + _col.WroteBack + ", shells " + _col.Shells);
             Data("inertia in use", _rock.rb.inertiaTensor.ToString("E2"));
             Data("distance", F((_rock.transform.position - _craft.transform.position).magnitude, "F0") + " m from the asteroid's centre");
             RayCheck(_tag + ": ");
