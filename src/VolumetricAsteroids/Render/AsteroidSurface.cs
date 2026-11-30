@@ -71,6 +71,8 @@ namespace VolumetricAsteroids
 
         /// <summary>Called when the first set is about to be shown, when a later one was, and on an error (once).</summary>
         public Action First, Swapped;
+        /// <summary>Digs are in the picture and the colliders; the chunks they edited.</summary>
+        public Action<IEnumerable<ChunkCoord>> Dug;
         public Action<Exception> Failed;
         public bool Ready { get; private set; }
 
@@ -387,6 +389,7 @@ namespace VolumetricAsteroids
             }
             if (r.Batch != null) Collision.Commit(r.Batch);
             _shown = next; _request = null; SwapPending = false;
+            if (r.Before.Count > 0) Dug?.Invoke(r.Before.Keys);
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
             if (changed && _part != null) _part.RefreshHighlighter(); // its outline covers whichever renderers exist

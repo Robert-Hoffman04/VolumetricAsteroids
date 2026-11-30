@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 
 namespace VolumetricAsteroids.Core
 {
@@ -27,10 +28,36 @@ namespace VolumetricAsteroids.Core
             Measure();
         }
 
-        private HeightField(int n, float[] h) { _n = n; _h = h; Measure(); }
+        private HeightField(int n, float[] h, bool measure = true) { _n = n; _h = h; if (measure) Measure(); }
 
         // Rounding keeps tiny differences between the engines' meshes out of the field.
         private static float Round(double h) => (float)(Math.Floor(h * 1024 + 0.5) / 1024);
+
+        // Heights are whole steps of 1/1024 m; each is saved as its difference from what its neighbours suggest.
+        private int Step(int p, int u, int v)
+        {
+            int w = _n + 1;
+            int S(int i) => (int)(_h[i] * 1024);
+            return u == 0 ? v == 0 ? 0 : S(p - w) : v == 0 ? S(p - 1) : S(p - 1) + S(p - w) - S(p - w - 1);
+        }
+
+        internal void Write(Stream m)
+        {
+            AsteroidSave.UInt(m, (uint)_n);
+            int w = _n + 1;
+            for (int p = 0; p < _h.Length; p++) AsteroidSave.Int(m, (int)(_h[p] * 1024) - Step(p, p % w, p / w % w));
+        }
+
+        internal static HeightField Read(Stream m)
+        {
+            uint n = AsteroidSave.ReadUInt(m);
+            if (n < 1 || n > 1024) throw new SaveException("damaged: height map size");
+            int w = (int)n + 1;
+            var f = new HeightField((int)n, new float[6 * w * w], false);
+            for (int p = 0; p < f._h.Length; p++) f._h[p] = (float)((AsteroidSave.ReadInt(m) + (long)f.Step(p, p % w, p / w % w)) / 1024.0);
+            f.Measure();
+            return f;
+        }
 
         private Double3 Direction(int face, int u, int v)
         {

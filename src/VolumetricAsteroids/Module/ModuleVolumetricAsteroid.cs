@@ -18,6 +18,9 @@ namespace VolumetricAsteroids
             public ShapeNode Resolved;
             public double Extent, Ms;
             public MassShape Mass;
+            public AsteroidSave Save;      // what was saved, or null
+            public HeightField Heights;
+            public string Unreadable;      // why what was saved can't be used
             public Exception Error;
         }
 
@@ -33,6 +36,18 @@ namespace VolumetricAsteroids
         // saved
         private ConfigNode _saved;
         private double _voxel, _radius;
+        private string _data, _unreadable;                // text as saved; text that couldn't be read is kept for good
+        private HeightField _heights;
+        private bool _ready;                              // what is below is known
+        private readonly Dictionary<ChunkCoord, sbyte[]> _edits = new Dictionary<ChunkCoord, sbyte[]>(); // only digs that are shown
+        private bool _stale;                              // _data is older than _edits
+        private int _change;                              // counts changes of _edits
+        private volatile Tuple<int, string, double> _encoded; // made in the background, for a change
+        private bool _encoding;
+        private float _changed;
+        private float _holdSince = -1;
+        private bool _warned;
+        public const string DataKey = "asteroidData", UnreadableKey = "unreadableData";
 
         public AsteroidSurface Surface { get; private set; }
         public AsteroidCollision Collision { get; private set; }
@@ -48,6 +63,8 @@ namespace VolumetricAsteroids
         public override void OnLoad(ConfigNode node)
         {
             _saved = node.GetNode(ShapeRecipe.NodeName) ?? _saved;
+            _data = node.GetValue(DataKey) ?? _data;
+            _unreadable = node.GetValue(UnreadableKey) ?? _unreadable;
             Read(node, "voxelSize", ref _voxel);
             Read(node, "shapeRadius", ref _radius);
         }
@@ -59,10 +76,88 @@ namespace VolumetricAsteroids
 
         public override void OnSave(ConfigNode node)
         {
+            try { UpdateData(); } catch (Exception e) { Debug.LogWarning("[VolumetricAsteroids] digs couldn't be saved: " + e.Message); }
+            if (_data != null) node.AddValue(DataKey, _data);
+            if (_unreadable != null) node.AddValue(UnreadableKey, _unreadable);
             if (_saved == null || !(_voxel > 0)) return;
             node.AddNode(_saved.CreateCopy());
             node.AddValue("voxelSize", _voxel.ToString("G17", CultureInfo.InvariantCulture));
             node.AddValue("shapeRadius", _radius.ToString("G17", CultureInfo.InvariantCulture));
+        }
+
+        /// <summary>What a save made now would hold, or null. Digs in progress aren't in it.</summary>
+        public AsteroidSave Current => !_ready ? null : new AsteroidSave { VoxelSize = _voxel, Radius = _radius, Recipe = ConfigNodeAdapter.ToShapeNode(_saved), Heights = _heights, Chunks = _edits };
+        public double EncodeMs { get; private set; }
+        public int SavedLength => _data?.Length ?? 0;
+
+        /// <summary>Saves that had to wait for the data because the last digs were too recent.</summary>
+        public int SyncEncodes { get; private set; }
+        public bool EncodePending => _stale;
+
+        // While nothing is dug the data is made ahead in the background, so that a save needn't wait for it.
+        private void EncodeAhead()
+        {
+            if (_encoded != null) TakeEncoded();
+            if (!_ready || !_stale || _encoding || Time.realtimeSinceStartup - _changed < 0.5f) return;
+            AsteroidSave now = Current;
+            now.Chunks = new Dictionary<ChunkCoord, sbyte[]>(_edits); // the arrays never change
+            int change = _change;
+            _encoding = true;
+            WorkQueue.Add(() =>
+            {
+                string text = null;
+                var w = System.Diagnostics.Stopwatch.StartNew();
+                try { text = now.ToText(); } catch (Exception) { } // the save itself tries again and reports
+                _encoded = Tuple.Create(change, text, w.Elapsed.TotalMilliseconds);
+            });
+        }
+
+        private void TakeEncoded()
+        {
+            Tuple<int, string, double> e = _encoded;
+            if (e == null) return;
+            _encoded = null; _encoding = false;
+            if (e.Item2 == null || e.Item1 != _change) { _changed = Time.realtimeSinceStartup; return; }
+            _data = e.Item2; _stale = false; EncodeMs = e.Item3;
+            Warn();
+        }
+
+        private void UpdateData()
+        {
+            if (!_ready || !_stale) return;
+            TakeEncoded();
+            if (!_stale) { return; }
+            SyncEncodes++;
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            _data = Current.ToText();
+            _stale = false;
+            EncodeMs = w.Elapsed.TotalMilliseconds;
+            Warn();
+        }
+
+        private void Warn()
+        {
+            if (_data.Length <= AsteroidSave.Budget || _warned) return;
+            _warned = true;
+            Debug.LogWarning("[VolumetricAsteroids] " + vessel?.vesselName + " takes " + _data.Length / 1024 + " kB in the save");
+        }
+
+        private bool Opening => _data != null && (_phase == Phase.WaitForStock || _phase == Phase.Building || _phase == Phase.Surfacing || _phase == Phase.Shown && !(Collision != null && Collision.Active));
+
+        // Craft may be in a tunnel, which the game's closed colliders don't have, so nothing near gets physics before ours are in use.
+        private void HoldCraft()
+        {
+            if (!Opening || !NearOpening()) { _holdSince = -1; return; }
+            if (_holdSince < 0) _holdSince = Time.realtimeSinceStartup;
+            if (Time.realtimeSinceStartup - _holdSince < 60) OrbitPhysicsManager.HoldVesselUnpack(3);
+        }
+
+        private bool NearOpening()
+        {
+            float reach = (float)Math.Max(Extent, _radius * 3) + 100;
+            foreach (Vessel v in FlightGlobals.VesselsLoaded)
+                if (v == vessel ? v.parts.Count > 1 : (v.GetWorldPos3D() - part.transform.position).magnitude < reach) return true;
+            return false;
         }
 
         public override void OnStart(StartState state)
@@ -77,6 +172,8 @@ namespace VolumetricAsteroids
             if (_phase == Phase.Off || _phase == Phase.Failed) return;
             try
             {
+                HoldCraft();
+                EncodeAhead();
                 if (_phase == Phase.Failing && !NearRock()) { _phase = Phase.Failed; Clear(); }
                 else if (_phase == Phase.WaitForStock) WaitForStock();
                 else if (_phase == Phase.Building && _plan != null) StartSurface(_plan);
@@ -112,20 +209,31 @@ namespace VolumetricAsteroids
             string url = stock.prefabBaseURL ?? "", type = stock.currentState == 2 ? "secondary" : "primary";
             string size = url.LastIndexOf('_') is int u && u >= 0 ? url.Substring(u + 1) : "";
             long seed = stock.seed;
-            ShapeRecipe recipe = _saved != null ? ShapeRecipe.Parse(ConfigNodeAdapter.ToShapeNode(_saved)) : ShapeRecipe.Select(Recipes.All, size, type, seed);
-            RecipeName = recipe.Name;
+            ShapeNode saved = _saved != null ? ConfigNodeAdapter.ToShapeNode(_saved) : null;
+            List<ShapeRecipe> all = Recipes.All;
+            string data = _data;
             _phase = Phase.Building;
-            WorkQueue.Add(() => _plan = Make(recipe, v, tris, radius, voxel, seed));
+            WorkQueue.Add(() => _plan = Make(data, saved, () => ShapeRecipe.Select(all, size, type, seed), v, tris, radius, voxel, seed));
         }
 
         // In the background.
-        private static Plan Make(ShapeRecipe recipe, Vector3[] v, int[] tris, double radius, double voxel, long seed)
+        private static Plan Make(string data, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed)
         {
             var plan = new Plan();
             try
             {
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 HeightField heights = null;
+                Shape BuildSaved()
+                {
+                    AsteroidSave read = AsteroidSave.FromText(data);
+                    heights = read.Heights;
+                    Shape built = ShapeRecipe.Parse(read.Recipe).Build(new ShapeContext { Radius = read.Radius, Seed = seed, Stock = Stock });
+                    radius = read.Radius; voxel = read.VoxelSize;
+                    plan.Save = read;
+                    return built;
+                }
+                Shape Fresh() => (saved != null ? ShapeRecipe.Parse(saved) : select()).Build(new ShapeContext { Radius = radius, Seed = seed, Stock = Stock });
                 HeightField Stock()
                 {
                     if (heights != null) return heights;
@@ -133,11 +241,20 @@ namespace VolumetricAsteroids
                     for (int i = 0; i < v.Length; i++) { xyz[3 * i] = v[i].x; xyz[3 * i + 1] = v[i].y; xyz[3 * i + 2] = v[i].z; }
                     return heights = HeightField.FromMesh(xyz, tris, 128);
                 }
-                Shape shape = recipe.Build(new ShapeContext { Radius = radius, Seed = seed, Stock = Stock });
+                Shape shape = null;
+                if (data != null)
+                    try { shape = BuildSaved(); }
+                    catch (SaveException e) { plan.Unreadable = e.Message; heights = null; }
+                if (shape == null)
+                    try { shape = Fresh(); }
+                    catch (ShapeException) when (plan.Unreadable != null) { saved = null; shape = Fresh(); } // the recipe beside it is damaged too
+                plan.Heights = heights; // set only if the recipe uses it
                 plan.Resolved = shape.Resolved;
                 plan.Extent = ShapeExtent.Outer(shape, radius);
                 if (!(voxel > 0)) voxel = plan.Extent < 9 ? 0.25 : plan.Extent < 500 ? 0.5 : 1;
-                var s = new LodSurface { Field = new DensityField(shape, voxel), OriginStep = plan.Extent < 8000 ? 0 : 1000 };
+                var field = new DensityField(shape, voxel);
+                if (plan.Save != null) field.Load(plan.Save.Chunks);
+                var s = new LodSurface { Field = field, OriginStep = plan.Extent < 8000 ? 0 : 1000 };
                 if (shape.Resolved.Nodes.Count == 1 && shape.Resolved.Nodes[0].Get("type") == "stock" && shape.Resolved.Nodes[0].Values.Count == 1)
                 {
                     // the same heights as stock's mesh, so that the colours are the same
@@ -161,6 +278,13 @@ namespace VolumetricAsteroids
         {
             if (plan.Error != null) throw plan.Error;
             if (_stock == null) throw new InvalidOperationException("stock's asteroid is gone");
+            RecipeName = plan.Resolved.Get("name");
+            if (plan.Unreadable != null)
+            {
+                Debug.LogWarning("[VolumetricAsteroids] " + vessel.vesselName + " has saved digs that can't be used (" + plan.Unreadable + "); it starts undug, and the data stays in the save");
+                _unreadable = _data; _data = null;
+            }
+            if (plan.Save != null) foreach (var c in plan.Save.Chunks) _edits[c.Key] = c.Value;
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
             if (made) _made = m;
@@ -172,7 +296,16 @@ namespace VolumetricAsteroids
                 _phase = Phase.Shown;
                 _saved = ConfigNodeAdapter.ToConfigNode(plan.Resolved);
                 _voxel = Field.VoxelSize;
+                _heights = plan.Heights;
+                if (plan.Save != null) _radius = plan.Save.Radius;
                 if (!(_radius > 0)) _radius = Math.Pow(part.GetComponentInChildren<PAsteroid>().volume / 4.1887902047863905, 1.0 / 3);
+                _ready = true;
+                if (_data == null) _stale = true;
+            };
+            Surface.Dug = chunks =>
+            {
+                foreach (ChunkCoord c in chunks) { sbyte[] e = Field.Edited(c); if (e != null) _edits[c] = e; }
+                _stale = true; _change++; _changed = Time.realtimeSinceStartup;
             };
             _mass = plan.Mass;
             _phase = Phase.Surfacing;

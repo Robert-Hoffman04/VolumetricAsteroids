@@ -106,6 +106,21 @@ namespace VolumetricAsteroids.Core
             return changed;
         }
 
+        private void Mark(ChunkCoord c)
+        {
+            for (int l = 0; l < EditedLevels; l++)
+                if (!_editedNodes.TryAdd((l, new ChunkCoord(c.X >> l, c.Y >> l, c.Z >> l)), 0)) break;
+        }
+
+        /// <summary>An edited chunk's samples, never to be changed, or null.</summary>
+        public sbyte[] Edited(ChunkCoord c) => _edited.TryGetValue(c, out sbyte[] e) ? e : null;
+
+        /// <summary>Puts saved edits in, before the field is used.</summary>
+        public void Load(IEnumerable<KeyValuePair<ChunkCoord, sbyte[]>> chunks)
+        {
+            foreach (KeyValuePair<ChunkCoord, sbyte[]> c in chunks) { _edited[c.Key] = c.Value; Mark(c.Key); }
+        }
+
         /// <summary>Takes digs back: 'before' is what Dig filled, null for a chunk that had no edits.</summary>
         public void Restore(Dictionary<ChunkCoord, sbyte[]> before)
         {
@@ -134,8 +149,7 @@ namespace VolumetricAsteroids.Core
             if (x1 < 0) return;
             if (before != null && !before.ContainsKey(c)) before[c] = _edited.TryGetValue(c, out sbyte[] old) ? old : null;
             _edited[c] = samples;
-            for (int l = 0; l < EditedLevels; l++)
-                if (!_editedNodes.TryAdd((l, new ChunkCoord(c.X >> l, c.Y >> l, c.Z >> l)), 0)) break;
+            Mark(c);
             // A chunk reads samples from -1 to 16, so an edit on a face also reaches the neighbour across it.
             for (int z = z0 == 0 ? -1 : 0; z <= (z1 == n - 1 ? 1 : 0); z++)
                 for (int y = y0 == 0 ? -1 : 0; y <= (y1 == n - 1 ? 1 : 0); y++)

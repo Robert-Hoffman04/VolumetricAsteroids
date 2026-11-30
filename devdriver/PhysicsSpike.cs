@@ -576,7 +576,7 @@ namespace VolumetricAsteroidsDev
             {
                 _tag = c.ToString();
                 _keepModule = false;
-                yield return Guarded(c == 'D' ? Digging() : c == 'T' || c == 'U' ? Tunnel(c == 'U') : c == 'E' ? Edges() : c == 'X' ? Failure() : c == 'C' ? ClawDigs() : Candidate(false), "candidate " + c);
+                yield return Guarded(c == 'D' ? Digging() : c == 'T' || c == 'U' ? Tunnel(c == 'U') : c == 'E' ? Edges() : c == 'X' ? Failure() : c == 'C' ? ClawDigs() : c == 'S' ? Saving() : Candidate(false), "candidate " + c);
                 _deadline = float.MaxValue;
                 _throttle = 0;
                 Time.timeScale = 1;
@@ -1560,6 +1560,7 @@ namespace VolumetricAsteroidsDev
             whole.OnFlyByWire += s => { s.mainThrottle = _throttle; s.pitch = _pitch; };
             yield return Steps(100);
             if (_whileClawed != null) yield return Guarded(_whileClawed(ship, core), "claw digs");
+            if (_tag == "S") yield break; // the ship was loaded anew
             Func<string> ignored = () =>
             {
                 int bad = 0, all = 0;
