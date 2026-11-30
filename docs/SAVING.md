@@ -54,10 +54,23 @@ counts and time; none if there are no files. Saves kept elsewhere (or zipped) by
 
 ## Why a craft in a tunnel was 11.586 m off (stock)
 
-Stock 1.12 takes a packed asteroid's centre from its collider's mass centre, 11.6 m from the part in a class F, and places the part
-so that this centre is on the orbit. After unpacking the centre is `CoMOffset` (0) again, which is what the saved orbit was for. So a
-loaded rock was put 11.6 m away from where it had been while its neighbours weren't. `KeepCentre()` sets the body's centre to
-`CoMOffset` while the rock is packed. Rechecked in stock: moved 0.002 m in the tunnel on quickload and after both unloaded.
+Both games take a packed vessel's centre from its bodies (`VesselPrecalculate.CalculatePhysicsStats`, into `Vessel.localCoM`), and
+`OrbitDriver.updateFromParameters` puts the vessel so that `localCoM` is on its orbit. No game code sets a packed body's centre after
+`Part.Start` (`FlightIntegrator` sets it to `CoMOffset` for unpacked parts only), so it is the collider's, 11.6 m off in a class F.
+With physics it is `CoMOffset`, which the saved orbit is for. Setting the body's centre is enough in stock. In Retooled (Unity 6) some
+loads leave a packed body whose centre can't be set: reading it right after setting it gives 11.587 again, with
+`automaticCenterOfMass` off (run 132819). Nothing resets it; the engine doesn't take the value. Why is unknown.
+
+So `KeepCentre()` runs at `TimingStage.ObscenelyEarly`, before the game places the vessel in the step, and also sets `localCoM` of a
+packed vessel to what it will be with physics (the rock's share from `CoMOffset`). It is worked out anew from the parts, so nothing adds
+up, and it is the same code in both games, without Harmony. `CoMD` of such a packed rock in Retooled still reads 11.6 m off until one
+step after unpacking; its place is right. M5 must set `CoMOffset` when digging moves the centre, and restore it before `OnStart` ends.
+A centre moved while the rock is packed would move the rock by that; not handled.
+
+In each load a craft moves about 2 mm in both games, always alike, so it adds up (6 loads: 13 mm, about 25 loads: 50 mm). Likely the same effect in the
+craft's own parts: their packed `localCoM` is 0.2548 m and 0.2528 m with physics. Not measured without the mod.
+A turning rock stops on loading (the game's doing) while the craft keeps its way along: it moves by that speed times the time held, 32 mm
+at 0.005 rad/s. Test: 12 cycles of load and save, every second by the space centre, 6 of them turning, 3 with the centre moved by (3, -4, 2).
 
 ## Measured
 
@@ -78,14 +91,9 @@ In game, class F, identical in stock and Retooled: cave of 35 chunks and 200 dig
 1E0810574F6EFC04 in both. Packed first 218 / 207 ms, again 82 / 80, read 79 / 77, put on the rock 135 / 125 (stock / Retooled).
 Module node of a dug asteroid: 177 characters. A save right after the last of 200 digs takes 198 / 193 ms, later 8 ms. `OnSave` while
 digging goes on: mostly 0.1 to 3 ms, up to 52 / 88 ms. Worst frame in the 60 after a save 13 ms (stock). Worst frame
-after a load is shown: 36 to 53 ms at 0.06 s (stock), not compared with a load without the mod. Cleaning looked at 26 saves in 135 ms.
+after a load is shown, craft in the tunnel, with / without the mod's patch: stock 39 / 39 ms, Retooled 23 / 43 ms; Retooled outside 238 / 222 ms.
+Single loads. Stock outside wasn't measured (the trace test with the hold off wrecks the craft first). Undug asteroid's module node: 365 characters with tabs; dug 407 (counted in the saves' .sfs). Cleaning looked at 26 saves in 135 ms.
 
 ## Open
 
-- **Retooled: the same 11.586 m** when rock and craft both load packed, on loading a save with the active ship outside, and
-  on coming back from the space centre. `KeepCentre` sets the centre in every step (150 of 150) and every step something sets it back to
-  11.587 before the game reads it, so at unpacking the rock is 11.6 m off. Quickload with the craft in the tunnel was right in run 125226.
-  Tried without success: `automaticCenterOfMass = false` together with setting it at execution order -30000 (run 131016). That also made
-  the quickload wrong, so it was taken back. Next: find what resets it (mass or collider changes), or move the
-  rock back by the change of its centre when it unpacks, before its orbit is taken from its position.
 - A save in the half second after digs packs on the main thread, above all if many new chunks were dug.

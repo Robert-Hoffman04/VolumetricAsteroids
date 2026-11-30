@@ -76,8 +76,8 @@ is implemented in Core in double precision, because Unity's random numbers and `
 identical across engine versions.
 
 Checked (M4): saves with their dig files went both ways with identical field and collider hashes, no shape warning, and the craft in its
-tunnel (runs 130037-stock, 130220-retooled). The same digs give byte-identical files. In Retooled a craft in a tunnel can still be misplaced
-by 11.6 m if it loads while packed (`SAVING.md`).
+tunnel (runs 130037-stock, 130220-retooled). The same digs give byte-identical files. A packed asteroid in Retooled can have a body whose centre can't be set. The module sets `Vessel.localCoM` of packed vessels with an
+asteroid itself, before the game places them, in both games and without Harmony (`SAVING.md`).
 
 ## Test instances
 
