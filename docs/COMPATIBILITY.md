@@ -4,13 +4,22 @@ Both games are supported equally. A feature is finished only when it works in bo
 
 | | Stock | Retooled |
 |---|---|---|
-| Version | 1.12.x | 1.13.0 (checked: 1.13.0-rc31) |
-| Unity | 2019.4.18 | 6000.7.0b11 |
+| Version | 1.12.x (checked: 1.12.5) | 1.13.0 (checked: 1.13.0-rc31) |
+| Unity (logged in game) | 2019.4.18f1 | 6000.7.0b11 |
 | Graphics API | Direct3D 11 | Direct3D 11 in the checked log; ships a `D3D12` folder too |
 | `netstandard.dll` | absent | present |
 | Burst / Collections / Mathematics | only with KSPBurst | built in |
 
 Everything below was read from the two games' assemblies. Items marked **unverified** need an in-game check.
+
+Checked in game in M0:
+
+- The same DLL, compiled against stock, loads in both games and logs its version.
+- For the same seed both games build the same asteroid, for all nine classes (`ASTEROID_CLASSES.md`).
+- The generated visual and collider source meshes are readable in both games.
+- The driver uses only public members of `ModuleAsteroid`, `ModuleAsteroidInfo`, `PAsteroid` and `ProceduralAsteroid`
+  (`Generate` included), and they work in both. `visualMesh` itself is internal; `VisualRenderer` leads to the mesh.
+- A minimal Retooled needs only Squad, SquadExpansion, Retooled and, for this mod, ModuleManager (4.2.3 loaded).
 
 ## Approach: one DLL
 
@@ -55,5 +64,7 @@ identical across engine versions.
 
 ## Test instances
 
-`volasteroids-dev` (stock) and `volasteroids-retooled` (Retooled), created in M0. Neither `with-mod` nor `retooled-user`
-is ever used for this mod's tests.
+`volasteroids-dev` (stock) and `volasteroids-retooled` (Retooled) live in this repository's ignored `instances/` folder, from
+the templates in `tools/instances/`. They are launched by path, so they aren't in the launcher's list, and they use the
+launcher's base game and an existing Retooled game as read-only bases: all writes land in the instance's `state/`. Neither
+`with-mod` nor `retooled-user` is ever used for this mod's tests.
