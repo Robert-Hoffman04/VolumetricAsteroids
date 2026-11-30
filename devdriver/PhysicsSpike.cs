@@ -467,6 +467,25 @@ namespace VolumetricAsteroidsDev
                 return t;
             }
 
+            private readonly Queue<string> _log = new Queue<string>();
+            private int _dumps, _quiet;
+
+            // The last steps before something violent.
+            private void Log(Vector3 world, Vector3 local)
+            {
+                double dv = _have ? (Velocity - _lastVel).magnitude : 0;
+                SpikeColliders col = Rock.GetComponent<SpikeColliders>();
+                _log.Enqueue("  step " + Steps + " speed " + F(Velocity.magnitude, "F4") + " dv " + F(dv, "F4") + " local " + local.ToString("F3") + " turned " + F(Quaternion.Angle(_firstLocal, Local), "F2")
+                    + " origin " + F(world.magnitude, "F1") + " rock at " + F(Rock.transform.position.magnitude, "F1") + " v " + F(Rock.rb.velocity.magnitude, "F4") + " w " + F(Rock.rb.angularVelocity.magnitude, "F6") + " inertia " + Rock.rb.inertiaTensor.x.ToString("E2")
+                    + (col == null || col.Shell == null ? "" : " shell off " + F((col.Shell.transform.position - Rock.transform.position).magnitude, "F4") + " resyncs " + col.Resyncs + " limited " + col.Limited)
+                    + " contact " + Contact + " parts " + (Vessel == null ? 0 : Vessel.parts.Count) + " spins " + (Vessel == null ? "" : string.Join(" ", Vessel.parts.Select(p => p.rb == null ? "-" : F((p.rb.velocity - Part.rb.velocity).magnitude, "F2") + "/" + F(p.rb.angularVelocity.magnitude, "F2")).ToArray())));
+                if (_log.Count > 12) _log.Dequeue();
+                if (_quiet > 0) _quiet--;
+                if (_dumps >= 4 || _quiet > 0 || Vessel == null || (Vessel.parts.Count == PartCount && dv < 5)) return;
+                _dumps++; _quiet = 40;
+                UnityEngine.Debug.Log("[VolumetricAsteroidsDev] VIOLENT " + string.Join("\n", _log.ToArray()));
+            }
+
             private void FixedUpdate()
             {
                 if (Part == null || Part.rb == null || Rock == null || Rock.rb == null) return;
@@ -488,6 +507,7 @@ namespace VolumetricAsteroidsDev
                 }
                 else { First = local; _first = Part.transform.rotation; _firstLocal = Local; }
                 MaxSpeed = Math.Max(MaxSpeed, Velocity.magnitude);
+                Log(world, local);
                 if (Field != null)
                 {
                     double f = Field.Evaluate(SpikeColliders.D(local));
@@ -1232,7 +1252,7 @@ namespace VolumetricAsteroidsDev
             string line = _tag + " momentum, " + name + ": vessels " + F(m, "F3") + " t, rock " + F(M, "F3") + " t, " + F(velocity.magnitude, "F1") + " m/s: gave " + F(gave.magnitude) + " t m/s, rock got ratio " + F(ratio, "F3")
                 + ", total momentum error " + F(lost * 100, "F1") + " % of it; energy " + F(a.Energy, "F3") + " kJ, highest " + F(top, "F3") + ", at end " + F(b.Energy, "F3") + ", limited " + _col.Limited + " times, least factor " + F(_col.LeastScale, "F3") + "; " + t.Sum + ", deepest field value " + F(t.MaxField, "F2");
             bool real = t.Real(steps) && t.ContactSteps > 0;
-            if (control) Check(real && ratio < 0.15, line);
+            if (control) Check(real && ratio < 0.15 && t.MaxSpeed <= velocity.magnitude * 1.02, line + " (transfer off here: the rock must get nothing and the vessel never be faster than at the start)");
             else
             {
                 Check(real && t.MaxField < 0 && lost < 0.2 && top < a.Energy * 1.02, line + " (limits: 20 % of the momentum, 2 % of the energy)");
@@ -1284,7 +1304,7 @@ namespace VolumetricAsteroidsDev
             yield return Shot("momentum");
             Vector3 x = Vector3.right, slant = new Vector3(1, 0.7f, 0.3f).normalized;
             yield return Guarded(Thrown("4-part craft", 5, x * 5, 150, false, _craft), "momentum");
-            yield return Guarded(Thrown("rattling 10 s, rock a third of the craft", craft / 3, slant * 3, 500, false, _craft), "momentum");
+            yield return Guarded(Thrown("rattling 10 s, rock a third of the craft", craft / 3, slant * 3, 500, true, _craft), "momentum");
             yield return WholeCraft();
             if (Only.Contains("momentumall"))
             {

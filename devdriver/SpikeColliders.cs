@@ -412,7 +412,6 @@ namespace VolumetricAsteroidsDev
                 Shell.position = t.position;
                 Shell.rotation = t.rotation;
             }
-            if (Inertia > 0) a.inertiaTensor = Vector3.one * Inertia; // the game writes the mass again and again, which resets it
             if (a.isKinematic) return;
             if (SyncFirst) Physics.SyncTransforms();
             Shell.mass = a.mass;
@@ -436,9 +435,11 @@ namespace VolumetricAsteroidsDev
         private void ApplyPushes()
         {
             Rigidbody a = Asteroid.rb;
+            if (Inertia > 0) a.inertiaTensor = Vector3.one * Inertia; // the game writes the mass again and again, which resets it
             foreach (Push p in _pushes.Values)
             {
                 if (p.Weight <= 0 || a.isKinematic) continue;
+                if (p.Mass > a.mass * LightRock) continue; // not safe there: see Limit
                 var bodies = new List<Rigidbody> { a };
                 if (p.Vessel != null) { foreach (Part q in p.Vessel.parts) if (q.rb != null) bodies.Add(q.rb); }
                 else if (p.Body != null) bodies.Add(p.Body);
@@ -466,6 +467,7 @@ namespace VolumetricAsteroidsDev
         }
 
         private readonly Dictionary<object, double> _energy = new Dictionary<object, double>();
+        public float LightRock = 0.2f; // no transfer to rocks under five times the vessel's mass
         public float ExtraAcceleration; // what the driver itself adds to the vessels
         public int Limited; public double LeastScale = 1;
 
