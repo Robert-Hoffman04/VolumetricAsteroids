@@ -166,10 +166,13 @@ chunks bake synchronously if needed.
   shape, with ore kept at stock's share of the mass.
 - **Balance of the part:** centre of mass and inertia follow the remaining rock, updated gradually, never while on rails.
 - **Parts attached to removed rock:** digging is blocked within a small radius of a claw's grip point.
-- **Saving:** stored in the part module's `ConfigNode`, so quicksave, revert and docking need no special handling. Format:
-  version, voxel size, resolved shape, then edited chunks, run-length encoded and deflated, as base64url text. Plain base64
-  is unsafe here, since it can contain `//`, which ConfigNode reads as a comment. Budget: 1 MB per asteroid, with a warning
-  above that.
+- **Saving:** stored in the part module's `ConfigNode`, so quicksave, revert and docking need no special handling. Digging
+  is saved as one **merged dig list**, and loading replays it on the original shape to rebuild the edited chunks. No chunk
+  data is saved. Digs are merged as they happen: one that continues the last in a line extends it, and one already inside
+  others is dropped, so a straight tunnel is a single entry however long it took. The terrain in play is always exactly what
+  the list produces, so a load never changes it. Rock a dig left in place (around claw grips) is part of its entry.
+  Format: version, voxel size, resolved shape, then the dig list, deflated, as base64url text. Plain base64 is unsafe here,
+  since it can contain `//`, which ConfigNode reads as a comment. Budget: 1 MB per asteroid, with a warning above that.
 - **Existing saves:** asteroids convert on first load, keeping their current mass and ore.
 
 ## 8. Milestones
@@ -207,7 +210,7 @@ Baseline budgets, per loaded asteroid, to be confirmed in M1: 2 ms main thread p
 | Concave collision in KSP's physics | M1 spike before any other feature; two candidates |
 | Retooled is still at release-candidate stage and may change | Use only public, stable API; build check each time; re-run on each Retooled release |
 | Collider baking hitches | Small chunks, off-thread baking, radius limit |
-| Saves grow | Only edited chunks stored; size budget and warning |
+| Saves grow | Merged dig list, no chunk data; size budget and warning |
 | Other mods touching asteroids | Stock modules stay in place; fall back to stock on any error |
 | Reading the stock mesh fails because another mod replaced it | Fall back to stock for that asteroid, with one log line |
 
