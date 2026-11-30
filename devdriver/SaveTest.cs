@@ -248,6 +248,9 @@ namespace VolumetricAsteroidsDev
                 }
                 Vector3 at = InRock(_craft);
                 SaveAs("cyc");
+                // the game stops a rock's turning on a load, but a craft keeps its way along
+                Vector3 way = _rock.transform.InverseTransformDirection((Vector3)(_craft.orbit.GetVel() - _rock.vessel.orbit.GetVel()));
+                double ut = Planetarium.GetUniversalTime();
                 if (scene)
                 {
                     _col = null; _field = null;
@@ -257,15 +260,16 @@ namespace VolumetricAsteroidsDev
                 }
                 yield return LoadBack("cyc");
                 yield return Settled();
+                Vector3 free = way * (float)(Planetarium.GetUniversalTime() - ut);
+                if (turning) at += free;
                 float one = (InRock(_craft) - at).magnitude, all = (InRock(_craft) - first).magnitude;
-                Check(_craft.parts.Count == 4 && one < 0.05f && Fullest(_craft) < 0, _tag + " cycle " + (i + 1) + (scene ? " by the space centre" : " quickload") + (turning ? ", rock turning" : "") + (moved ? ", centre moved" : "") + ": " + F(one, "F4") + " m, since the first " + F(all, "F4") + " m");
+                Check(_craft.parts.Count == 4 && one < 0.05f && Fullest(_craft) < 0, _tag + " cycle " + (i + 1) + (scene ? " by the space centre" : " quickload") + (turning ? ", rock turning" : "") + (moved ? ", centre moved" : "") + ": " + (turning ? F(free.magnitude, "F4") + " m under way, off that by " : "") + F(one, "F4") + " m, since the first " + F(all, "F4") + " m");
                 if (!turning) Check(all < 0.05f, _tag + " drift in all after " + (i + 1) + " cycles");
                 Where("cycle " + (i + 1));
             }
             ModuleVolumetricAsteroid.TestCentre = null;
-            _rock.CoMOffset = Vector3.zero;
-            yield return Steps(20);
-            SaveAs("m4a");
+            yield return LoadBack("m4a");
+            yield return Settled();
         }
 
         private IEnumerator Unloading()
