@@ -34,7 +34,7 @@ namespace VolumetricAsteroidsDev
         {
             string[] ids = File.ReadAllText(IdFile).Split('|');
             _craftId = new Guid(ids[0]); _rockId = new Guid(ids[1]);
-            foreach (string s in new[] { "m4a", "m4out" })
+            foreach (string s in new[] { "m4a", "m4out", "m4out" })
                 yield return Watched(s, s == "m4a" ? "in the rock, no mod" : "outside, no mod");
         }
 
@@ -99,6 +99,7 @@ namespace VolumetricAsteroidsDev
             Trace("NOTE frames " + what + ": saved orbits " + saved.magnitude.ToString("F4") + " m apart, at " + ut.ToString("F3") + ", epochs " + pc.orbitSnapShot.epoch.ToString("F3") + " " + pr.orbitSnapShot.epoch.ToString("F3"));
             FlightDriver.StartAndFocusVessel(g, at);
             yield return null;
+            Coroutine watch = StartCoroutine(Spikes(name));
             Stages(true);
             string last = null; int both = 0, lines = 0, frame = 0;
             float until = Time.realtimeSinceStartup + 60;
@@ -131,6 +132,8 @@ namespace VolumetricAsteroidsDev
             }
             done:
             Stages(false);
+            StopCoroutine(watch);
+            Data("frame times, " + what, "worst: " + string.Join(" ", _spikes.OrderByDescending(x => x.Value).Take(5).Select(x => F(x.Value, "F0") + " ms at " + F(x.Key, "F2") + " s").ToArray()) + "; " + _spikes.Count + " frames");
             if (craft == null || rock == null) { Trace("NOTE frames " + what + ": vessels missing"); yield break; }
             Trace("NOTE frames " + what + " END: root " + F((craft.rootPart.transform.position - rock.rootPart.transform.position).magnitude) + " m, " + craft.parts.Count + " parts, local " + rock.rootPart.transform.InverseTransformPoint(craft.rootPart.transform.position).ToString("F3"));
             foreach (Vessel v in FlightGlobals.VesselsLoaded) Ranges(v);

@@ -213,13 +213,14 @@ namespace VolumetricAsteroidsDev
             yield return LoadBack("persistent", "cross-" + Other);
             yield return Settled();
             Check(Hashes() == p[0], _tag + " save from " + Other + ": " + p[0] + " -> " + Hashes());
-            Check(_craft.id == _craftId && _craft.parts.Count == 4 && Fullest(_craft) < 0, _tag + " craft in its tunnel, " + _craft.parts.Count + " parts, field " + F(Fullest(_craft), "F2"));
+            Check(_craft.id == _craftId && _craft.parts.Count == 4 && Fullest(_craft) < 0 && (InRock(_craft) - _chamber).magnitude < 0.1f, _tag + " craft in its tunnel, " + F((InRock(_craft) - _chamber).magnitude, "F4") + " m off, " + _craft.parts.Count + " parts, field " + F(Fullest(_craft), "F2"));
             Same("from the other game", _chamber);
         }
         private static float Num(string s) => float.Parse(s, System.Globalization.CultureInfo.InvariantCulture);
 
         private IEnumerator Scenes()
         {
+            yield return Back(); // docking before this leaves the craft moving
             string h = Hashes(); Vector3 at = InRock(_craft);
             GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), "persistent", Save, SaveMode.OVERWRITE);
             _col = null; _field = null;
