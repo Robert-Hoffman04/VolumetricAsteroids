@@ -53,3 +53,44 @@ path is untested.
   guaranteed seamless, and ours has about the same triangle count there.
 - Recipe caves that nobody dug keep the outside material, so it stretches in them (only dug rock is told apart).
 - Rocks beyond 8 km use mesh origins every 1000 m for precision, and stock's material shows seams there. Needs the bundle.
+
+## Results
+
+Full runs: stock 20261130-070545 (62 of 64), Retooled 20261130-071339 (59 of 60). Then far tiling and the dug material were changed and
+E and the 2 km recipe run again: stock 20261130-072108 and Retooled 20261130-072647, all passed. The full runs were not
+repeated with that last change. 1024 x 640 pictures rendered to a texture; frame rate uncapped.
+
+| | Stock | Retooled |
+|---|---|---|
+| Our vertices to stock's mesh, worst (A, C, E) | 0.08, 0.11, 0.04 m | 0.05, 0.11, 0.05 m (first Retooled run) |
+| Outline against stock's at 2.2 / 8 / 30 radii | at most 2 / 1 / 1 px | same |
+| Colour against stock's, mean | 1.5 to 7 of 255 | 1.5 to 8 (glowing: to 10) |
+| Approach 2500 to 1.5 m, A and E, worst change at a swap | 1 px, colour 0.3 | 1 px, colour 0.2 |
+| Same, 2 km recipe | 2 px, **colour 17** | 2 px, **colour 17** |
+| Frame median, drawn / not drawn: A | 1.29 / 1.24 ms | 1.26 / 1.08 |
+| E | 1.35 / 1.20 | 1.38 / 1.06 |
+| 2 km | 2.6 / 1.2 | 2.2 / 1.1 |
+| Worst frame on the 2 km approach, drawn / not | 17.3 / 10.1 ms | 18.6 / 8.2 |
+| Worst upload in a frame (budget 2 ms; the check allows 3) | 0.5 to 1.0; once 3.55 (E) | 0.3 to 1.2; once 2.53 (2 km) |
+| Longest set swap | 3.3 ms | 1.9 |
+| Time to a complete set, 2 km approach | up to 3 s | up to 1.8 s |
+| Full detail around craft, 2 km | 76,000 to 616,000 triangles, frame 1.3 to 3.4 ms | 76,000 to 593,000, 2.4 to 2.6 |
+| Highlight outline, green pixels, ours / stock's | 6472 / 6328 | stock's mesh shows none: not measurable |
+| Faulty recipe; early and late background failure | stock drawn again | same |
+| Save and load | same recipe, voxel, density | same |
+| Background build: A, C, E; 2 km | 0.25, 0.47, 0.95; 1.8 s | same |
+| Dug material, made once on the main thread | 27 ms | not read |
+
+How it looks: from outside the stock classes can't be told from stock's. Dug tunnels are textured, but soft, with straight
+seams where the projection axis changes, and dim even with a lamp (mean 5 to 6 of 255 in E). The test instances run quarter-size
+textures. The 2 km rock looks like rock, a little blurred near the surface.
+
+## Open bugs
+
+- 2 km recipe: mean colour change of 16 to 23 of 255 at some swaps, in both games. It was 1.3 in the one run before tilings
+  were scaled (Retooled), and scaling the far tiling by 1/8 hardly helped. This is a visible pop in colour, so M2's "no visible pop" is
+  **not met for huge rocks**. Two attempts made. *Assumed*: normals sampled at half a voxel on coarse vertices make the shader's blend weights noisy.
+- Uploads can pass 2 ms now and then (3.55 and 2.53 seen): one mesh is the smallest unit.
+- The shared dug material costs one 27 ms frame per session.
+- Dug interiors: see above. A bundle would fix seams and ambient.
+- On fast approaches to huge rocks detail lags by up to 3 s.

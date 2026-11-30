@@ -27,6 +27,13 @@ Checked in game in M1 (same DLL in both, `PHYSICS_SPIKE.md`):
 - Kinematic shell: raycasts, hold, impact, kerbal, claw and r = 2000 m were run in both; one 2 km hold failed on stock; results and limits in the spike document.
 - `GameEvents.onFloatingOriginShift` exists in both, and positions lose the offset in both.
 
+Checked in game in M2 (same DLL in both, numbers in `RENDERING.md`):
+
+- Shape against stock's, fallback, detail levels, save and load, a non-stock recipe and the 2 km recipe were run in both.
+- `Comet`, `Asteroid Emissive`, `KSP/Bumped` work on our meshes in both; `Comet Triplanar` is world-space in both.
+- `AssetBundle` loading of shaders is untested: no bundles exist.
+- In the Retooled instance highlighting a part shows no outline on stock's own asteroid mesh either, so ours couldn't be compared.
+
 ## Approach: one DLL
 
 1. Ship one plugin, compiled against **stock** as net472. Stock is the older API, and stock plugins run on Retooled.
