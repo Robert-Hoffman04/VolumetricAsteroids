@@ -1,11 +1,9 @@
 using System;
-using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Text;
-using System.Threading;
 
 namespace VolumetricAsteroids.Core
 {
@@ -17,12 +15,12 @@ namespace VolumetricAsteroids.Core
     }
 
     /// <summary>
-    /// What is saved of an asteroid, and its text form: base64url of version, checksum and packed content. The content depends only
+    /// What is saved of an asteroid, and its text form: base64url of version, checksum and deflated content. The content depends only
     /// on the data, never on the order of digs. See docs/SAVING.md.
     /// </summary>
     public sealed class AsteroidSave
     {
-        public const byte Version = 2;
+        public const byte Version = 1;
         /// <summary>Characters above which there is a warning.</summary>
         public const int Budget = 1 << 20;
         private const int MaxContent = 1 << 28, MaxDepth = 8, Samples = ChunkCoord.Size * ChunkCoord.Size * ChunkCoord.Size;
@@ -33,110 +31,28 @@ namespace VolumetricAsteroids.Core
         public HeightField Heights;
         public IDictionary<ChunkCoord, sbyte[]> Chunks = new Dictionary<ChunkCoord, sbyte[]>();
 
-        /// <summary>Packed parts of earlier texts. Chunks are kept by their array, which must never change. Any thread.</summary>
-        public sealed class PackCache
+        public string ToText() => ToText(Content());
+
+        private static string ToText(byte[] content)
         {
-            private readonly ConcurrentDictionary<ChunkCoord, KeyValuePair<sbyte[], byte[]>> _chunks = new ConcurrentDictionary<ChunkCoord, KeyValuePair<sbyte[], byte[]>>();
-            private volatile Tuple<byte[], byte[]> _head;
-            private int _packed;
-
-            /// <summary>Chunks packed so far, not found ready.</summary>
-            public int Packed => _packed;
-
-            public byte[] Chunk(ChunkCoord c, sbyte[] samples)
-            {
-                if (_chunks.TryGetValue(c, out var have) && ReferenceEquals(have.Key, samples)) return have.Value;
-                Interlocked.Increment(ref _packed);
-                byte[] made = Deflate(Differences(samples));
-                Keep(c, samples, made);
-                return made;
-            }
-
-            internal void Keep(ChunkCoord c, sbyte[] samples, byte[] packed) => _chunks[c] = new KeyValuePair<sbyte[], byte[]>(samples, packed);
-
-            internal byte[] Head(byte[] head)
-            {
-                Tuple<byte[], byte[]> have = _head;
-                if (have != null && have.Item1.Length == head.Length && Same(have.Item1, head)) return have.Item2;
-                _head = have = Tuple.Create(head, Deflate(head));
-                return have.Item2;
-            }
-
-            private static bool Same(byte[] a, byte[] b) { for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false; return true; }
-        }
-
-        /// <summary>Given a cache, only what changed since the last text is packed.</summary>
-        public string ToText(PackCache cache = null)
-        {
-            cache = cache ?? new PackCache();
             using (var m = new MemoryStream())
             {
                 m.WriteByte((byte)'V'); m.WriteByte((byte)'A'); m.WriteByte(Version);
-                for (int i = 0; i < 4; i++) m.WriteByte(0);
-                Blob(m, cache.Head(Head()));
-                UInt(m, (uint)Chunks.Count);
-                ChunkCoord last = default;
-                foreach (var c in Sorted())
-                {
-                    Place(m, c.Key, ref last);
-                    Blob(m, cache.Chunk(c.Key, c.Value));
-                }
-                byte[] all = m.ToArray();
-                uint crc = Crc(all, 7);
-                for (int i = 0; i < 4; i++) all[3 + i] = (byte)(crc >> 8 * i);
-                return Base64(all);
+                uint crc = Crc(content);
+                for (int i = 0; i < 4; i++) m.WriteByte((byte)(crc >> 8 * i));
+                using (var d = new DeflateStream(m, CompressionMode.Compress, true)) d.Write(content, 0, content.Length);
+                return Convert.ToBase64String(m.ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
             }
         }
 
-        private static string Base64(byte[] b)
+        public static AsteroidSave FromText(string text)
         {
-            const string digits = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-            var t = new char[b.Length / 3 * 4 + (b.Length % 3 == 0 ? 0 : b.Length % 3 + 1)];
-            int bits = 0, n = 0, k = 0;
-            foreach (byte x in b)
-            {
-                bits = bits << 8 | x; n += 8;
-                while (n >= 6) { n -= 6; t[k++] = digits[bits >> n & 63]; }
-                bits &= 63;
-            }
-            if (n > 0) t[k] = digits[bits << 6 - n & 63];
-            return new string(t);
-        }
-
-        private static void Blob(Stream m, byte[] b) { UInt(m, (uint)b.Length); m.Write(b, 0, b.Length); }
-
-        private static byte[] Deflate(byte[] b)
-        {
-            using (var m = new MemoryStream())
-            {
-                using (var d = new DeflateStream(m, CompressionMode.Compress, true)) d.Write(b, 0, b.Length);
-                return m.ToArray();
-            }
-        }
-
-        private static byte[] Inflate(Stream from, int most)
-        {
-            using (var d = new DeflateStream(from, CompressionMode.Decompress))
-            using (var o = new MemoryStream())
-            {
-                var buffer = new byte[Math.Min(most, 65536)];
-                for (int n; (n = d.Read(buffer, 0, buffer.Length)) > 0;)
-                {
-                    o.Write(buffer, 0, n);
-                    if (o.Length > most) throw new SaveException("damaged: too large");
-                }
-                return o.ToArray();
-            }
-        }
-
-        public static AsteroidSave FromText(string text, PackCache cache = null)
-        {
-            try { return Read(Unpack(text), cache); }
+            try { return Read(Inflate(text)); }
             catch (SaveException) { throw; }
             catch (Exception e) { throw new SaveException("damaged: " + e.Message, false, e); }
         }
 
-        private static byte[] Unpack(string text)
+        private static byte[] Inflate(string text)
         {
             if (string.IsNullOrEmpty(text)) throw new SaveException("empty");
             foreach (char ch in text)
@@ -145,63 +61,22 @@ namespace VolumetricAsteroids.Core
             byte[] raw = Convert.FromBase64String(text.Replace('-', '+').Replace('_', '/') + new string('=', (4 - text.Length % 4) % 4));
             if (raw.Length < 8 || raw[0] != 'V' || raw[1] != 'A') throw new SaveException("damaged: not asteroid data");
             if (raw[2] > Version) throw new SaveException("made by a newer version of this mod (format " + raw[2] + ")", true);
-            if (raw[2] < 1) throw new SaveException("unknown format " + raw[2]);
-            return raw;
-        }
-
-        private static AsteroidSave Read(byte[] raw, PackCache cache)
-        {
+            if (raw[2] != Version) throw new SaveException("unknown format " + raw[2]);
             uint crc = 0;
             for (int i = 0; i < 4; i++) crc |= (uint)raw[3 + i] << 8 * i;
-            var m = new MemoryStream(raw, 7, raw.Length - 7);
-            bool old = raw[2] == 1; // all in one
-            if (old)
+            using (var d = new DeflateStream(new MemoryStream(raw, 7, raw.Length - 7), CompressionMode.Decompress))
+            using (var o = new MemoryStream())
             {
-                byte[] content = Inflate(m, MaxContent);
-                if (Crc(content, 0) != crc) throw new SaveException("damaged: wrong checksum");
-                m = new MemoryStream(content);
-            }
-            else if (Crc(raw, 7) != crc) throw new SaveException("damaged: wrong checksum");
-            AsteroidSave s;
-            if (old) s = ReadHead(m);
-            else
-            {
-                var h = new MemoryStream(Inflate(new MemoryStream(ReadBlob(m)), MaxContent));
-                s = ReadHead(h);
-                if (h.Position != h.Length) throw new SaveException("damaged: left-over data");
-            }
-            uint count = ReadUInt(m);
-            ChunkCoord last = default;
-            for (uint k = 0; k < count; k++)
-            {
-                int z = checked(last.Z + ReadInt(m)), y = checked(last.Y + ReadInt(m)), x = checked(last.X + ReadInt(m));
-                const int far = 1 << 22;
-                if (Math.Abs((long)x) > far || Math.Abs((long)y) > far || Math.Abs((long)z) > far) throw new SaveException("damaged: chunk place");
-                last = new ChunkCoord(x, y, z);
-                if (s.Chunks.ContainsKey(last)) throw new SaveException("damaged: a chunk twice");
-                sbyte[] v;
-                if (old) v = ReadSamples(m);
-                else
+                var buffer = new byte[65536];
+                for (int n; (n = d.Read(buffer, 0, buffer.Length)) > 0;)
                 {
-                    byte[] blob = ReadBlob(m);
-                    var c = new MemoryStream(Inflate(new MemoryStream(blob), 4 * Samples));
-                    v = ReadSamples(c);
-                    if (c.Position != c.Length) throw new SaveException("damaged: left-over data");
-                    cache?.Keep(last, v, blob);
+                    o.Write(buffer, 0, n);
+                    if (o.Length > MaxContent) throw new SaveException("damaged: too large");
                 }
-                s.Chunks[last] = v;
+                byte[] content = o.ToArray();
+                if (Crc(content) != crc) throw new SaveException("damaged: wrong checksum");
+                return content;
             }
-            if (m.Position != m.Length) throw new SaveException("damaged: left-over data");
-            return s;
-        }
-
-        private static byte[] ReadBlob(MemoryStream m)
-        {
-            uint n = ReadUInt(m);
-            if (n > m.Length - m.Position) throw new SaveException("damaged: cut off");
-            var b = new byte[n];
-            m.Read(b, 0, b.Length);
-            return b;
         }
 
         /// <summary>The same for the same asteroid in either game, unlike the compressed text.</summary>
@@ -218,79 +93,61 @@ namespace VolumetricAsteroids.Core
         {
             using (var m = new MemoryStream())
             {
-                byte[] head = Head();
-                m.Write(head, 0, head.Length);
-                UInt(m, (uint)Chunks.Count);
-                ChunkCoord last = default;
-                foreach (var c in Sorted())
-                {
-                    Place(m, c.Key, ref last);
-                    byte[] d = Differences(c.Value);
-                    m.Write(d, 0, d.Length);
-                }
-                return m.ToArray();
-            }
-        }
-
-        private IEnumerable<KeyValuePair<ChunkCoord, sbyte[]>> Sorted() => Chunks.OrderBy(c => c.Key.Z).ThenBy(c => c.Key.Y).ThenBy(c => c.Key.X);
-
-        private static void Place(Stream m, ChunkCoord c, ref ChunkCoord last)
-        {
-            Int(m, c.Z - last.Z); Int(m, c.Y - last.Y); Int(m, c.X - last.X);
-            last = c;
-        }
-
-        private byte[] Head()
-        {
-            using (var m = new MemoryStream())
-            {
                 Double(m, VoxelSize); Double(m, Radius);
                 Node(m, Recipe);
                 if (Heights == null) m.WriteByte(0);
                 else { m.WriteByte(1); Heights.Write(m); }
-                return m.ToArray();
-            }
-        }
-
-        private static AsteroidSave ReadHead(MemoryStream m)
-        {
-            var s = new AsteroidSave { VoxelSize = ReadDouble(m), Radius = ReadDouble(m), Recipe = ReadNode(m, 0) };
-            if (!(s.VoxelSize > 0.001 && s.VoxelSize < 1000)) throw new SaveException("damaged: voxel size");
-            if (!(s.Radius > 0 && s.Radius < 1e9)) throw new SaveException("damaged: radius");
-            switch (Byte(m)) { case 0: break; case 1: s.Heights = HeightField.Read(m); break; default: throw new SaveException("damaged: heights"); }
-            return s;
-        }
-
-        private static byte[] Differences(sbyte[] s)
-        {
-            using (var m = new MemoryStream())
-            {
-                for (int i = 0; i < s.Length; i++)
+                UInt(m, (uint)Chunks.Count);
+                ChunkCoord last = default;
+                foreach (var c in Chunks.OrderBy(c => c.Key.Z).ThenBy(c => c.Key.Y).ThenBy(c => c.Key.X))
                 {
-                    byte d = Difference(s, i);
-                    m.WriteByte(d);
-                    if (d != 0) continue;
-                    int j = i;
-                    while (j + 1 < s.Length && Difference(s, j + 1) == 0) j++;
-                    UInt(m, (uint)(j - i));
-                    i = j;
+                    Int(m, c.Key.Z - last.Z); Int(m, c.Key.Y - last.Y); Int(m, c.Key.X - last.X);
+                    last = c.Key;
+                    sbyte[] s = c.Value;
+                    for (int i = 0; i < s.Length; i++)
+                    {
+                        byte d = Difference(s, i);
+                        m.WriteByte(d);
+                        if (d != 0) continue;
+                        int j = i;
+                        while (j + 1 < s.Length && Difference(s, j + 1) == 0) j++;
+                        UInt(m, (uint)(j - i));
+                        i = j;
+                    }
                 }
                 return m.ToArray();
             }
         }
 
-        private static sbyte[] ReadSamples(Stream m)
+        private static AsteroidSave Read(byte[] content)
         {
-            var v = new sbyte[Samples];
-            for (int i = 0; i < Samples;)
+            var m = new MemoryStream(content);
+            var s = new AsteroidSave { VoxelSize = ReadDouble(m), Radius = ReadDouble(m), Recipe = ReadNode(m, 0) };
+            if (!(s.VoxelSize > 0.001 && s.VoxelSize < 1000)) throw new SaveException("damaged: voxel size");
+            if (!(s.Radius > 0 && s.Radius < 1e9)) throw new SaveException("damaged: radius");
+            switch (Byte(m)) { case 0: break; case 1: s.Heights = HeightField.Read(m); break; default: throw new SaveException("damaged: heights"); }
+            uint count = ReadUInt(m);
+            ChunkCoord last = default;
+            for (uint k = 0; k < count; k++)
             {
-                byte d = Byte(m);
-                long n = d == 0 ? ReadUInt(m) + 1L : 1;
-                if (n > Samples - i) throw new SaveException("damaged: samples");
-                for (; n > 0; n--, i++)
-                    if ((v[i] = unchecked((sbyte)(Predict(v, i) + d))) == -128) throw new SaveException("damaged: samples");
+                int z = checked(last.Z + ReadInt(m)), y = checked(last.Y + ReadInt(m)), x = checked(last.X + ReadInt(m));
+                const int far = 1 << 22;
+                if (Math.Abs((long)x) > far || Math.Abs((long)y) > far || Math.Abs((long)z) > far) throw new SaveException("damaged: chunk place");
+                last = new ChunkCoord(x, y, z);
+                var v = new sbyte[Samples];
+                for (int i = 0; i < Samples;)
+                {
+                    byte d = Byte(m);
+                    long n = d == 0 ? ReadUInt(m) + 1L : 1;
+                    if (n > Samples - i) throw new SaveException("damaged: samples");
+                    for (; n > 0; n--, i++)
+                        if ((v[i] = unchecked((sbyte)(Predict(v, i) + d))) == -128) throw new SaveException("damaged: samples");
+                }
+                if (s.Chunks.ContainsKey(last)) throw new SaveException("damaged: a chunk twice");
+                s.Chunks[last] = v;
             }
-            return v;
+            if (m.Position != m.Length) throw new SaveException("damaged: left-over data");
+            return s;
         }
 
         // Distances change evenly, so a sample is close to what its neighbours before it suggest; only the difference is stored.
@@ -365,6 +222,6 @@ namespace VolumetricAsteroids.Core
             for (uint i = 0; i < 256; i++) { uint c = i; for (int k = 0; k < 8; k++) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1; t[i] = c; }
             return t;
         }
-        private static uint Crc(byte[] data, int from) { uint c = ~0u; for (int i = from; i < data.Length; i++) c = CrcTable[(byte)(c ^ data[i])] ^ (c >> 8); return ~c; }
+        private static uint Crc(byte[] data) { uint c = ~0u; foreach (byte b in data) c = CrcTable[(byte)(c ^ b)] ^ (c >> 8); return ~c; }
     }
 }

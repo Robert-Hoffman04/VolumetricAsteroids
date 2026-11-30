@@ -20,7 +20,6 @@ namespace VolumetricAsteroids
             public MassShape Mass;
             public AsteroidSave Save;      // what was saved, or null
             public HeightField Heights;
-            public readonly AsteroidSave.PackCache Packs = new AsteroidSave.PackCache();
             public string Unreadable;      // why what was saved can't be used
             public Exception Error;
         }
@@ -45,7 +44,6 @@ namespace VolumetricAsteroids
         private int _change;                              // counts changes of _edits
         private volatile Tuple<int, string, double> _encoded; // made in the background, for a change
         private bool _encoding;
-        private AsteroidSave.PackCache _packs = new AsteroidSave.PackCache();
         private float _changed;
         private float _holdSince = -1;
         private bool _warned;
@@ -70,6 +68,8 @@ namespace VolumetricAsteroids
             _data = node.GetValue(DataKey) ?? _data;
             _unreadable = node.GetValue(UnreadableKey) ?? _unreadable;
             Read(node, "voxelSize", ref _voxel);
+            // a rock that loads within unpacking range would unpack before its first Update
+            if (_data != null && HighLogic.LoadedSceneIsFlight && !NoHold) OrbitPhysicsManager.HoldVesselUnpack(3);
             Read(node, "shapeRadius", ref _radius);
         }
 
@@ -106,13 +106,12 @@ namespace VolumetricAsteroids
             AsteroidSave now = Current;
             now.Chunks = new Dictionary<ChunkCoord, sbyte[]>(_edits); // the arrays never change
             int change = _change;
-            AsteroidSave.PackCache packs = _packs;
             _encoding = true;
             WorkQueue.Add(() =>
             {
                 string text = null;
                 var w = System.Diagnostics.Stopwatch.StartNew();
-                try { text = now.ToText(packs); } catch (Exception) { } // the save itself tries again and reports
+                try { text = now.ToText(); } catch (Exception) { } // the save itself tries again and reports
                 _encoded = Tuple.Create(change, text, w.Elapsed.TotalMilliseconds);
             });
         }
@@ -134,7 +133,7 @@ namespace VolumetricAsteroids
             if (!_stale) { return; }
             SyncEncodes++;
             var w = System.Diagnostics.Stopwatch.StartNew();
-            _data = Current.ToText(_packs);
+            _data = Current.ToText();
             _stale = false;
             EncodeMs = w.Elapsed.TotalMilliseconds;
             Warn();
@@ -171,6 +170,7 @@ namespace VolumetricAsteroids
             KeepCentre();
             _phase = Phase.WaitForStock;
             _since = Time.realtimeSinceStartup;
+            HoldCraft();
         }
 
         // Stock KSP (1.12) takes a packed asteroid's centre from its collider, 11.6 m off in a class F, and puts the rock there for it. After
@@ -244,7 +244,7 @@ namespace VolumetricAsteroids
                 HeightField heights = null;
                 Shape BuildSaved()
                 {
-                    AsteroidSave read = AsteroidSave.FromText(data, plan.Packs);
+                    AsteroidSave read = AsteroidSave.FromText(data);
                     heights = read.Heights;
                     Shape built = ShapeRecipe.Parse(read.Recipe).Build(new ShapeContext { Radius = read.Radius, Seed = seed, Stock = Stock });
                     radius = read.Radius; voxel = read.VoxelSize;
@@ -303,7 +303,6 @@ namespace VolumetricAsteroids
                 _unreadable = _data; _data = null;
             }
             if (plan.Save != null) foreach (var c in plan.Save.Chunks) _edits[c.Key] = c.Value;
-            _packs = plan.Packs;
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
             if (made) _made = m;
@@ -321,18 +320,9 @@ namespace VolumetricAsteroids
                 _ready = true;
                 if (_data == null) _stale = true;
             };
-            AsteroidSave.PackCache packs = _packs;
             Surface.Dug = chunks =>
             {
-                foreach (ChunkCoord c in chunks) 
-                {
-                    sbyte[] e = Field.Edited(c);
-                    if (e == null) continue;
-                    _edits[c] = e;
-                    ChunkCoord at = c;
-                    // packed ahead, so that a save while digging is quick
-                    WorkQueue.Add(() => { try { packs.Chunk(at, e); } catch (Exception) { } });
-                }
+                foreach (ChunkCoord c in chunks)  { sbyte[] e = Field.Edited(c); if (e != null) _edits[c] = e; }
                 _stale = true; _change++; _changed = Time.realtimeSinceStartup;
             };
             _mass = plan.Mass;
