@@ -14,13 +14,14 @@ namespace VolumetricAsteroidsDev
     /// M1 physics spike: every check of the plan's physics section on a real asteroid vessel with caves cut by this test, for
     /// both collision candidates. Every verdict comes from measured positions and velocities.
     /// </summary>
-    public class PhysicsSpike : DevTest
+    public sealed partial class PhysicsSpike : DevTest
     {
         public string Candidates = "AB";
         public string[] Only = new string[0];
         protected override bool Complete => _done;
         private bool _done;
         public int HoldSteps = 15000;  // less only to investigate
+        public int HoldRepeats = 3;    // of the hold on the large asteroid
         public bool KeepSas;           // to show what SAS does to a craft on a turning wall
         public float Range; // for B; 0 = the plan's 30 m
 
@@ -574,7 +575,7 @@ namespace VolumetricAsteroidsDev
             {
                 _tag = c.ToString();
                 _keepModule = false;
-                yield return Guarded(c == 'D' ? Digging() : Candidate(false), "candidate " + c);
+                yield return Guarded(c == 'D' ? Digging() : c == 'T' || c == 'U' ? Tunnel(c == 'U') : c == 'E' ? Edges() : c == 'X' ? Failure() : c == 'C' ? ClawDigs() : Candidate(false), "candidate " + c);
                 _deadline = float.MaxValue;
                 _throttle = 0;
                 Time.timeScale = 1;
@@ -1557,6 +1558,7 @@ namespace VolumetricAsteroidsDev
             Ranges(whole);
             whole.OnFlyByWire += s => { s.mainThrottle = _throttle; s.pitch = _pitch; };
             yield return Steps(100);
+            if (_whileClawed != null) yield return Guarded(_whileClawed(ship, core), "claw digs");
             Func<string> ignored = () =>
             {
                 int bad = 0, all = 0;
@@ -1681,7 +1683,7 @@ namespace VolumetricAsteroidsDev
             Data("inertia in use", _rock.rb.inertiaTensor.ToString("E2"));
             Data("distance", F((_rock.transform.position - _craft.transform.position).magnitude, "F0") + " m from the asteroid's centre");
             RayCheck(_tag + ": ");
-            yield return Guarded(Hold(3000, "hold", false), "large hold");
+            for (int i = 1; i <= HoldRepeats; i++) yield return Guarded(Hold(3000, "hold" + (i > 1 ? i.ToString() : ""), false), "large hold " + i);
             Throttle(1);
             Free();
             Tracker t = Tracker.On(_craft, _rock, field);

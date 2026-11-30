@@ -21,7 +21,7 @@ namespace VolumetricAsteroids
             public Exception Error;
         }
 
-        private enum Phase { Off, WaitForStock, Building, Surfacing, Shown, Failed }
+        private enum Phase { Off, WaitForStock, Building, Surfacing, Shown, Failing, Failed }
 
         private Phase _phase;
         private float _since;
@@ -77,7 +77,8 @@ namespace VolumetricAsteroids
             if (_phase == Phase.Off || _phase == Phase.Failed) return;
             try
             {
-                if (_phase == Phase.WaitForStock) WaitForStock();
+                if (_phase == Phase.Failing && !NearRock()) { _phase = Phase.Failed; Clear(); }
+                else if (_phase == Phase.WaitForStock) WaitForStock();
                 else if (_phase == Phase.Building && _plan != null) StartSurface(_plan);
                 // something else may switch stock's renderer on again
                 else if (_phase == Phase.Shown)
@@ -232,16 +233,26 @@ namespace VolumetricAsteroids
             if (_stock != null) _stock.enabled = true;
         }
 
+        // Nothing left there may touch either surface: the game's reaches at most as far as its own mesh.
+        private bool NearRock()
+        {
+            double stock = _stock != null ? _stock.GetComponent<MeshFilter>().sharedMesh.bounds.extents.magnitude : 0;
+            return Collision.AnyWithin(Math.Max(Extent, stock) + 30);
+        }
+
         private void Fail(Exception e)
         {
-            if (_phase == Phase.Failed) return;
-            _phase = Phase.Failed;
+            if (_phase == Phase.Failed || _phase == Phase.Failing) return;
+            // the game's closed colliders would push a craft out of a cave, or destroy it
+            bool keep = !_destroyed && Collision != null && Collision.Active && NearRock();
+            _phase = keep ? Phase.Failing : Phase.Failed;
             Exception inner = e;
             while (inner.InnerException != null) inner = inner.InnerException;
             Error = inner.Message;
-            Clear();
-            if (!_destroyed) Debug.LogWarning("[VolumetricAsteroids] " + (vessel != null ? vessel.vesselName : "asteroid") + " keeps its stock surface: "
-                + Error.Replace('\n', ' '));
+            if (keep) { Collision.Frozen = true; if (Surface != null) Surface.enabled = false; }
+            else Clear();
+            if (!_destroyed) Debug.LogWarning("[VolumetricAsteroids] " + (vessel != null ? vessel.vesselName : "asteroid")
+                + (keep ? " gets its stock surface when no vessel is near: " : " keeps its stock surface: ") + Error.Replace('\n', ' '));
         }
 
         private void OnDestroy()

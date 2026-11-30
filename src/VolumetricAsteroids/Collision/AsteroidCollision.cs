@@ -67,6 +67,9 @@ namespace VolumetricAsteroids
         public Action<Exception> Failed;
         /// <summary>Our colliders are in use and the game's are off.</summary>
         public bool Active { get; private set; }
+        /// <summary>Something failed, but a vessel is so close that the game's closed colliders would hit it: no more digs, and what
+        /// still works goes on.</summary>
+        public bool Frozen;
         public int Chunks, ColliderCount, Triangles, SyncBuilds, Late, Commits;
         public long MeshBytes;
         public int Resyncs => _pose.Moves;
@@ -382,13 +385,14 @@ namespace VolumetricAsteroids
             try
             {
                 var w = Stopwatch.StartNew();
-                if (Streaming) Stream();
+                if (Streaming && Frozen) try { Stream(); } catch (Exception) { } // reported when it failed
+                else if (Streaming) Stream();
                 if (!Active) TryActivate(); else if (_step % 25 == 0) StockOff();
                 Follow();
                 double ms = w.Elapsed.TotalMilliseconds;
                 StreamMs += ms; StreamMsMax = Math.Max(StreamMsMax, ms); StreamSteps++;
             }
-            catch (Exception e) { if (Failed == null) throw; Failed(e); }
+            catch (Exception e) { if (Frozen) return; if (Failed == null) throw; Failed(e); }
         }
 
         // The game makes its colliders over several frames, and may make more later.
@@ -432,6 +436,14 @@ namespace VolumetricAsteroids
             foreach (physicalObject o in FlightGlobals.physicalObjects) if (o != null && o.rb != null) act(o.rb);
         }
         private void Bodies(Action<Rigidbody> act) => Bodies(Asteroid, act);
+
+        /// <summary>Whether a part of another vessel, or of one docked here, or a loose object is this close to the rock's centre.</summary>
+        public bool AnyWithin(double reach)
+        {
+            bool any = false;
+            Bodies(rb => any |= Local(rb.transform.TransformPoint(rb.centerOfMass)).Length < reach);
+            return any;
+        }
 
         private Double3 Local(Vector3 world) => D(Asteroid.transform.InverseTransformPoint(world));
 
@@ -506,7 +518,7 @@ namespace VolumetricAsteroids
             foreach (ChunkCoord k in Around(p, reach))
             {
                 if (_entries.TryGetValue(k, out Entry e) && e.Settled) continue;
-                if (DistanceToChunk(k, p) > reach) continue;
+                if (DistanceToChunk(k, p) > reach || Frozen && e != null && e.Error != null) continue;
                 if (e != null && !e.Meshed) e.Failed = true; // its job is still running: build afresh
                 if (e == null || !e.Meshed) _entries[k] = e = new Entry();
                 if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
