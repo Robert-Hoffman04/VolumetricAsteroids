@@ -57,12 +57,10 @@ namespace VolumetricAsteroidsDev
         public bool Convex;                           // B
         public Part Asteroid;
         public bool Streaming = true, Momentum = true;
-        public int LogImpulses;
-        public static Action<string> Log = _ => { };
         public int Chunks, ColliderCount, Triangles, SyncBuilds, Late;
         public long MeshBytes;
         public readonly List<double> MeshMs = new List<double>(), BakeMs = new List<double>(), AssignMs = new List<double>(), SyncMs = new List<double>();
-        public double StreamMs, StreamMsMax, ImpulseTotal;
+        public double StreamMs, StreamMsMax;
         public long StreamSteps;
         public Rigidbody Shell { get; private set; }
 
@@ -322,20 +320,39 @@ namespace VolumetricAsteroidsDev
             if (now.Add(ahead) && !_anchors.Contains(ahead)) changed = true;
             // what it could touch within a few steps must exist now
             double reach = NearRange + rel.magnitude * 0.1;
+            Ensure(p, reach);
+        }
+
+        private IEnumerable<ChunkCoord> Around(Double3 p, double reach)
+        {
             ChunkCoord lo = Field.ChunkAt(p - new Double3(reach, reach, reach)), hi = Field.ChunkAt(p + new Double3(reach, reach, reach));
             for (int z = lo.Z; z <= hi.Z; z++)
                 for (int y = lo.Y; y <= hi.Y; y++)
                     for (int x = lo.X; x <= hi.X; x++)
-                    {
-                        var k = new ChunkCoord(x, y, z);
-                        if (_entries.TryGetValue(k, out Entry e) && (e.Object != null || (e.Meshed && e.Surface == null))) continue;
-                        if (DistanceToChunk(k, p) > reach) continue;
-                        if (e != null && e.Requested && !e.Meshed) e.Failed = true; // its job is still running: build afresh
-                        if (e == null || !e.Meshed) _entries[k] = e = new Entry { Requested = true };
-                        if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
-                        BuildNow(e, k, Field);
-                        if (DistanceToChunk(k, p) < 1.5) Late++;
-                    }
+                        yield return new ChunkCoord(x, y, z);
+        }
+
+        /// <summary>Whether every wall this close has its collider.</summary>
+        public bool Exists(Double3 p, double reach)
+        {
+            foreach (ChunkCoord k in Around(p, reach))
+                if (DistanceToChunk(k, p) <= reach && Field.MayHaveSurface(k) && !(_entries.TryGetValue(k, out Entry e) && (e.Object != null || (e.Meshed && e.Surface == null)))) return false;
+            return true;
+        }
+
+        /// <summary>Builds now what is missing this close.</summary>
+        public void Ensure(Double3 p, double reach)
+        {
+            foreach (ChunkCoord k in Around(p, reach))
+            {
+                if (_entries.TryGetValue(k, out Entry e) && (e.Object != null || (e.Meshed && e.Surface == null))) continue;
+                if (DistanceToChunk(k, p) > reach) continue;
+                if (e != null && e.Requested && !e.Meshed) e.Failed = true; // its job is still running: build afresh
+                if (e == null || !e.Meshed) _entries[k] = e = new Entry { Requested = true };
+                if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
+                BuildNow(e, k, Field);
+                if (DistanceToChunk(k, p) < 1.5) Late++;
+            }
         }
 
         private void Request()
@@ -402,19 +419,34 @@ namespace VolumetricAsteroidsDev
             Shell.MoveRotation(turn * t.rotation);
         }
 
-        private sealed class Push { public Vector3 Impulse, Point; public float Weight, Mass, Speed; }
+        private sealed class Push { public Vector3 Impulse, Point; public float Weight, Mass, Speed; public Vessel Vessel; public Rigidbody Body; }
         private readonly Dictionary<object, Push> _pushes = new Dictionary<object, Push>();
 
         // In a hard impact the engine reports also what it used to undo the overlap, so a vessel can't give more than its own
-        // momentum against the rock; resting forces are far below that.
+        // momentum against the rock; resting forces are far below that. The engine solved against an immovable wall: the
+        // difference to what a wall of the rock's own mass would have done goes back to the vessel. Without that, a vessel
+        // heavier than the rock would gain energy at every bounce.
         private void ApplyPushes()
         {
+            Rigidbody a = Asteroid.rb;
             foreach (Push p in _pushes.Values)
             {
-                if (p.Weight <= 0 || Asteroid.rb.isKinematic) continue;
-                Vector3 j = Vector3.ClampMagnitude(p.Impulse, p.Mass * Math.Max(p.Speed * 1.1f, 0.1f));
-                ImpulseTotal += j.magnitude;
-                Asteroid.rb.AddForceAtPosition(j, p.Point / p.Weight, ForceMode.Impulse);
+                if (p.Weight <= 0 || a.isKinematic) continue;
+                Vector3 j = Vector3.ClampMagnitude(p.Impulse, p.Mass * Math.Max(p.Speed, 0.1f));
+                if (j.sqrMagnitude < 1e-16f) continue;
+                Vector3 point = p.Point / p.Weight, n = j.normalized;
+                Vector3 turn = Vector3.Cross(point - Asteroid.transform.TransformPoint(a.centerOfMass), n);
+                Quaternion frame = Asteroid.transform.rotation * a.inertiaTensorRotation;
+                Vector3 t = Quaternion.Inverse(frame) * turn, i = a.inertiaTensor;
+                float rock = 1 / a.mass + t.x * t.x / i.x + t.y * t.y / i.y + t.z * t.z / i.z;
+                Vector3 given = j / (1 + p.Mass * rock);
+                // Set at once, not as a force: the shell's next move must already include it, or it hits the vessel again.
+                a.velocity += given / a.mass;
+                Vector3 spin = Quaternion.Inverse(frame) * Vector3.Cross(point - Asteroid.transform.TransformPoint(a.centerOfMass), given);
+                a.angularVelocity += frame * new Vector3(spin.x / i.x, spin.y / i.y, spin.z / i.z);
+                Vector3 back = (j - given) / p.Mass;
+                if (p.Vessel != null) foreach (Part q in p.Vessel.parts) { if (q.rb != null) q.rb.velocity += back; }
+                else if (p.Body != null) p.Body.velocity += back;
             }
             _pushes.Clear();
         }
@@ -428,16 +460,10 @@ namespace VolumetricAsteroidsDev
             point /= c.contactCount;
             Vector3 j = c.impulse;
             if (Vector3.Dot(j, normal) < 0) j = -j; // the normal points at this body, and contacts only push
-            if (LogImpulses > 0)
-            {
-                LogImpulses--;
-                Log("  impulse at " + Time.fixedTime.ToString("F2") + ": " + Asteroid.transform.InverseTransformDirection(c.impulse).ToString("F4") + " normal " + Asteroid.transform.InverseTransformDirection(normal.normalized).ToString("F2")
-                    + " from " + c.collider.name + " " + c.collider.GetInstanceID() + " speed " + Asteroid.transform.InverseTransformDirection(c.rigidbody.velocity - Asteroid.rb.velocity).ToString("F3") + ", contacts " + c.contactCount + " on " + c.GetContact(0).thisCollider.transform.localPosition);
-            }
             Part other = c.collider.GetComponentInParent<Part>();
             object key = other != null && other.vessel != null ? (object)other.vessel : c.rigidbody;
             if (key == null) return;
-            if (!_pushes.TryGetValue(key, out Push p0)) _pushes[key] = p0 = new Push { Mass = other != null && other.vessel != null ? other.vessel.parts.Sum(q => q.rb != null ? q.rb.mass : 0) : c.rigidbody.mass };
+            if (!_pushes.TryGetValue(key, out Push p0)) _pushes[key] = p0 = new Push { Vessel = other != null ? other.vessel : null, Body = c.rigidbody, Mass = other != null && other.vessel != null ? other.vessel.parts.Sum(q => q.rb != null ? q.rb.mass : 0) : c.rigidbody.mass };
             p0.Impulse += j; p0.Point += point * j.magnitude; p0.Weight += j.magnitude;
             p0.Speed = Math.Max(p0.Speed, c.relativeVelocity.magnitude);
         }

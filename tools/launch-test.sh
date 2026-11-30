@@ -23,7 +23,7 @@ ours() { host sh -c 'for p in $(pgrep -f "[K]SP_x64.exe"); do tr "\0" "\n" </pro
 mkdir -p "$RUN" "$U" "$I/prefix"
 cp "$REPO/tools/instances/$NAME.toml" "$I/instance.toml"
 [ -f "$U/settings.cfg" ] || cp "$REPO/tools/instances/settings.cfg" "$U/"
-rm -f "$L" "$T"
+rm -f "$L" "$T" "$U"/volasteroids-*.png
 echo "${*:2}" | sed 's/^$/survey/' >"$U/volasteroids-test.txt"
 # Always closes the game, whatever ends this script.
 close() { local p; for p in $(ours); do host kill "$p"; done; sleep 5; for p in $(ours); do host kill -9 "$p"; done; }
@@ -46,6 +46,7 @@ done
 [ -n "$why" ] || for _ in $(seq 10); do [ -z "$(ours)" ] && break; sleep 3; done
 close
 cp "$L" "$T" "$RUN/" 2>/dev/null
+mv "$U"/volasteroids-*.png "$RUN/" 2>/dev/null
 echo "run folder runs/$(basename "$RUN")"
 tail -1 "$RUN/watchdog.log"; tail -3 "$RUN/launch.out"
 [ -z "$why" ] || { echo "$why"; exit 1; }
