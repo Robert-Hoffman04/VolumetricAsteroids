@@ -32,14 +32,71 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>The material for an asteroid's surface. Made means the caller must destroy it.</summary>
-        public static Material For(Renderer stock, out bool made)
+        public static Material For(Renderer stock, double extent, out bool made)
         {
             Material m = stock.sharedMaterial;
             Shader own = Own();
-            made = own != null;
+            made = own != null || extent > 100;
             if (!made) return m;
+            if (own == null)
+            {
+                // Stock's shader places textures by direction, so they would stretch with the rock's size.
+                var big = new Material(m);
+                float k = Mathf.Round((float)extent / 30);
+                foreach (string t in new[] { "_lowNearTiling", "_lowMultiFactor", "_steepNearTiling", "_steepTiling", "_midNearTiling", "_midMultiFactor", "_highNearTiling", "_highMultiFactor" })
+                    if (big.HasProperty(t)) big.SetFloat(t, big.GetFloat(t) * k);
+                return big;
+            }
             // property names are the same as stock's, so textures and colours carry over
             return new Material(m) { shader = own };
+        }
+
+        /// <summary>Metres that the texture on dug surfaces covers.</summary>
+        public const float CutPeriod = 8;
+        private static Material _cut;
+        /// <summary>Main-thread time it took to make, once per game session.</summary>
+        public static double CutMs { get; private set; }
+
+        /// <summary>
+        /// Dug surfaces, with planar texture coordinates: stock's shader would stretch its textures along the depth. The picture is
+        /// made once from stock's rock texture, which holds three masks rather than a colour.
+        /// </summary>
+        public static Material Cut(Renderer stock)
+        {
+            if (_cut != null) return _cut;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            Material m = stock.sharedMaterial;
+            Texture rock = m.GetTexture(m.HasProperty("_midTex") && m.GetTexture("_midTex") != null ? "_midTex" : "_lowTex");
+            _cut = new Material(Shader.Find(m.HasProperty("_BumpMap") && m.GetTexture("_BumpMap") != null ? "KSP/Bumped" : "KSP/Diffuse"));
+            _cut.SetTexture("_MainTex", Grey(rock));
+            if (_cut.HasProperty("_BumpMap")) _cut.SetTexture("_BumpMap", m.GetTexture("_BumpMap"));
+            _cut.SetColor("_Color", new Color(0.6f, 0.58f, 0.56f)); // darker than the outside
+            CutMs = watch.Elapsed.TotalMilliseconds;
+            return _cut;
+        }
+
+        private static Texture2D Grey(Texture source)
+        {
+            int w = source.width, h = source.height;
+            RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32), was = RenderTexture.active;
+            Graphics.Blit(source, rt);
+            RenderTexture.active = rt;
+            var t = new Texture2D(w, h, TextureFormat.RGB24, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear, anisoLevel = 8, name = "VolumetricAsteroids rock" };
+            t.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+            RenderTexture.active = was;
+            RenderTexture.ReleaseTemporary(rt);
+            Color32[] p = t.GetPixels32();
+            double sum = 0;
+            foreach (Color32 c in p) sum += c.g;
+            float mean = Mathf.Max(1, (float)(sum / p.Length));
+            for (int i = 0; i < p.Length; i++)
+            {
+                var g = (byte)Mathf.Clamp(70 * (1 + 1.2f * (p[i].g / mean - 1)), 8, 255);
+                p[i] = new Color32(g, g, g, 255);
+            }
+            t.SetPixels32(p);
+            t.Apply(true, true);
+            return t;
         }
     }
 }

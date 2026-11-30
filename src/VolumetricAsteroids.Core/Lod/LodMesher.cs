@@ -21,10 +21,10 @@ namespace VolumetricAsteroids.Core
     public sealed class LodSurface
     {
         /// <summary>
-        /// Mesh origins are multiples of this many metres, so that textures placed by a mesh's own coordinates line up across
-        /// meshes, while coordinates stay small enough for floats.
+        /// Mesh origins are multiples of this many metres; 0 puts all at the centre, which stock's material needs (it places
+        /// textures by direction from a mesh's origin) and floats allow up to some kilometres.
         /// </summary>
-        public const double OriginStep = 1000;
+        public double OriginStep = 1000;
 
         public DensityField Field;
         /// <summary>Distances from the centre that are relative heights 0 and 1.</summary>
@@ -285,12 +285,13 @@ namespace VolumetricAsteroids.Core
             foreach (int t in _tris) used[t] = -1;
             int count = 0;
             for (int i = 0; i < n; i++) if (used[i] < 0) used[i] = ++count;
-            double size = _field.ChunkSize * (1 << _key.Level), o = LodSurface.OriginStep;
+            double size = _field.ChunkSize * (1 << _key.Level), o = surface.OriginStep;
+            double Snap(int c) => o > 0 ? Math.Floor((c + 0.5) * size / o + 0.5) * o : 0;
             var m = new LodMesh
             {
                 Key = _key, Positions = new float[3 * count], Normals = new float[3 * count], Uv = new float[2 * count], Open = new float[count],
                 Triangles = new int[_tris.Count],
-                Origin = new Double3(Math.Floor((_key.Coord.X + 0.5) * size / o + 0.5) * o, Math.Floor((_key.Coord.Y + 0.5) * size / o + 0.5) * o, Math.Floor((_key.Coord.Z + 0.5) * size / o + 0.5) * o)
+                Origin = new Double3(Snap(_key.Coord.X), Snap(_key.Coord.Y), Snap(_key.Coord.Z))
             };
             // Depth below the original surface: the shape without edits.
             var all = new List<int>();

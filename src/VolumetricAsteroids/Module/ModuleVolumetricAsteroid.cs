@@ -128,7 +128,7 @@ namespace VolumetricAsteroids
                 plan.Resolved = shape.Resolved;
                 plan.Extent = ShapeExtent.Outer(shape, radius);
                 if (!(voxel > 0)) voxel = plan.Extent < 9 ? 0.25 : plan.Extent < 500 ? 0.5 : 1;
-                var s = new LodSurface { Field = new DensityField(shape, voxel) };
+                var s = new LodSurface { Field = new DensityField(shape, voxel), OriginStep = plan.Extent < 8000 ? 0 : 1000 };
                 if (shape.Resolved.Nodes.Count == 1 && shape.Resolved.Nodes[0].Get("type") == "stock" && shape.Resolved.Nodes[0].Values.Count == 1)
                 {
                     // the same heights as stock's mesh, so that the colours are the same
@@ -152,9 +152,9 @@ namespace VolumetricAsteroids
             if (plan.Error != null) throw plan.Error;
             if (_stock == null) throw new InvalidOperationException("stock's asteroid is gone");
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
-            Material m = RockMaterial.For(_stock, out bool made);
+            Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
             if (made) _made = m;
-            Surface = AsteroidSurface.Create(_stock.transform, plan.Surface, plan.Extent, _stock, m, part);
+            Surface = AsteroidSurface.Create(_stock.transform, plan.Surface, plan.Extent, _stock, m, RockMaterial.Cut(_stock), part);
             Surface.Failed = Fail;
             Surface.First = () =>
             {
