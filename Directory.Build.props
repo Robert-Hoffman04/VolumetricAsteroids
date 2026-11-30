@@ -1,0 +1,34 @@
+<Project>
+  <!-- KSP references and net472 apply only to the plugin; Core and its tests set their own frameworks. -->
+  <PropertyGroup>
+    <IsKspPlugin Condition="'$(MSBuildProjectName)' == 'VolumetricAsteroids'">true</IsKspPlugin>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>disable</Nullable>
+    <DebugType>portable</DebugType>
+    <!-- Keep local build paths out of the DLLs and PDBs -->
+    <PathMap>$(MSBuildThisFileDirectory)=/_/</PathMap>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(IsKspPlugin)' == 'true'">
+    <!-- stock: what ships. retooled: compile check only, never shipped (see docs/COMPATIBILITY.md). -->
+    <KspTarget Condition="'$(KspTarget)' == ''">stock</KspTarget>
+    <LauncherData Condition="'$(LauncherData)' == ''">$(MSBuildThisFileDirectory)../KSPLauncher/graphical-launcher-test-v2/data</LauncherData>
+    <KSPDIR Condition="'$(KSPDIR)' == '' And '$(KspTarget)' == 'stock'">$(LauncherData)/base</KSPDIR>
+    <KSPDIR Condition="'$(KSPDIR)' == '' And '$(KspTarget)' == 'retooled'">$(LauncherData)/instances/retooled-user/game</KSPDIR>
+    <KSPManaged>$(KSPDIR)/KSP_x64_Data/Managed</KSPManaged>
+    <TargetFramework>net472</TargetFramework>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- keep the two targets' outputs apart so a retooled check build can't be deployed by mistake -->
+    <BaseOutputPath>bin/$(KspTarget)/</BaseOutputPath>
+    <BaseIntermediateOutputPath>obj/$(KspTarget)/</BaseIntermediateOutputPath>
+    <DefaultItemExcludes>$(DefaultItemExcludes);bin/**;obj/**</DefaultItemExcludes>
+    <!-- 0618 = obsolete in Unity 6 but still working; error-level obsoletes still fail the check -->
+    <NoWarn Condition="'$(KspTarget)' == 'retooled'">$(NoWarn);0618</NoWarn>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsKspPlugin)' == 'true'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="Assembly-CSharp"><HintPath>$(KSPManaged)/Assembly-CSharp.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(KSPManaged)/UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(KSPManaged)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.PhysicsModule"><HintPath>$(KSPManaged)/UnityEngine.PhysicsModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+</Project>

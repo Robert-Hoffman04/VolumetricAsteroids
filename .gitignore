@@ -1,0 +1,14 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+GameData/VolumetricAsteroids/Plugins/*.dll
+GameData/VolumetricAsteroids/Plugins/*.pdb
+# local decompiled KSP code (copyrighted, never commit)
+ref-decomp/
+deploy/
+runs/
+dist/
+unity/*/Library/
+unity/*/Temp/
