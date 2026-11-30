@@ -1,12 +1,11 @@
 using System;
-using System.Collections.Concurrent;
-using System.Collections.Generic;
 
 namespace VolumetricAsteroids.Core
 {
     /// <summary>
     /// The asteroid's density: the shape, plus the chunks that digging has changed. Samples are signed bytes of signed distance,
-    /// full scale at 2 voxels, positive in rock. Only edited chunks are stored, so memory follows the dug volume.
+    /// full scale at 2 voxels, positive in rock. Only lowered samples are stored, and emptied cubes as one mark, so memory follows the
+    /// dug surface.
     /// Reading is safe from any thread while one thread digs.
     /// </summary>
     public sealed class DensityField
@@ -14,17 +13,18 @@ namespace VolumetricAsteroids.Core
         /// <summary>Sample value of a distance of one voxel.</summary>
         public const double PerVoxel = 63.5;
 
-        // Arrays are never changed once stored; an edit replaces them.
-        private readonly ConcurrentDictionary<ChunkCoord, sbyte[]> _edited = new ConcurrentDictionary<ChunkCoord, sbyte[]>();
+        // Replaced by every dig, never changed.
+        private volatile EditTree _edits = EditTree.Empty;
 
         public Shape Shape { get; }
         /// <summary>Edge of a voxel in metres; fixed for the asteroid's life.</summary>
         public double VoxelSize { get; }
-        // Level and node of every edited chunk and the nodes above it, for skipping at lower detail.
-        private readonly ConcurrentDictionary<(int, ChunkCoord), byte> _editedNodes = new ConcurrentDictionary<(int, ChunkCoord), byte>();
-        private const int EditedLevels = 24;
 
-        public int EditedChunkCount => _edited.Count;
+        /// <summary>All edits so far; setting it back to an earlier value undoes exactly what was dug since.</summary>
+        public EditTree Edits { get => _edits; set => _edits = value ?? EditTree.Empty; }
+
+        /// <summary>Chunks with lowered samples or nothing left in them.</summary>
+        public int EditedChunkCount { get { EditTree e = _edits; return (int)Math.Min(int.MaxValue, e.Leaves + e.Voids); } }
         public double ChunkSize => VoxelSize * ChunkCoord.Size;
 
         public DensityField(Shape shape, double voxelSize)
@@ -52,132 +52,198 @@ namespace VolumetricAsteroids.Core
             Shape.Evaluate(scratch);
             int count = n * n * n;
             for (int i = 0; i < count; i++) result[i] = Quantise(scratch.D[i], VoxelSize);
-            if (_edited.IsEmpty) return;
+            EditTree edits = _edits;
+            if (edits.IsEmpty) return;
             ChunkCoord lo = ChunkCoord.FromCell(ox, oy, oz), hi = ChunkCoord.FromCell(ox + n - 1, oy + n - 1, oz + n - 1);
             for (int cz = lo.Z; cz <= hi.Z; cz++)
                 for (int cy = lo.Y; cy <= hi.Y; cy++)
                     for (int cx = lo.X; cx <= hi.X; cx++)
                     {
-                        if (!_edited.TryGetValue(new ChunkCoord(cx, cy, cz), out sbyte[] e)) continue;
+                        EditNode e = edits.Find(0, new ChunkCoord(cx, cy, cz));
+                        if (e == null) continue;
                         int bx = cx << 4, by = cy << 4, bz = cz << 4;
                         for (int z = Math.Max(oz, bz); z < Math.Min(oz + n, bz + 16); z++)
                             for (int y = Math.Max(oy, by); y < Math.Min(oy + n, by + 16); y++)
                                 for (int x = Math.Max(ox, bx); x < Math.Min(ox + n, bx + 16); x++)
-                                    result[((z - oz) * n + y - oy) * n + x - ox] = e[(((z - bz) << 4) + y - by) * 16 + x - bx];
+                                    {
+                                    sbyte v = e.At(x - bx, y - by, z - bz);
+                                    int p = ((z - oz) * n + y - oy) * n + x - ox;
+                                    if (v < result[p]) result[p] = v;
+                                }
                     }
         }
 
         /// <summary>False if the chunk certainly has no surface. Cheap: nothing is sampled.</summary>
-        public bool MayHaveSurface(ChunkCoord c)
-        {
-            if (!_edited.IsEmpty)
-                for (int z = -1; z <= 1; z++)
-                    for (int y = -1; y <= 1; y++)
-                        for (int x = -1; x <= 1; x++)
-                            if (_edited.ContainsKey(new ChunkCoord(c.X + x, c.Y + y, c.Z + z))) return true;
-            double half = ChunkSize * 0.5, q = VoxelSize / PerVoxel;
-            var center = new Double3(c.X * ChunkSize + half, c.Y * ChunkSize + half, c.Z * ChunkSize + half);
-            // samples from -1 to 16 reach one voxel beyond the cube
-            Interval i = Shape.Bound(center, (half + VoxelSize) * 1.7320508075688772 * 1.000001);
-            return i.Lo <= q && i.Hi >= -q;
-        }
+        public bool MayHaveSurface(ChunkCoord c) => MayHaveSurface(0, c);
 
-        /// <summary>
-        /// Removes a volume. Returns the chunks whose surface may have changed. Cost follows the dug volume. Digging only lowers
-        /// samples, so the order of digs doesn't matter.
-        /// </summary>
-        public HashSet<ChunkCoord> Dig(IDigShape dig, Dictionary<ChunkCoord, sbyte[]> before = null)
-        {
-            var changed = new HashSet<ChunkCoord>();
-            var block = new SampleBlock();
-            dig.Box(out Double3 min, out Double3 max);
-            // a sample is lowered up to 2 voxels outside the volume
-            double pad = 2 * VoxelSize, s = ChunkSize;
-            ChunkCoord lo = ChunkAt(min - new Double3(pad, pad, pad)), hi = ChunkAt(max + new Double3(pad, pad, pad));
-            for (int cz = lo.Z; cz <= hi.Z; cz++)
-                for (int cy = lo.Y; cy <= hi.Y; cy++)
-                    for (int cx = lo.X; cx <= hi.X; cx++)
-                    {
-                        var c = new ChunkCoord(cx, cy, cz);
-                        var center = new Double3((cx + 0.5) * s, (cy + 0.5) * s, (cz + 0.5) * s);
-                        if (dig.UpperBound(center, s * 0.8660254037844387) < -pad) continue;
-                        DigChunk(c, dig, block, changed, before);
-                    }
-            return changed;
-        }
-
-        private void Mark(ChunkCoord c)
-        {
-            for (int l = 0; l < EditedLevels; l++)
-                if (!_editedNodes.TryAdd((l, new ChunkCoord(c.X >> l, c.Y >> l, c.Z >> l)), 0)) break;
-        }
-
-        /// <summary>An edited chunk's samples, never to be changed, or null.</summary>
-        public sbyte[] Edited(ChunkCoord c) => _edited.TryGetValue(c, out sbyte[] e) ? e : null;
-
-        /// <summary>Puts saved edits in, before the field is used.</summary>
-        public void Load(IEnumerable<KeyValuePair<ChunkCoord, sbyte[]>> chunks)
-        {
-            foreach (KeyValuePair<ChunkCoord, sbyte[]> c in chunks) { _edited[c.Key] = c.Value; Mark(c.Key); }
-        }
-
-        /// <summary>Takes digs back: 'before' is what Dig filled, null for a chunk that had no edits.</summary>
-        public void Restore(Dictionary<ChunkCoord, sbyte[]> before)
-        {
-            foreach (KeyValuePair<ChunkCoord, sbyte[]> b in before)
-                if (b.Value == null) _edited.TryRemove(b.Key, out _);
-                else _edited[b.Key] = b.Value;
-        }
-
-        private void DigChunk(ChunkCoord c, IDigShape dig, SampleBlock block, HashSet<ChunkCoord> changed, Dictionary<ChunkCoord, sbyte[]> before)
-        {
-            const int n = ChunkCoord.Size;
-            int ox = c.X * n, oy = c.Y * n, oz = c.Z * n;
-            var samples = new sbyte[n * n * n];
-            Sample(ox, oy, oz, n, block, samples);
-            int x0 = n, y0 = n, z0 = n, x1 = -1, y1 = -1, z1 = -1;
-            for (int z = 0, p = 0; z < n; z++)
-                for (int y = 0; y < n; y++)
-                    for (int x = 0; x < n; x++, p++)
-                    {
-                        sbyte v = Quantise(-dig.Evaluate(new Double3(((double)ox + x) * VoxelSize, ((double)oy + y) * VoxelSize, ((double)oz + z) * VoxelSize)), VoxelSize);
-                        if (v >= samples[p]) continue;
-                        samples[p] = v;
-                        x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); z0 = Math.Min(z0, z);
-                        x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); z1 = Math.Max(z1, z);
-                    }
-            if (x1 < 0) return;
-            if (before != null && !before.ContainsKey(c)) before[c] = _edited.TryGetValue(c, out sbyte[] old) ? old : null;
-            _edited[c] = samples;
-            Mark(c);
-            // A chunk reads samples from -1 to 16, so an edit on a face also reaches the neighbour across it.
-            for (int z = z0 == 0 ? -1 : 0; z <= (z1 == n - 1 ? 1 : 0); z++)
-                for (int y = y0 == 0 ? -1 : 0; y <= (y1 == n - 1 ? 1 : 0); y++)
-                    for (int x = x0 == 0 ? -1 : 0; x <= (x1 == n - 1 ? 1 : 0); x++)
-                        changed.Add(new ChunkCoord(c.X + x, c.Y + y, c.Z + z));
-        }
-
-        /// <summary>
-        /// Like MayHaveSurface, for a node of a detail level: a cube of 16 cells, each 2^level voxels. Level 0 is a chunk.
-        /// </summary>
+        /// <summary>For a node of a detail level: a cube of 16 cells, each 2^level voxels. Level 0 is a chunk.</summary>
         public bool MayHaveSurface(int level, ChunkCoord c)
         {
-            if (HasEditsNear(level, c)) return true;
+            EditTree edits = _edits;
+            if (!edits.IsEmpty)
+            {
+                bool any = false, all = true;
+                for (int i = 0; i < 27 && (!any || all); i++)
+                {
+                    EditNode n = edits.Find(level, new ChunkCoord(c.X + i % 3 - 1, c.Y + i / 3 % 3 - 1, c.Z + i / 9 - 1));
+                    any |= n != null; all &= n == EditNode.Void;
+                }
+                if (any) return !all; // nothing is left here nor around it
+            }
             double size = ChunkSize * (1 << level), half = size * 0.5, q = VoxelSize / PerVoxel;
             var center = new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half);
-            Interval i = Shape.Bound(center, (half + VoxelSize * (2 << level)) * 1.7320508075688772 * 1.000001);
-            return i.Lo <= q && i.Hi >= -q;
+            // samples from -1 to 16 reach one voxel beyond a chunk
+            Interval b = Shape.Bound(center, (half + (level == 0 ? VoxelSize : VoxelSize * (2 << level))) * 1.7320508075688772 * 1.000001);
+            return b.Lo <= q && b.Hi >= -q;
         }
 
         /// <summary>Whether the node of a detail level, or one touching it, has edits.</summary>
         public bool HasEditsNear(int level, ChunkCoord c)
         {
-            if (_editedNodes.IsEmpty) return false;
-            for (int z = -1; z <= 1; z++)
-                for (int y = -1; y <= 1; y++)
-                    for (int x = -1; x <= 1; x++)
-                        if (_editedNodes.ContainsKey((level, new ChunkCoord(c.X + x, c.Y + y, c.Z + z)))) return true;
+            EditTree edits = _edits;
+            if (edits.IsEmpty) return false;
+            for (int i = 0; i < 27; i++)
+                if (edits.Find(level, new ChunkCoord(c.X + i % 3 - 1, c.Y + i / 3 % 3 - 1, c.Z + i / 9 - 1)) != null) return true;
             return false;
+        }
+
+        /// <summary>
+        /// Removes a volume; returns where the surface may have changed, added to 'into' if given. Cost follows the surface of the
+        /// volume: cubes deep inside it are emptied in one go, also where the original rock can't cheaply be told to be empty there.
+        /// Digging only lowers samples, so the order of digs doesn't matter. If it throws, nothing is dug.
+        /// </summary>
+        public ChangedChunks Dig(IDigShape dig, ChangedChunks into = null)
+        {
+            ChangedChunks changed = into ?? new ChangedChunks();
+            EditTree edits = _edits;
+            dig.Box(out Double3 min, out Double3 max);
+            // a sample is lowered up to 2 voxels outside the volume
+            double pad = 2 * VoxelSize;
+            var job = new DigJob { Dig = dig, Lo = Clamped(min, -pad), Hi = Clamped(max, pad), Changed = changed };
+            int level = edits.Level;
+            while (level < EditTree.MaxLevel && !(Fits(job.Lo, level) && Fits(job.Hi, level))) level++;
+            EditNode[] roots = edits.RootsAt(level);
+            bool any = false;
+            for (int o = 0; o < 8; o++)
+            {
+                EditNode n = DigNode(job, level, EditTree.Root(o), roots[o]);
+                any |= n != roots[o];
+                roots[o] = n;
+            }
+            if (any) _edits = EditTree.Of(level, roots);
+            return changed;
+        }
+
+        private ChunkCoord Clamped(Double3 p, double pad)
+        {
+            int At(double x) { const int m = 1 << EditTree.MaxLevel; double c = Math.Floor((x + pad) / ChunkSize); return c >= m ? m - 1 : c >= -m ? (int)c : -m; }
+            return new ChunkCoord(At(p.X), At(p.Y), At(p.Z));
+        }
+
+        private static bool Fits(ChunkCoord c, int l) => Math.Max(c.X, ~c.X) >> l <= 0 && Math.Max(c.Y, ~c.Y) >> l <= 0 && Math.Max(c.Z, ~c.Z) >> l <= 0;
+
+        private sealed class DigJob
+        {
+            public IDigShape Dig;
+            public ChunkCoord Lo, Hi;
+            public ChangedChunks Changed;
+            public readonly SampleBlock Block = new SampleBlock();
+            public readonly sbyte[] Now = new sbyte[4096], Low = new sbyte[4096];
+        }
+
+        private EditNode DigNode(DigJob job, int level, ChunkCoord c, EditNode old)
+        {
+            if (old == EditNode.Void) return old;
+            if (c.X > job.Hi.X >> level || c.Y > job.Hi.Y >> level || c.Z > job.Hi.Z >> level ||
+                c.X < job.Lo.X >> level || c.Y < job.Lo.Y >> level || c.Z < job.Lo.Z >> level) return old;
+            double size = ChunkSize * (1 << level), pad = 2 * VoxelSize, r = size * 0.8660254037844387 * 1.000001;
+            var center = new Double3((c.X + 0.5) * size, (c.Y + 0.5) * size, (c.Z + 0.5) * size);
+            if (job.Dig.UpperBound(center, r) < -pad) return old;
+            Interval rock = Shape.Bound(center, r);
+            if (rock.Hi < -pad) return old; // never had rock
+            // Small cubes that may never have had rock are looked at exactly.
+            if (job.Dig.LowerBound(center, r) > pad * 1.000001 && (level > 1 || rock.Lo > -pad))
+            {
+                job.Changed.Cubes.Add((level, c));
+                return EditNode.Void;
+            }
+            if (level == 0) return DigChunk(job, c, old, rock.Lo > pad);
+            EditNode[] kids = null;
+            for (int k = 0; k < 8; k++)
+            {
+                EditNode was = old?.Kids[k], now = DigNode(job, level - 1, EditTree.Kid(c, k), was);
+                if (now == was) continue;
+                if (kids == null) kids = old == null ? new EditNode[8] : (EditNode[])old.Kids.Clone();
+                kids[k] = now;
+            }
+            return kids == null ? old : EditNode.Join(kids, level);
+        }
+
+        private EditNode DigChunk(DigJob job, ChunkCoord c, EditNode old, bool solid)
+        {
+            const int n = ChunkCoord.Size;
+            int ox = c.X * n, oy = c.Y * n, oz = c.Z * n;
+            sbyte[] now = job.Now, low = job.Low;
+            ulong check = old == null ? 0 : old.Check;
+            if (solid)
+                for (int i = 0; i < now.Length; i++) now[i] = 127;
+            else
+            {
+                Original(c, job.Block, now);
+                if (check == 0) check = Check(c, now);
+            }
+            if (old != null) old.Expand(low); else for (int i = 0; i < low.Length; i++) low[i] = EditNode.None;
+            for (int i = 0; i < now.Length; i++) if (low[i] < now[i]) now[i] = low[i];
+            int x0 = n, y0 = n, z0 = n, x1 = -1, y1 = -1, z1 = -1;
+            double pad = 2 * VoxelSize, reach = VoxelSize * 2.6;
+            for (int b = 0; b < 64; b++)
+            {
+                int bx = (b & 3) * 4, by = (b >> 2 & 3) * 4, bz = (b >> 4) * 4;
+                var mid = new Double3((ox + bx + 1.5) * VoxelSize, (oy + by + 1.5) * VoxelSize, (oz + bz + 1.5) * VoxelSize);
+                if (job.Dig.UpperBound(mid, reach) < -pad) continue;
+                bool deep = job.Dig.LowerBound(mid, reach) > pad * 1.000001;
+                for (int i = 0, at = EditNode.Corner(b); i < 64; i++)
+                {
+                    int p = at + EditNode.Inner(i);
+                    if (now[p] == -127) continue;
+                    int x = bx + (i & 3), y = by + (i >> 2 & 3), z = bz + (i >> 4);
+                    sbyte v = deep ? (sbyte)-127 : Quantise(-job.Dig.Evaluate(new Double3(((double)ox + x) * VoxelSize, ((double)oy + y) * VoxelSize, ((double)oz + z) * VoxelSize)), VoxelSize);
+                    if (v >= now[p]) continue;
+                    now[p] = low[p] = v;
+                    x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); z0 = Math.Min(z0, z);
+                    x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); z1 = Math.Max(z1, z);
+                }
+            }
+            if (x1 < 0) return old;
+            // A chunk reads samples from -1 to 16, so an edit on a face also reaches the neighbour across it.
+            for (int z = z0 == 0 ? -1 : 0; z <= (z1 == n - 1 ? 1 : 0); z++)
+                for (int y = y0 == 0 ? -1 : 0; y <= (y1 == n - 1 ? 1 : 0); y++)
+                    for (int x = x0 == 0 ? -1 : 0; x <= (x1 == n - 1 ? 1 : 0); x++)
+                        job.Changed.Chunks.Add(new ChunkCoord(c.X + x, c.Y + y, c.Z + z));
+            foreach (sbyte v in now) if (v != -127) return EditNode.Leaf(low, check);
+            return EditNode.Void;
+        }
+
+        private void Original(ChunkCoord c, SampleBlock block, sbyte[] s)
+        {
+            block.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize);
+            Shape.Evaluate(block);
+            for (int i = 0; i < s.Length; i++) s[i] = Quantise(block.D[i], VoxelSize);
+        }
+
+        /// <summary>Check value of the original rock in a chunk, never 0.</summary>
+        internal ulong Check(ChunkCoord c, SampleBlock block)
+        {
+            var s = new sbyte[4096];
+            Original(c, block, s);
+            return Check(c, s);
+        }
+
+        private static ulong Check(ChunkCoord c, sbyte[] s)
+        {
+            ulong h = unchecked(14695981039346656037 ^ (ulong)(c.X * 73856093L) ^ (ulong)(c.Y * 19349663L) ^ (ulong)(c.Z * 83492791L));
+            foreach (sbyte v in s) h = unchecked((h ^ (byte)v) * 1099511628211);
+            return h == 0 ? 1 : h;
         }
 
         /// <summary>
@@ -187,20 +253,29 @@ namespace VolumetricAsteroids.Core
         {
             scratch.SetGrid(ox, oy, oz, n, VoxelSize * (1 << level));
             Shape.Evaluate(scratch);
+            EditTree tree = _edits;
+            EditNode last = null;
+            ChunkCoord at = default;
+            bool found = false;
             for (int z = 0, p = 0; z < n; z++)
                 for (int y = 0; y < n; y++)
                     for (int x = 0; x < n; x++, p++)
                     {
                         double d = scratch.D[p];
-                        if (edits) d = WithEdits(d, (ox + x) << level, (oy + y) << level, (oz + z) << level);
+                        if (edits)
+                        {
+                            int sx = (ox + x) << level, sy = (oy + y) << level, sz = (oz + z) << level;
+                            ChunkCoord c = ChunkCoord.FromCell(sx, sy, sz);
+                            if (!found || !c.Equals(at)) { last = tree.Find(0, c); at = c; found = true; }
+                            if (last != null) d = WithEdits(d, last.At(sx & 15, sy & 15, sz & 15));
+                        }
                         result[p] = d;
                     }
         }
 
-        private double WithEdits(double d, int x, int y, int z)
+        private double WithEdits(double d, sbyte low)
         {
-            if (!_edited.TryGetValue(ChunkCoord.FromCell(x, y, z), out sbyte[] e)) return d;
-            int v = e[(((z & 15) << 4) + (y & 15)) * 16 + (x & 15)];
+            int v = Math.Min(low, Quantise(d, VoxelSize));
             double m = v / PerVoxel * VoxelSize;
             return v == 127 ? Math.Max(d, m) : v == -127 ? Math.Min(d, m) : m;
         }
@@ -212,6 +287,8 @@ namespace VolumetricAsteroids.Core
         {
             Shape.Evaluate(b);
             if (!edits) return;
+            EditTree tree = _edits;
+            if (tree.IsEmpty) return;
             SampleBlock corner = null;
             for (int i = 0; i < b.Count; i++)
             {
@@ -219,7 +296,7 @@ namespace VolumetricAsteroids.Core
                 int x = (int)Math.Floor(gx), y = (int)Math.Floor(gy), z = (int)Math.Floor(gz);
                 bool near = false;
                 for (int k = 0; k < 8 && !near; k++)
-                    near = _edited.ContainsKey(ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2)));
+                    near = tree.Find(0, ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2))) != null;
                 if (!near) continue;
                 if (corner == null) corner = new SampleBlock();
                 b.D[i] = Interpolate(gx - x, gy - y, gz - z, x, y, z, corner);

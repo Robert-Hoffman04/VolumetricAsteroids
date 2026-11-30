@@ -42,11 +42,11 @@ namespace VolumetricAsteroids
             public readonly ConcurrentQueue<Made> Done = new ConcurrentQueue<Made>();
             public volatile Exception Error;
             public volatile bool Cancelled;
-            public readonly Dictionary<ChunkCoord, sbyte[]> Before = new Dictionary<ChunkCoord, sbyte[]>(); // under the lock on this
+            public EditTree Before, After; // the field's edits; under the lock on this
             public bool Swapping;
             public readonly Dictionary<LodKey, Piece> New = new Dictionary<LodKey, Piece>();
             public IDigShape[] Digs;
-            public HashSet<ChunkCoord> Changed; // written before Listed is set
+            public readonly ChangedChunks Changed = new ChangedChunks(); // written before Listed is set
             public AsteroidCollision.Batch Batch;
             public Stopwatch Age;
         }
@@ -72,7 +72,7 @@ namespace VolumetricAsteroids
         /// <summary>Called when the first set is about to be shown, when a later one was, and on an error (once).</summary>
         public Action First, Swapped;
         /// <summary>Digs are in the picture and the colliders; the chunks they edited.</summary>
-        public Action<IEnumerable<ChunkCoord>> Dug;
+        public Action<EditTree> Dug;
         public Action<Exception> Failed;
         public bool Ready { get; private set; }
 
@@ -128,11 +128,11 @@ namespace VolumetricAsteroids
             lock (r)
             {
                 r.Cancelled = true;
-                if (!r.Swapping) _surface.Field.Restore(r.Before);
+                if (!r.Swapping && r.Before != null) _surface.Field.Edits = r.Before;
             }
             if (r.Swapping || Collision == null) return;
             if (r.Batch != null) { Collision.Cancel(r.Batch); r.Batch = null; }
-            Collision.Refresh(r.Before.Keys);
+            Collision.Refresh(r.Changed);
         }
 
         private void Step()
@@ -146,7 +146,7 @@ namespace VolumetricAsteroids
             if (r == null) return;
             if (r.Error != null) throw new InvalidOperationException("meshing failed", r.Error);
             if (!r.Listed) return;
-            if (r.Batch == null && Collision != null && r.Changed.Count > 0) r.Batch = Collision.Begin(r.Changed, _surface.Field);
+            if (r.Batch == null && Collision != null && !r.Changed.IsEmpty) r.Batch = Collision.Begin(r.Changed, _surface.Field);
             if (r.Batch != null) Collision.Work(r.Batch); // colliders before pictures
             Upload(r);
             SwapPending = r.Taken == r.Missing && (r.Batch == null || r.Batch.Ready);
@@ -210,22 +210,16 @@ namespace VolumetricAsteroids
                 try
                 {
                     // only here, one request at a time, so no picture is ever made from a half-dug field
-                    var changed = new HashSet<ChunkCoord>();
+                    ChangedChunks changed = r.Changed;
                     lock (r)
                     {
                         if (r.Cancelled) return;
-                        foreach (IDigShape d in r.Digs) changed.UnionWith(surface.Field.Dig(d, r.Before));
+                        r.Before = surface.Field.Edits;
+                        foreach (IDigShape d in r.Digs) surface.Field.Dig(d, changed);
+                        r.After = surface.Field.Edits;
                     }
-                    r.Changed = changed;
-                    if (changed.Count > 0)
-                    {
-                        // a node also reads samples of those touching it
-                        var dirty = new HashSet<(int, ChunkCoord)>();
-                        foreach (ChunkCoord c in changed)
-                            for (int l = 0, top = LodTree.TopLevel(extent, surface.Field.VoxelSize); l <= top; l++)
-                                for (int i = 0; i < 27; i++) dirty.Add((l, new ChunkCoord((c.X >> l) + i % 3 - 1, (c.Y >> l) + i / 3 % 3 - 1, (c.Z >> l) + i / 9 - 1)));
-                        have.RemoveWhere(k => dirty.Contains((k.Level, k.Coord)));
-                    }
+                    // a node also reads samples of those touching it
+                    if (!changed.IsEmpty) have.RemoveWhere(k => changed.Touches(k.Level, k.Coord));
                     var wanted = new HashSet<LodKey>(new LodTree(surface.Field, extent, factor, eyes).Select());
                     var missing = new List<LodKey>();
                     foreach (LodKey k in wanted) if (!have.Contains(k)) missing.Add(k);
@@ -389,7 +383,7 @@ namespace VolumetricAsteroids
             }
             if (r.Batch != null) Collision.Commit(r.Batch);
             _shown = next; _request = null; SwapPending = false;
-            if (r.Before.Count > 0) Dug?.Invoke(r.Before.Keys);
+            if (r.After != r.Before) Dug?.Invoke(r.After);
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
             if (changed && _part != null) _part.RefreshHighlighter(); // its outline covers whichever renderers exist

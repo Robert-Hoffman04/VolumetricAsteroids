@@ -18,9 +18,9 @@ namespace VolumetricAsteroids
             public ShapeNode Resolved;
             public double Extent, Ms;
             public MassShape Mass;
-            public Dictionary<ChunkCoord, sbyte[]> Edits; // what was saved, or null
+            public EditTree Edits;         // what was saved, or null
             public DigPacker Packer;
-            public byte[] Bytes;           // the file, if it could be used
+            public DigBytes Bytes;           // the file, if it could be used
             public bool Same;              // the rock is the one that was dug
             public string Unreadable;      // why what was saved can't be used
             public Exception Error;
@@ -39,15 +39,15 @@ namespace VolumetricAsteroids
         private ConfigNode _saved;
         private double _voxel, _radius;
         private string _digs, _unreadable;                // names of dig files; one that couldn't be read is kept for good
-        private byte[] _bytes;                            // the content of _digs, if known
+        private DigBytes _bytes;                          // the content of _digs, if known
         private string _folder;                           // the game's save folder when _digs was read
         private string _there;                            // the save folder that has _digs for sure
         private DigPacker _packer;
         private bool _ready;                              // what is below is known
-        private readonly Dictionary<ChunkCoord, sbyte[]> _edits = new Dictionary<ChunkCoord, sbyte[]>(); // only digs that are shown
+        private EditTree _edits = EditTree.Empty;         // only digs that are shown
         private bool _stale;                              // _digs is older than _edits
         private int _change;                              // counts changes of _edits
-        private volatile Tuple<int, byte[], double, Exception> _encoded; // packed in the background, for a change
+        private volatile Tuple<int, DigBytes, double, Exception> _encoded; // packed in the background, for a change
         private bool _encoding;
         private float _changed, _packed;
         private float _holdSince = -1;
@@ -95,11 +95,11 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>Chunks that a save made now would hold. Digs in progress aren't in it. For testing.</summary>
-        public IDictionary<ChunkCoord, sbyte[]> Edits => _ready ? _edits : null;
+        public EditTree Edits => _ready ? _edits : null;
         public double EncodeMs { get; private set; }
-        public int SavedLength => _bytes?.Length ?? 0;
+        public long SavedLength => _bytes?.Length ?? 0;
         public string DigsName => _digs;
-        public byte[] DigsBytes => _bytes;
+        public DigBytes DigsBytes => _bytes;
         /// <summary>Saves that had to wait for the data because the last digs were too recent.</summary>
         public int SyncEncodes { get; private set; }
         public int FilesWritten { get; private set; }
@@ -113,29 +113,29 @@ namespace VolumetricAsteroids
             if (_encoded != null) TakeEncoded();
             if (!_ready || !_stale || _encoding || Time.realtimeSinceStartup - _changed < 0.5f && Time.realtimeSinceStartup - _packed < 2) return;
             _packed = Time.realtimeSinceStartup;
-            var now = new Dictionary<ChunkCoord, sbyte[]>(_edits); // the arrays never change
+            EditTree now = _edits;
             DigPacker packer = _packer;
             int change = _change;
             _encoding = true;
             WorkQueue.Add(() =>
             {
-                byte[] b = null; Exception error = null;
+                DigBytes b = null; Exception error = null;
                 var w = System.Diagnostics.Stopwatch.StartNew();
-                try { b = packer.Pack(now); } catch (Exception e) { error = e; } // the save itself tries again and reports
+                try { b = packer.Pack(now, false); } catch (Exception e) { error = e; } // the save itself tries again and reports
                 _encoded = Tuple.Create(change, b, w.Elapsed.TotalMilliseconds, error);
             });
         }
 
         private void TakeEncoded()
         {
-            Tuple<int, byte[], double, Exception> e = _encoded;
+            Tuple<int, DigBytes, double, Exception> e = _encoded;
             if (e == null) return;
             _encoded = null; _encoding = false;
             if (e.Item4 != null || e.Item1 != _change) { _changed = Time.realtimeSinceStartup; return; }
             Take(e.Item2, e.Item3);
         }
 
-        private void Take(byte[] bytes, double ms)
+        private void Take(DigBytes bytes, double ms)
         {
             _stale = false; EncodeMs = ms;
             if (bytes == null) return; // nothing was lowered
@@ -299,11 +299,12 @@ namespace VolumetricAsteroids
                 if (digs != null)
                     try
                     {
-                        byte[] bytes = DigFolder.IsName(digs) ? folder?.Read(digs) : throw new SaveException("not a file name");
-                        if (bytes == null) throw new SaveException("the file isn't there");
-                        plan.Edits = plan.Packer.Unpack(DigFile.FromBytes(bytes), out plan.Same);
-                        plan.Bytes = bytes;
-                        field.Load(plan.Edits);
+                        DigFile file;
+                        using (System.IO.Stream stream = DigFolder.IsName(digs) ? folder?.Open(digs) : throw new SaveException("not a file name"))
+                            file = DigFile.Read(stream ?? throw new SaveException("the file isn't there"));
+                        plan.Edits = plan.Packer.Unpack(file, out plan.Same);
+                        plan.Bytes = file.Bytes;
+                        field.Edits = plan.Edits;
                     }
                     catch (Exception e) { plan.Unreadable = e.Message; plan.Edits = null; plan.Packer = new DigPacker(shape, voxel); }
                 var s = new LodSurface { Field = field, OriginStep = plan.Extent < 8000 ? 0 : 1000 };
@@ -335,7 +336,7 @@ namespace VolumetricAsteroids
                 Debug.LogWarning("[VolumetricAsteroids] " + vessel.vesselName + " has saved digs that can't be used (" + _digs + ": " + plan.Unreadable + "); it starts undug, and the save keeps naming them");
             else if (plan.Edits != null && !plan.Same)
                 Debug.LogWarning("[VolumetricAsteroids] " + vessel.vesselName + " isn't the shape it was when dug; its digs are used as they are");
-            if (plan.Edits != null) { foreach (var c in plan.Edits) _edits[c.Key] = c.Value; _bytes = plan.Bytes; _there = _folder; }
+            if (plan.Edits != null) { _edits = plan.Edits; _bytes = plan.Bytes; _there = _folder; }
             _packer = plan.Packer;
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
@@ -351,9 +352,9 @@ namespace VolumetricAsteroids
                 if (!(_radius > 0)) _radius = Math.Pow(part.GetComponentInChildren<PAsteroid>().volume / 4.1887902047863905, 1.0 / 3);
                 _ready = true;
             };
-            Surface.Dug = chunks =>
+            Surface.Dug = edits =>
             {
-                foreach (ChunkCoord c in chunks)  { sbyte[] e = Field.Edited(c); if (e != null) _edits[c] = e; }
+                _edits = edits;
                 _stale = true; _change++; _changed = Time.realtimeSinceStartup;
             };
             _mass = plan.Mass;

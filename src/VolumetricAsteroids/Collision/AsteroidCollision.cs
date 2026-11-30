@@ -319,14 +319,14 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>The field was dug. Chunks that aren't loaded need nothing: they will be made from the new field.</summary>
-        public Batch Begin(IEnumerable<ChunkCoord> changed, DensityField field)
+        public Batch Begin(ChangedChunks changed, DensityField field)
         {
             var b = new Batch();
             var bodies = new List<Double3>();
             Bodies(rb => bodies.Add(Local(rb.transform.TransformPoint(rb.centerOfMass))));
             var list = new List<KeyValuePair<double, ChunkCoord>>();
-            foreach (ChunkCoord c in changed)
-                if (_entries.ContainsKey(c))
+            foreach (ChunkCoord c in _entries.Keys)
+                if (changed.Contains(c))
                 {
                     double d = double.MaxValue;
                     foreach (Double3 p in bodies) d = Math.Min(d, DistanceToChunk(c, p));
@@ -557,17 +557,13 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>The field was set back here: what was made but has no collider yet is made again, also in the chunks next to it.</summary>
-        internal void Refresh(IEnumerable<ChunkCoord> chunks)
+        internal void Refresh(ChangedChunks changed)
         {
-            var near = new HashSet<ChunkCoord>();
-            foreach (ChunkCoord c in chunks)
-                for (int i = 0; i < 27; i++) near.Add(new ChunkCoord(c.X + i % 3 - 1, c.Y + i / 3 % 3 - 1, c.Z + i / 9 - 1));
             var again = new List<ChunkCoord>();
-            foreach (ChunkCoord k in near)
-                if (_entries.TryGetValue(k, out Entry e) && e.Object == null) { Drop(e); again.Add(k); _entries.Remove(k); }
-            if (again.Count == 0) return;
+            foreach (var k in _entries) if (k.Value.Object == null && changed.Touches(0, k.Key)) again.Add(k.Key);
             foreach (ChunkCoord k in again)
             {
+                Drop(_entries[k]); _entries.Remove(k);
                 var e = new Entry();
                 _entries.Add(k, e);
                 if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }

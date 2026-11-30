@@ -21,16 +21,18 @@ namespace VolumetricAsteroidsDev
         {
             ulong h = 0; int n = 0;
             foreach (ChunkCoord c in _col.Loaded.Where(c => Touches(c, P(_chamber), 20)).OrderBy(c => c.X).ThenBy(c => c.Y).ThenBy(c => c.Z)) { n++; h = unchecked(h * 31 + _col.Surface(c).Hash()); }
-            return FieldHash() + " colliders " + h.ToString("X16") + " of " + n + ", " + _m.Edits.Count + " edited chunks";
+            return FieldHash() + " colliders " + h.ToString("X16") + " of " + n + ", " + _m.Field.EditedChunkCount + " edited chunks";
         }
 
         private string FieldHash()
         {
             ulong h = 14695981039346656037;
-            foreach (var c in _m.Edits.OrderBy(c => c.Key.Z).ThenBy(c => c.Key.Y).ThenBy(c => c.Key.X))
+            var samples = new sbyte[4096];
+            foreach (var n in _m.Edits.All()) // always in the same order
             {
-                h = unchecked((h ^ (ulong)c.Key.GetHashCode()) * 1099511628211);
-                foreach (sbyte v in c.Value) h = unchecked((h ^ (byte)v) * 1099511628211);
+                h = unchecked((h ^ (ulong)(n.Coord.GetHashCode() * 31 + n.Level)) * 1099511628211);
+                n.Node.Expand(samples);
+                foreach (sbyte v in samples) h = unchecked((h ^ (byte)v) * 1099511628211);
             }
             return h.ToString("X16");
         }
@@ -99,7 +101,7 @@ namespace VolumetricAsteroidsDev
                 return _m.HasFailed || active;
             }, 120, "the module to take over");
             Check(!_m.HasFailed, _tag + " took over after a load in " + F(Time.realtimeSinceStartup - t0, "F1") + " s, " + _m.Error);
-            if (_m.Edits != null && _m.Edits.Count > 0) Check(packedUntil, _tag + " no physics for a craft at the rock before the colliders" + (packedUntil ? "" : ", but after " + F(lost, "F1") + " s"));
+            if (_m.Edits != null && _m.Field.EditedChunkCount > 0) Check(packedUntil, _tag + " no physics for a craft at the rock before the colliders" + (packedUntil ? "" : ", but after " + F(lost, "F1") + " s"));
             _col = _m.Collision; _field = _m.Field;
             yield return Until(() => !_craft.packed && !_rock.vessel.packed && _rock.rb != null && !_rock.rb.isKinematic, 60, "unpacking");
             foreach (Vessel v in FlightGlobals.VesselsLoaded) Ranges(v);
@@ -123,6 +125,7 @@ namespace VolumetricAsteroidsDev
         {
             if (Only.Contains("bare")) { yield return Guarded(BareFrames(), "bare"); yield break; }
             if (Only.Contains("lumpy")) Lumpy();
+            if (Only.Contains("huge")) { yield return Guarded(Huge(), "huge"); yield break; }
             yield return StartState();
             if (Only.Contains("frames"))
             {
@@ -325,7 +328,7 @@ namespace VolumetricAsteroidsDev
         {
             SaveAs("m4d");
             byte[] good = File.ReadAllBytes(DigDir + _m.DigsName);
-            int had = _m.Edits.Count, number = 0;
+            int had = _m.Field.EditedChunkCount, number = 0;
             foreach (string kind in new[] { "cut", "changed", "newer", "empty", "absent", "path", "shape" })
             {
                 string name = "deadbeef-000000000000000" + (++number) + DigFolder.Extension;
@@ -334,7 +337,7 @@ namespace VolumetricAsteroidsDev
                 if (kind == "changed") bad[bad.Length / 3] ^= 8;
                 if (kind == "newer") bad[3]++;
                 if (kind == "empty") bad = new byte[0];
-                if (kind == "shape") { bad[16] ^= 1; uint crc = DigFile.Crc(bad, 8); for (int i = 0; i < 4; i++) bad[4 + i] = (byte)(crc >> 8 * i); }
+                if (kind == "shape") { bad[16] ^= 1; DigFile.FixChecksums(bad); }
                 if (kind == "path") name = "../m4d.sfs";
                 else if (kind != "absent") File.WriteAllBytes(DigDir + name, bad);
                 EditSave("m4d", "m4e", m => m.SetValue(ModuleVolumetricAsteroid.DigsKey, name));
@@ -345,7 +348,7 @@ namespace VolumetricAsteroidsDev
                 yield return LoadBack("m4e");
                 yield return Settled();
                 Application.logMessageReceived -= Listen;
-                int edits = _m.Edits.Count;
+                int edits = _m.Field.EditedChunkCount;
                 SaveAs("m4f");
                 string back = null;
                 EditSave("m4f", "m4g", m => back = m.GetValue(ModuleVolumetricAsteroid.DigsKey));
@@ -357,7 +360,7 @@ namespace VolumetricAsteroidsDev
                 SaveAs("m4f");
                 string kept = null;
                 EditSave("m4f", "m4g", m => { back = m.GetValue(ModuleVolumetricAsteroid.DigsKey); kept = m.GetValue(ModuleVolumetricAsteroid.UnreadableKey); });
-                Check(_m.Edits.Count > 0 && back == _m.DigsName && back != name && kept == name, _tag + " dug after that: " + back + ", kept " + kept);
+                Check(_m.Field.EditedChunkCount > 0 && back == _m.DigsName && back != name && kept == name, _tag + " dug after that: " + back + ", kept " + kept);
             }
         }
 
@@ -429,7 +432,7 @@ namespace VolumetricAsteroidsDev
             Application.logMessageReceived -= Listen;
             var node = new ConfigNode("MODULE");
             _m.OnSave(node);
-            Check(_warnings == 1 && _errors == 0 && _m.Edits.Count == 0 && node.GetValue(ModuleVolumetricAsteroid.DigsKey) == a && !Directory.Exists(copy + "/" + DigFolder.Name), _tag + " save copied without its files: " + _warnings + " warning, " + _errors + " exceptions: " + _warning);
+            Check(_warnings == 1 && _errors == 0 && _m.Field.EditedChunkCount == 0 && node.GetValue(ModuleVolumetricAsteroid.DigsKey) == a && !Directory.Exists(copy + "/" + DigFolder.Name), _tag + " save copied without its files: " + _warnings + " warning, " + _errors + " exceptions: " + _warning);
             yield return Back();
             Check(Hashes() == h, _tag + " and the first game is as it was: " + Hashes());
         }
@@ -452,7 +455,7 @@ namespace VolumetricAsteroidsDev
             _craftId = _observerId;
             yield return LoadBack("m4i");
             yield return Settled();
-            Check(mass > 0 && _rock.mass == (float)mass && threshold() == ore && _m.Shown && _m.Edits.Count == 0, _tag + " converted: mass " + mass + " -> " + _rock.mass + ", ore limit " + ore + " -> " + threshold() + ", edits " + _m.Edits.Count);
+            Check(mass > 0 && _rock.mass == (float)mass && threshold() == ore && _m.Shown && _m.Field.EditedChunkCount == 0, _tag + " converted: mass " + mass + " -> " + _rock.mass + ", ore limit " + ore + " -> " + threshold() + ", edits " + _m.Field.EditedChunkCount);
             SaveAs("m4j");
             yield return LoadBack("m4j");
             Check(_m.DigsName == null && _m.SavedLength == 0 && _rock.mass == (float)mass, _tag + " and saved again");
@@ -484,11 +487,11 @@ namespace VolumetricAsteroidsDev
             for (int i = 0; i < 60; i++) { yield return null; worst = Math.Max(worst, Time.unscaledDeltaTime); }
             Data("frames after the save", F(worst * 1000, "F1") + " ms at worst");
             var packer = new DigPacker(_m.Field.Shape, _m.Field.VoxelSize);
-            w.Restart(); byte[] t = packer.Pack(_m.Edits); double write = w.Elapsed.TotalMilliseconds;
+            w.Restart(); DigBytes t = packer.Pack(_m.Edits); double write = w.Elapsed.TotalMilliseconds;
             w.Restart(); packer.Pack(_m.Edits); double again = w.Elapsed.TotalMilliseconds;
-            w.Restart(); DigFile file = DigFile.FromBytes(t); double read = w.Elapsed.TotalMilliseconds;
+            w.Restart(); DigFile file = DigFile.FromBytes(t.ToArray()); double read = w.Elapsed.TotalMilliseconds;
             w.Restart(); packer.Unpack(file, out bool same); double on = w.Elapsed.TotalMilliseconds;
-            Data("200 digs", t.Length + " bytes, hash " + DigFile.Hash(t).ToString("X16") + ", packed in " + F(write, "F1") + " ms, again in " + F(again, "F1") + " ms, read in " + F(read, "F1") + " ms, put on the rock in " + F(on, "F1") + " ms, same rock " + same);
+            Data("200 digs", t.Length + " bytes, hash " + t.Hash.ToString("X16") + ", packed in " + F(write, "F1") + " ms, again in " + F(again, "F1") + " ms, read in " + F(read, "F1") + " ms, put on the rock in " + F(on, "F1") + " ms, same rock " + same);
             var bare = new ConfigNode("MODULE");
             _m.OnSave(bare);
             Data("module in the save", bare.ToString().Length + " characters, dug");
@@ -558,6 +561,89 @@ namespace VolumetricAsteroidsDev
             n.SetValue("classes", "F");
             Recipes.All.Clear();
             Recipes.All.Add(ShapeRecipe.Parse(ConfigNodeAdapter.ToShapeNode(n)));
+        }
+
+        // A hole of 600 m in a rock of 2 km: frames, memory, saving, loading, and its wall as a craft meets it.
+        private IEnumerator Huge()
+        {
+            yield return Adopt(true);
+            Vector3 centre = _mouth - _outward * 350, side = Vector3.Cross(_outward, Vector3.right).normalized;
+            _rockId = _ast.id; _craftId = _homeCraft = _craft.id; _observerId = _observer.id;
+            GC.Collect();
+            long memory = GC.GetTotalMemory(true);
+            var frames = new List<float>();
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            for (int i = 0; i < 100; i++) { yield return null; frames.Add(Time.unscaledDeltaTime * 1000); }
+            Data("huge frames before", "median " + F(frames.OrderBy(x => x).ElementAt(50), "F1") + " ms, worst " + F(frames.Max(), "F1"));
+            frames.Clear(); w.Restart();
+            int digs = _m.Surface.Digs;
+            bool asked = _m.DigCapsule(P(centre), P(centre), 300) & _m.DigCapsule(P(centre), P(_mouth + _outward * 4), 6);
+            for (int i = 0; i < 20000 && _m.Surface.Digs < digs + 2 && w.Elapsed.TotalSeconds < 120; i++) { yield return null; frames.Add(Time.unscaledDeltaTime * 1000); }
+            EditTree e = _m.Field.Edits;
+            Check(asked && _m.Surface.Digs >= digs + 2 && _m.Field.Evaluate(P(centre)) < 0, _tag + " huge dig shown after " + F(w.Elapsed.TotalSeconds, "F2") + " s: " + e.Leaves + " chunks with samples, " + F(e.Voids, "F0") + " gone, " + e.Nodes + " nodes, " + F(e.Bytes / 1e6, "F1") + " MB of edits");
+            Data("huge frames digging", frames.Count + " frames, median " + F(frames.OrderBy(x => x).ElementAt(frames.Count / 2), "F1") + " ms, worst " + string.Join(" ", frames.OrderByDescending(x => x).Take(4).Select(x => F(x, "F1")).ToArray()));
+            GC.Collect();
+            Data("huge memory", F((GC.GetTotalMemory(true) - memory) / 1e6, "F1") + " MB of managed memory more");
+            SaveAs("m4h0"); // at once: coded while the game waits
+            yield return Until(() => !_m.Surface.Busy && !_m.EncodePending, 60, "data");
+            SaveAs("m4h");
+            _chamber = centre + side * 290;
+            Place(_craft, _chamber, _outward, Vector3.zero);
+            yield return Steps(50); yield return Until(() => !_m.Surface.Busy, 60, "surface");
+            _col.Ensure(P(_chamber), 24);
+            yield return Steps(5);
+            Wall(centre, side, "dug");
+            yield return Bump(centre, side);
+            Place(_craft, _chamber, _outward, Vector3.zero);
+            yield return Steps(5);
+            SaveAs("m4h");
+            string h = FieldHash(); Vector3 at = InRock(_craft);
+            yield return LoadBack("m4h"); yield return Until(() => !_m.Surface.Busy, 60, "surface");
+            _col.Ensure(P(_chamber), 24);
+            yield return Steps(5);
+            Check(h == FieldHash() && (InRock(_craft) - at).magnitude < 0.1f, _tag + " huge load: field " + h + " -> " + FieldHash() + ", craft moved " + F((InRock(_craft) - at).magnitude, "F4") + " m");
+            Wall(centre, side, "loaded");
+            yield return Bump(centre, side);
+            // once more inside the hole costs nothing
+            EditTree before = _m.Field.Edits; digs = _m.Surface.Digs; w.Restart();
+            _m.DigCapsule(P(centre), P(centre), 250);
+            yield return Until(() => _m.Surface.Digs > digs && !_m.Surface.Busy, 60, "the dig in nothing");
+            Check(_m.Field.Edits == before, _tag + " huge dig in the hole changes nothing, " + F(w.Elapsed.TotalMilliseconds, "F0") + " ms");
+        }
+
+        private void Wall(Vector3 centre, Vector3 side, string when)
+        {
+            int hits = 0, right = 0; float worst = 0;
+            for (int a = -6; a <= 6; a++)
+                for (int b = -6; b <= 6; b++)
+                {
+                    Vector3 dir = (side * 290 + _outward * a * 1.5f + Vector3.right * b * 1.5f).normalized;
+                    RaycastHit hit;
+                    if (!Physics.Raycast(World(centre + dir * 288), WorldDir(dir), out hit, 25, 1 << 15 | 1 << 0, QueryTriggerInteraction.Ignore) || hit.collider.GetComponentInParent<Part>() == _craft.rootPart) continue;
+                    Part p = hit.collider.GetComponentInParent<Part>();
+                    if (p != null && p.vessel == _craft) { hits++; right++; continue; }
+                    hits++;
+                    float off = Mathf.Abs((_rock.transform.InverseTransformPoint(hit.point) - centre).magnitude - 300);
+                    if (off < 0.5f) right++;
+                    worst = Mathf.Max(worst, off);
+                }
+            int n = 0, wrong = 0;
+            var nets = new SurfaceNets();
+            foreach (ChunkCoord c in _col.Loaded.ToList()) { ChunkMesh x = nets.Build(_m.Field, c); n++; if (x == null || x.Hash() != _col.Surface(c).Hash()) wrong++; }
+            Check(hits == 169 && right == 169 && n > 0 && wrong == 0, _tag + " huge wall, " + when + ": " + hits + " of 169 rays meet something, " + right + " where they should, furthest off " + F(worst, "F3") + " m; " + n + " colliders, " + wrong + " unlike the field");
+        }
+
+        private IEnumerator Bump(Vector3 centre, Vector3 side)
+        {
+            Place(_craft, _chamber, _outward, side * 3);
+            float far = 0, fastest = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                yield return Steps(1);
+                far = Mathf.Max(far, (InRock(_craft) - centre).magnitude);
+                fastest = Vector3.Dot(_rock.transform.InverseTransformDirection((Vector3)(_craft.rootPart.rb.velocity - _rock.rb.GetPointVelocity(_craft.rootPart.rb.position))), side);
+            }
+            Check(far > 291 && far < 300.5f && fastest < 1 && _craft.parts.Count > 1, _tag + " huge wall stops a craft at 3 m/s: furthest " + F(far, "F2") + " m from the centre of a hole of 300, then " + F(fastest, "F2") + " m/s, " + _craft.parts.Count + " parts");
         }
 
         // The configs say something else after saving.
@@ -691,7 +777,7 @@ namespace VolumetricAsteroidsDev
                 _m.OnSave(new ConfigNode("MODULE"));
                 cost.Add(w.Elapsed.TotalMilliseconds);
             }
-            Check(_m.SyncEncodes > sync && cost.Count > 10, _tag + " " + (_m.SyncEncodes - sync) + " saves while digging, " + _m.Edits.Count + " chunks, " + _m.SavedLength + " bytes");
+            Check(_m.SyncEncodes > sync && cost.Count > 10, _tag + " " + (_m.SyncEncodes - sync) + " saves while digging, " + _m.Field.EditedChunkCount + " chunks, " + _m.SavedLength + " bytes");
             Data("saving while digging", "ms: " + string.Join(" ", cost.Select(c => F(c, "F1")).ToArray()));
             yield return LoadBack("m4a");
         }

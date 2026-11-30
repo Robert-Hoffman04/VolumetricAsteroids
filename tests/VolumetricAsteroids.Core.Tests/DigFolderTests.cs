@@ -86,7 +86,7 @@ public sealed class DigFolderTests : IDisposable
         string a = Make(1, 1);
         File.WriteAllBytes(Path.Combine(Dir, a), new byte[] { 9, 9 });
         Assert.True(_f.Write(a, new byte[] { 1 }));
-        Assert.Equal(new byte[] { 1 }, _f.Read(a));
-        Assert.Null(_f.Read(DigFolder.NameOf(9, new byte[0])));
+        using (var s = _f.Open(a)) Assert.Equal(1, s.ReadByte() + s.Length - 1);
+        Assert.Null(_f.Open(DigFolder.NameOf(9, new byte[0])));
     }
 }

@@ -30,35 +30,29 @@ namespace VolumetricAsteroids.Core
 
         public static bool IsName(string name) => name != null && NameForm.IsMatch(name);
 
-        public static string NameOf(uint asteroid, byte[] data) =>
-            asteroid.ToString("x8", CultureInfo.InvariantCulture) + "-" + DigFile.Hash(data).ToString("x16", CultureInfo.InvariantCulture) + Extension;
+        public static string NameOf(uint asteroid, DigBytes data) =>
+            asteroid.ToString("x8", CultureInfo.InvariantCulture) + "-" + data.Hash.ToString("x16", CultureInfo.InvariantCulture) + Extension;
 
         public bool Has(string name) => File.Exists(Path.Combine(_dir, name));
 
         /// <summary>Null if there is none.</summary>
-        public byte[] Read(string name)
+        public Stream Open(string name)
         {
             string path = Path.Combine(_dir, name);
-            return File.Exists(path) ? File.ReadAllBytes(path) : null;
+            return File.Exists(path) ? new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16) : null;
         }
 
         /// <summary>Writes a file unless it is there with these bytes. True if it wrote.</summary>
-        public bool Write(string name, byte[] data)
+        public bool Write(string name, DigBytes data)
         {
             if (!IsName(name)) throw new ArgumentException("name");
             string path = Path.Combine(_dir, name), temp = path + ".tmp";
-            if (File.Exists(path) && Equal(File.ReadAllBytes(path), data)) return false;
+            if (File.Exists(path))
+                using (Stream s = Open(name)) if (data.Equals(s)) return false;
             Directory.CreateDirectory(_dir);
-            File.WriteAllBytes(temp, data);
+            using (var s = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16)) data.WriteTo(s);
             if (File.Exists(path)) File.Delete(path); // damaged
             File.Move(temp, path);
-            return true;
-        }
-
-        private static bool Equal(byte[] a, byte[] b)
-        {
-            if (a.Length != b.Length) return false;
-            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
             return true;
         }
 

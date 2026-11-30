@@ -94,11 +94,11 @@ public class FieldTests
         f.Dig(new DigCapsule(new Double3(14, 0, 0), new Double3(6, 0, 0), 2));
         double near = f.Evaluate(new Double3(8, 0, 0)), far = f.Evaluate(new Double3(-11, 0, 0));
         int n = f.EditedChunkCount;
-        var before = new Dictionary<ChunkCoord, sbyte[]>();
-        f.Dig(new DigCapsule(new Double3(-14, 0, 0), new Double3(8, 0, 0), 2.5), before);
-        f.Dig(new DigCapsule(new Double3(-14, 0, 0), new Double3(8, 0, 0), 3), before);
+        EditTree before = f.Edits;
+        f.Dig(new DigCapsule(new Double3(-14, 0, 0), new Double3(8, 0, 0), 2.5));
+        f.Dig(new DigCapsule(new Double3(-14, 0, 0), new Double3(8, 0, 0), 3));
         Assert.True(f.Evaluate(new Double3(-11, 0, 0)) < 0);
-        f.Restore(before);
+        f.Edits = before;
         Assert.Equal(far, f.Evaluate(new Double3(-11, 0, 0)));
         Assert.Equal(near, f.Evaluate(new Double3(8, 0, 0)));
         Assert.Equal(n, f.EditedChunkCount);
@@ -154,17 +154,17 @@ public class FieldTests
     {
         DensityField f = Rock(12, 0.5);
         var before = Make.MeshAll(f, 20);
-        HashSet<ChunkCoord> changed = f.Dig(new DigCapsule(new Double3(10, 1, 1), new Double3(13, 1, 1), 2));
+        ChangedChunks changed = f.Dig(new DigCapsule(new Double3(10, 1, 1), new Double3(13, 1, 1), 2));
         var after = Make.MeshAll(f, 20);
         foreach (ChunkCoord c in before.Keys.Union(after.Keys))
         {
             ulong? a = before.TryGetValue(c, out var x) ? x.Hash() : (ulong?)null, b = after.TryGetValue(c, out var y) ? y.Hash() : (ulong?)null;
-            if (a != b) Assert.Contains(c, changed);
+            if (a != b) Assert.True(changed.Contains(c));
         }
-        Assert.NotEmpty(changed);
+        Assert.False(changed.IsEmpty);
         Make.AssertClosed(after.Values);
-        Assert.Empty(f.Dig(new DigCapsule(new Double3(10, 1, 1), new Double3(13, 1, 1), 2)));   // nothing left to lower
-        Assert.Empty(f.Dig(new DigCapsule(new Double3(100, 0, 0), new Double3(110, 0, 0), 2))); // empty space stores nothing
+        Assert.True(f.Dig(new DigCapsule(new Double3(10, 1, 1), new Double3(13, 1, 1), 2)).IsEmpty);   // nothing left to lower
+        Assert.True(f.Dig(new DigCapsule(new Double3(100, 0, 0), new Double3(110, 0, 0), 2)).IsEmpty); // empty space stores nothing
     }
 
     [Fact]

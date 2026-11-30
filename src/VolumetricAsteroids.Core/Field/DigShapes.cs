@@ -10,6 +10,8 @@ namespace VolumetricAsteroids.Core
         void Box(out Double3 min, out Double3 max);
         /// <summary>Largest density anywhere in a sphere, or more.</summary>
         double UpperBound(Double3 center, double radius);
+        /// <summary>Least density anywhere in a sphere, or less. No more for a sphere than for one inside it.</summary>
+        double LowerBound(Double3 center, double radius);
     }
 
     /// <summary>A capsule; a sphere when both ends are the same point.</summary>
@@ -34,6 +36,7 @@ namespace VolumetricAsteroids.Core
         }
 
         public double UpperBound(Double3 center, double radius) => Evaluate(center) + radius;
+        public double LowerBound(Double3 center, double radius) => Evaluate(center) - radius;
     }
 
     /// <summary>Another volume without some protected spheres.</summary>
@@ -53,5 +56,11 @@ namespace VolumetricAsteroids.Core
 
         public void Box(out Double3 min, out Double3 max) => _inner.Box(out min, out max);
         public double UpperBound(Double3 center, double radius) => _inner.UpperBound(center, radius);
+        public double LowerBound(Double3 center, double radius)
+        {
+            double d = _inner.LowerBound(center, radius);
+            foreach (Double3 k in _keep) d = Math.Min(d, (center - k).Length - _radius - radius);
+            return d;
+        }
     }
 }
