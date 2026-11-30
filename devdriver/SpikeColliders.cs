@@ -59,6 +59,7 @@ namespace VolumetricAsteroidsDev
         public bool Streaming = true, Momentum = true;
         public int Chunks, ColliderCount, Triangles, SyncBuilds, Late;
         public long MeshBytes;
+        public int Resyncs; // steps in which the shell had to be put back onto the asteroid
         public readonly List<double> MeshMs = new List<double>(), BakeMs = new List<double>(), AssignMs = new List<double>(), SyncMs = new List<double>();
         public double StreamMs, StreamMsMax;
         public long StreamSteps;
@@ -404,6 +405,7 @@ namespace VolumetricAsteroidsDev
             Transform t = Asteroid.transform;
             if ((_root.position - t.position).sqrMagnitude > 1e-6f || Quaternion.Angle(_root.rotation, t.rotation) > 0.02f)
             {
+                Resyncs++;
                 _root.SetPositionAndRotation(t.position, t.rotation);
                 Shell.position = t.position;
                 Shell.rotation = t.rotation;
@@ -434,7 +436,7 @@ namespace VolumetricAsteroidsDev
                 if (p.Weight <= 0 || a.isKinematic) continue;
                 Vector3 j = Vector3.ClampMagnitude(p.Impulse, p.Mass * Math.Max(p.Speed, 0.1f));
                 if (j.sqrMagnitude < 1e-16f) continue;
-                Vector3 point = p.Point / p.Weight, n = j.normalized;
+                Vector3 point = Asteroid.transform.TransformPoint(p.Point / p.Weight), n = j.normalized;
                 Vector3 turn = Vector3.Cross(point - Asteroid.transform.TransformPoint(a.centerOfMass), n);
                 Quaternion frame = Asteroid.transform.rotation * a.inertiaTensorRotation;
                 Vector3 t = Quaternion.Inverse(frame) * turn, i = a.inertiaTensor;
@@ -464,7 +466,8 @@ namespace VolumetricAsteroidsDev
             object key = other != null && other.vessel != null ? (object)other.vessel : c.rigidbody;
             if (key == null) return;
             if (!_pushes.TryGetValue(key, out Push p0)) _pushes[key] = p0 = new Push { Vessel = other != null ? other.vessel : null, Body = c.rigidbody, Mass = other != null && other.vessel != null ? other.vessel.parts.Sum(q => q.rb != null ? q.rb.mass : 0) : c.rigidbody.mass };
-            p0.Impulse += j; p0.Point += point * j.magnitude; p0.Weight += j.magnitude;
+            p0.Impulse += j; p0.Point += Asteroid.transform.InverseTransformPoint(point) * j.magnitude; // local: the frame may shift before it is used
+            p0.Weight += j.magnitude;
             p0.Speed = Math.Max(p0.Speed, c.relativeVelocity.magnitude);
         }
     }

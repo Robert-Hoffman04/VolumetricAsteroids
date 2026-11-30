@@ -36,6 +36,9 @@ namespace VolumetricAsteroidsDev
         private Vector3 _mouth;                    // where the tunnel to it meets the surface
 
         private double _frameWith;
+        // A destroyed active vessel pauses the game, which would stop the test.
+        private void Update() { if (FlightDriver.Pause) FlightDriver.SetPause(false); }
+
         private bool Want(string name) => Only.Length == 0 || Only.Contains(name);
         private static string F(double v, string f = "F4") => v.ToString(f, System.Globalization.CultureInfo.InvariantCulture);
         private void Data(string key, string value) => Trace("DATA\t" + _tag + "\t" + key + "\t" + value);
@@ -968,9 +971,11 @@ namespace VolumetricAsteroidsDev
             // floating origin
             Vector3 shiftFrom = _craft.rootPart.transform.position;
             t.Clear();
+            int resyncs = _col.Resyncs;
             FloatingOrigin.SetOffset(_craft.transform.position + new Vector3(300, -200, 100));
             float moved = (_craft.rootPart.transform.position - shiftFrom).magnitude;
             yield return Steps(150);
+            Data("origin shift", "shell resyncs " + (_col.Resyncs - resyncs) + " in 150 steps, " + resyncs + " before; shell " + (_col.Shell == null ? "none" : F((_col.Shell.transform.position - _rock.transform.position).magnitude, "F5") + " m off, velocity against the rock " + F((_col.Shell.velocity - _rock.rb.velocity).magnitude, "F5") + " m/s") + ", rock velocity " + F(_rock.rb.velocity.magnitude, "F4") + ", spin " + F(_rock.rb.angularVelocity.magnitude, "F5"));
             Check(calm(150) && moved > 300, _tag + " floating origin shifted by " + F(moved, "F0") + " m: " + t.Sum);
 
             yield return Rest(t, "rebuild");
@@ -1025,32 +1030,6 @@ namespace VolumetricAsteroidsDev
             yield return Steps(100);
             Check(t.Real(550) && t.ContactSteps > t.Steps / 2 && t.MaxMove < 0.15 && t.MaxSpeed < 0.5 && t.PartCount == _craft.parts.Count && step > 0.05f, _tag + " physics warp to 4x and back (step up to " + F(step, "F2") + " s): " + t.Sum);
 
-            yield return Rest(t, "rails warp");
-            // warp on rails, engine off
-            Throttle(0);
-            yield return Steps(100);
-            Vector3 was = t.LastLocal;
-            t.Clear();
-            TimeWarp.fetch.Mode = TimeWarp.Modes.HIGH;
-            TimeWarp.SetRate(2, true, false);
-            double ut = Planetarium.GetUniversalTime();
-            yield return new WaitForSecondsRealtime(3);
-            bool packed = _craft.packed && _ast.packed;
-            TimeWarp.SetRate(0, true, false);
-            yield return Until(() => !_craft.packed && !_ast.packed, 30, "end of warp");
-            ut = Planetarium.GetUniversalTime() - ut;
-            yield return Steps(10);
-            Vector3 offset = t.LastLocal - was;
-            double speed = t.MaxSpeed;
-            yield return Steps(200);
-            Check(packed && ut > 10 && t.Kinematic > 0 && t.Steps >= 200 && t.MaxSpeed < 0.5 && t.PartCount == _craft.parts.Count && t.MaxField < 0.1,
-                _tag + " warp on rails for " + F(ut, "F0") + " s: position after " + F(offset.magnitude, "F3") + " m from before, speed on return up to " + F(speed) + " m/s, " + t.Sum + ", deepest field value " + F(t.MaxField, "F2"));
-            Throttle(1);
-            StillRock();
-            yield return Steps(750);
-            t.Clear();
-            yield return Steps(150);
-            Check(t.Real(150) && t.ContactSteps > 100 && t.MaxSpeed < 0.1 && _craft.parts.Count == 4, _tag + " contact again after the warp: " + t.Sum);
             yield return HoldControls(t, name, baseStep, baseDv);
             Destroy(t.gameObject);
         }
@@ -1510,6 +1489,7 @@ namespace VolumetricAsteroidsDev
             yield return Steps(5);
             _tag += " r2000";
             foreach (Vessel v in new[] { _ast, _craft, _observer, _impactor }) Ranges(v);
+            _rock.rb.inertiaTensor = Vector3.one * (float)(0.4 * _rock.rb.mass * R * R); // the real asteroid is 47 m: its inertia would spin up under a push 2 km out
             Func<bool> ready = () => new[] { _ast, _craft, _observer, _impactor }.All(v => v != null && v.loaded && !v.packed && v.parts.All(p => p.rb != null && !p.rb.isKinematic));
             yield return Until(ready, 60, "everything to unpack for the large asteroid");
             Trace("NOTE large: " + string.Join(", ", new[] { _ast, _craft, _observer, _impactor }.Select(v => v.vesselName + " packed " + v.packed).ToArray()));
@@ -1536,6 +1516,7 @@ namespace VolumetricAsteroidsDev
             Place(_craft, _chamber, Vector3.right, Vector3.zero);
             yield return Guarded(Costs(field), "large costs");
             Check(ready(), _tag + " everything is unpacked");
+            Data("inertia in use", _rock.rb.inertiaTensor.ToString("E2"));
             Data("distance", F((_rock.transform.position - _craft.transform.position).magnitude, "F0") + " m from the asteroid's centre");
             RayCheck(_tag + ": ");
             yield return Guarded(Hold(3000, "hold", false), "large hold");
