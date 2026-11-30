@@ -1,0 +1,62 @@
+# Digging and collision (M3)
+
+Code: `src/VolumetricAsteroids/Collision`, `src/VolumetricAsteroids.Core/Motion`, `Field/DigShapes.cs`. The causes behind it are in
+`PHYSICS_SPIKE.md`. The physics test (`devdriver/PhysicsSpike.cs`) uses this code; arm `A` makes its own field, arm `D` leaves the
+asteroid's module untouched and digs through its API.
+
+## What changed from the spike
+
+- **Pose in doubles** (`RockPose`). After each physics step the rock's velocity is added to a double pose. Moves of the game's
+  float pose within its own rounding are ignored, larger ones are taken over, floating-origin shifts are followed in doubles.
+  When the float pose is behind by more than its rounding (about 0.5 mm at 2 km) it is written back. No resync, no slow drawing
+  towards the float pose.
+- **One kinematic body per 64 m cell of the asteroid** instead of one per cluster of vessels. Every chunk is within 55 m of its
+  body's origin for any number of craft; nothing is re-anchored or moved between bodies. All bodies follow the same pose.
+- Last step's acceleration of the rock is added to the predicted wall velocity.
+- Inertia from the shape (principal moments and axes), set every step. The centre of mass is still the game's (M6), and
+  digging doesn't change the inertia yet.
+- The game's colliders go off in the step in which ours have been made around every loaded rigidbody. Any failure brings them
+  back, with the picture.
+- Momentum transfer is the spike's, unchanged, summed over all bodies of the asteroid.
+- Candidate B is gone from the driver.
+
+## Digging
+
+`ModuleVolumetricAsteroid.DigSphere` and `DigCapsule`, in the asteroid's coordinates. They return false while the asteroid isn't
+drawn with our colliders. Digs are queued; one request at a time edits the field, then makes the touched pictures and colliders,
+all in the background (digs go before other work, nearest first). Uploads of both share 2 ms a frame. When everything is ready,
+pictures and colliders are swapped in one frame; each new collider is in place before the old one goes. Digs asked for
+meanwhile join the next request.
+
+Rock within 1.5 m of a claw's grip stays (`DigExcept`, unit test; not yet tested with a real claw in game).
+
+Debug key: `debugDig` in the settings (on by default only in Debug builds), backslash, 2 m.
+
+## Results
+
+Runs 20261130-075353-stock (55 of 55) and 20261130-080511-retooled (55 of 55). Thrust 2 kN, 4-part craft of 0.81 t.
+
+| | Stock | Retooled |
+|---|---|---|
+| 2 km hold 60 s: worst step dv, worst speed, moved, contact | 0.026 m/s, 0.015, 0.022 m, 3000/3000 | 0.018, 0.010, 0.009 m, 3000/3000 |
+| 2 km: pose jumps (spike: 18 / 17 resyncs) | 0 | 0 |
+| Hold 60 s on the class F rock | 0.0031 m/s, 0.013 m | 0.0029, 0.008 m |
+| Impact 10 m/s, 4 parts: out at; at 2 km | 3.25; 3.09 m/s | 3.18; 3.13 |
+| Raycasts at 2 km | 298/298 | 298/298 |
+| Dig under a pressing craft: falls into it, top speed (limit 3.5) | 2.58 m/s | 2.58 |
+| Dig beside the contact: worst step dv, top speed (limit 0.3) | 0.072, 0.25 m/s | 0.018, 0.05 |
+| 20 digs of 2 m in 2 s: worst frame against quiet | 14.0 / 8.8 ms | 8.3 / 8.3 ms |
+| of it worst upload, worst swap; dig to swap | 0.89, 0.53 ms; 38 ms | 0.67, 1.03 ms; 59 ms |
+
+In the 2 km hold the contact noise of 0.02 m/s a step remains. The check that picture and collider agree compares, at every swap, up to 80
+loaded colliders with a fresh mesh of the field the picture was made from. The stock 0.24 m/s kick did not repeat, in one run;
+an earlier kick also came in only one of two runs, so repeat the hold.
+
+Not repeated here with the new code: 300 s hold, kerbal, claw, momentum, physics warp while digging.
+
+## Open
+
+- Several craft in different cells, and craft touching two cells, were not tested beyond what a chamber across cells gives.
+- `Fail` while a craft is inside a cave gives the game's closed colliders back around it: it will be pushed out.
+- A dug field isn't saved (M4).
+- The old open ones on light rocks and glancing hits.
