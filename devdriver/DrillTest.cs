@@ -28,6 +28,9 @@ namespace VolumetricAsteroidsDev
             Check(drill.running && drill.Events["StopCutting"].active, "G started from its event, status " + drill.status);
             float started = Time.time, deepest = 0;
             int seenCutting = 0;
+            var frames = new System.Collections.Generic.List<float>();
+            long heapBefore = GC.GetTotalMemory(false);
+            if (_m.Surface != null) _m.Surface.WorstUploadMs = 0;
             // pushed in gently, slower than it cuts, as by a small engine
             while (Time.time - started < 70 && deepest < 8 && d != null)
             {
@@ -35,12 +38,19 @@ namespace VolumetricAsteroidsDev
                 yield return Steps(1);
                 deepest = Mathf.Max(deepest, Vector3.Dot(_rock.transform.InverseTransformPoint(head.position) - _mouth, -_outward));
                 if (drill.Cutting) seenCutting++;
+                frames.Add(Time.unscaledDeltaTime * 1000);
             }
             Trace("  G cutter: " + drill.Digs + " digs, " + F(Time.time - started, "F0") + " s, status " + drill.status);
             Check(deepest > 6 && drill.Digs > 20 && _m.Share < share && !_m.HasFailed,
                 "G craft cut its way " + F(deepest, "F1") + " m into the rock with " + drill.Digs + " digs; share " + G(share) + " -> " + G(_m.Share));
+            frames.Sort();
+            Trace("  G cost while cutting: frame median " + F(frames[frames.Count / 2], "F2") + " ms, 99th " + F(frames[frames.Count * 99 / 100], "F1") + " ms, worst upload "
+                + (_m.Surface != null ? F(_m.Surface.WorstUploadMs, "F2") : "?") + " ms, worst dig swap " + (_m.Surface != null ? F(_m.Surface.WorstDigSwapMs, "F2") : "?")
+                + " ms; surface " + (_m.Surface?.Triangles ?? 0) + " triangles; colliders " + (_m.Collision != null ? _m.Collision.ColliderCount + ", " + F(_m.Collision.MeshBytes / 1048576.0, "F1") + " MB of mesh" : "?")
+                + "; managed heap " + F((GC.GetTotalMemory(false) - heapBefore) / 1048576.0, "F1") + " MB more, total " + F(GC.GetTotalMemory(false) / 1048576.0, "F0") + " MB; process " + F(System.Diagnostics.Process.GetCurrentProcess().WorkingSet64 / 1048576.0, "F0") + " MB");
             yield return Steps(50);
             yield return Shot("drill-tunnel", d);
+            yield return Shot("drill-mouth", d, 6);
             drill.StopCutting();
             Check(!drill.running && drill.status.Length > 0, "G stopped, status " + drill.status);
             double open = _m.Field.Evaluate(P(_mouth - _outward * 3));
@@ -72,6 +82,44 @@ namespace VolumetricAsteroidsDev
             yield return Steps(50);
             if (k != null) k.Die();
             if (d != null) d.Die();
+        }
+    
+
+        // The drill in the VAB: the scene opens, the part comes from the part list and attaches under a probe core, no errors logged.
+        private IEnumerator EditorCheck()
+        {
+            int errors = 0;
+            Application.LogCallback count = (m, st, ty) => { if (ty == LogType.Exception || ty == LogType.Error) { errors++; Trace("  V logged: " + m); } };
+            Application.logMessageReceived += count;
+            EditorDriver.StartupBehaviour = EditorDriver.StartupBehaviours.START_CLEAN;
+            EditorDriver.editorFacility = EditorFacility.VAB;
+            HighLogic.LoadScene(GameScenes.EDITOR);
+            float t0 = Time.realtimeSinceStartup;
+            while ((HighLogic.LoadedScene != GameScenes.EDITOR || EditorLogic.fetch == null) && Time.realtimeSinceStartup - t0 < 60) yield return null;
+            for (int i = 0; i < 120; i++) yield return null;
+            Check(HighLogic.LoadedScene == GameScenes.EDITOR && EditorLogic.fetch != null, "V VAB opened");
+            AvailablePart ap = PartLoader.getPartInfoByName("VADrill"), coreInfo = PartLoader.getPartInfoByName("probeCoreOcto2_v2");
+            Check(ap != null && PartLoader.Instance.loadedParts.Contains(ap) && ap.category != PartCategories.none, "V drill is in the part list, category " + ap?.category);
+            Part core = Instantiate(coreInfo.partPrefab), drill = Instantiate(ap.partPrefab);
+            foreach (Part p in new[] { core, drill }) { p.gameObject.SetActive(true); p.name = p.partInfo.name; p.persistentId = FlightGlobals.CheckPartpersistentId(p.persistentId, p, false, true); }
+            AttachNode under = core.FindAttachNode("bottom"), top = drill.FindAttachNode("top");
+            Check(under != null && top != null, "V attach nodes: probe bottom " + (under != null) + ", drill top " + (top != null));
+            if (under != null && top != null)
+            {
+                drill.transform.rotation = core.transform.rotation;
+                drill.transform.position = core.transform.TransformPoint(under.position) - drill.transform.TransformVector(top.position);
+                drill.setParent(core);
+                under.attachedPart = drill; top.attachedPart = core;
+                EditorLogic.fetch.ship.Add(core); EditorLogic.fetch.ship.Add(drill);
+                GameEvents.onEditorPartEvent.Fire(ConstructionEventType.PartAttached, drill);
+                GameEvents.onEditorShipModified.Fire(EditorLogic.fetch.ship);
+            }
+            for (int i = 0; i < 60; i++) yield return null;
+            Check(drill.parent == core && drill.FindModuleImplementing<ModuleAsteroidDigger>() != null, "V drill attached under the probe core with its module; ship mass " + F(EditorLogic.fetch.ship.GetTotalMass(), "F3") + " t");
+            ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-V-editor.png");
+            for (int i = 0; i < 10; i++) yield return null;
+            Application.logMessageReceived -= count;
+            Check(errors == 0, "V no errors or exceptions logged in the VAB (" + errors + ")");
         }
     }
 }

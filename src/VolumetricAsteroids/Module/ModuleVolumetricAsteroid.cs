@@ -437,9 +437,10 @@ namespace VolumetricAsteroids
             _volume = plan.Volume;
             _share = _volume.Remaining(plan.Surface.Field.Edits);
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
+            Reach();
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
             if (made) _made = m;
-            Surface = AsteroidSurface.Create(_stock.transform, plan.Surface, plan.Extent, _stock, m, RockMaterial.Cut(_stock), part);
+            Surface = AsteroidSurface.Create(_stock.transform, plan.Surface, plan.Extent, _stock, m, part);
             Surface.Failed = Fail;
             Surface.First = () =>
             {
@@ -468,6 +469,20 @@ namespace VolumetricAsteroids
                 _hasCentre = true;
             }
             _phase = Phase.Surfacing;
+        }
+
+        private bool _reached;
+        // The game loads and unpacks a vessel by the distance to its position, the rock's centre; a craft must get that near the surface.
+        private void Reach()
+        {
+            if (_reached || vessel == null || !(Extent > 0)) return;
+            _reached = true;
+            float more = (float)Extent;
+            VesselRanges r = vessel.vesselRanges;
+            foreach (VesselRanges.Situation s in new[] { r.prelaunch, r.landed, r.splashed, r.flying, r.subOrbital, r.orbit, r.escaping })
+            {
+                s.load += more; s.unload += more; s.pack += more; s.unpack += more;
+            }
         }
 
         private void StartCollision()

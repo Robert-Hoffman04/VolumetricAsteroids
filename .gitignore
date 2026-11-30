@@ -17,3 +17,4 @@ unity/Bundles/
 /instances/
 # third-party tools fetched locally (io_object_mu is GPL v2; not part of this repo)
 tools/vendor/
+deploy-user/

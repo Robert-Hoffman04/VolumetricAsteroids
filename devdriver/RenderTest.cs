@@ -43,7 +43,6 @@ namespace VolumetricAsteroidsDev
             _read = new Texture2D(W, H, TextureFormat.RGB24, false);
             foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "patches", "pop", "fallback", "save" })
                 if (Only.Contains(t) || Only.Length == 0 && !t.StartsWith("material")) yield return Guarded(Test(t), t);
-            Trace("NOTE dug material made in " + S(RockMaterial.CutMs) + " ms, once");
             _done = true;
         }
 

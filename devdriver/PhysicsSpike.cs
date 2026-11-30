@@ -74,7 +74,7 @@ namespace VolumetricAsteroidsDev
 
         // ---- vessels ----
 
-        private static ConfigNode[] Stack(params string[] names) // names[0] is the root; "up:" goes on the root's top, others below the last
+        internal static ConfigNode[] Stack(params string[] names) // names[0] is the root; "up:" goes on the root's top, others below the last
         {
             var nodes = new List<ConfigNode>();
             var prefabs = new List<Part>();
@@ -105,7 +105,7 @@ namespace VolumetricAsteroidsDev
             return nodes.ToArray();
         }
 
-        private static void Link(ConfigNode part, string node, int other)
+        internal static void Link(ConfigNode part, string node, int other)
         {
             string[] v = part.GetValues("attN");
             part.RemoveValues("attN");
@@ -391,7 +391,7 @@ namespace VolumetricAsteroidsDev
         }
         private GameObject _view;
 
-        private IEnumerator Shot(string name, Vessel who = null)
+        private IEnumerator Shot(string name, Vessel who = null, float near = 0)
         {
             if (_view == null || !_taken.Add(_tag + name)) yield break;
             // its own camera and light for this picture: inside the tunnel, or outside above the mouth
@@ -401,8 +401,8 @@ namespace VolumetricAsteroidsDev
             eye.CopyFrom(FlightCamera.fetch.mainCamera);
             eye.enabled = true; eye.depth = 5; eye.fieldOfView = 60; eye.nearClipPlane = 0.1f; eye.clearFlags = CameraClearFlags.SolidColor; eye.backgroundColor = new Color(0.1f, 0.15f, 0.3f);
             eye.transform.SetParent(_view.transform, false);
-            eye.transform.localPosition = inside ? _chamber + _outward * 9 : _mouth + _outward * 26 + new Vector3(14, 0, 0);
-            eye.transform.LookAt(inside ? (Vector3)v.CoM : (Vector3)v.CoM * 0.7f + World(_mouth) * 0.3f, WorldDir(Vector3.right));
+            eye.transform.localPosition = near > 0 ? _mouth + _outward * near + Vector3.Cross(_outward, Vector3.right).normalized * near * 0.4f : inside ? _chamber + _outward * 9 : _mouth + _outward * 26 + new Vector3(14, 0, 0);
+            eye.transform.LookAt(near > 0 ? World(_mouth - _outward * 2) : inside ? (Vector3)v.CoM : (Vector3)v.CoM * 0.7f + World(_mouth) * 0.3f, WorldDir(Vector3.right));
             Light lamp = eye.gameObject.AddComponent<Light>();
             lamp.range = 120; lamp.intensity = 2; lamp.renderMode = LightRenderMode.ForcePixel;
             GameEvents.onHideUI.Fire();
@@ -576,7 +576,7 @@ namespace VolumetricAsteroidsDev
             {
                 _tag = c.ToString();
                 _keepModule = false;
-                yield return Guarded(c == 'D' ? Digging() : c == 'T' || c == 'U' ? Tunnel(c == 'U') : c == 'E' ? Edges() : c == 'X' ? Failure() : c == 'C' ? ClawDigs() : c == 'S' ? Saving() : c == 'M' ? MassTest() : c == 'R' ? ShapeOps() : c == 'G' ? DrillTunnel() : Candidate(false), "candidate " + c);
+                yield return Guarded(c == 'D' ? Digging() : c == 'T' || c == 'U' ? Tunnel(c == 'U') : c == 'E' ? Edges() : c == 'X' ? Failure() : c == 'C' ? ClawDigs() : c == 'S' ? Saving() : c == 'M' ? MassTest() : c == 'R' ? ShapeOps() : c == 'G' ? DrillTunnel() : c == 'V' ? EditorCheck() : Candidate(false), "candidate " + c);
                 _deadline = float.MaxValue;
                 _throttle = 0;
                 Time.timeScale = 1;

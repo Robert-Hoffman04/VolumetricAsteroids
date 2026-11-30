@@ -26,8 +26,7 @@ namespace VolumetricAsteroids
             public Vector3[] Positions, Normals;
             public Vector2[] Uv;
             public Color32[] Colors;
-            public int[] Triangles, Cut;
-            public Vector4[] Tangents; // only with Cut
+            public int[] Triangles;
             public Vector3 Origin;
             public Bounds Bounds;
         }
@@ -56,7 +55,7 @@ namespace VolumetricAsteroids
 
         private LodSurface _surface;
         private double _extent;
-        private Material[] _outside, _both;
+        private Material[] _outside;
         private MaterialPropertyBlock _block;
         private int _layer;
         private Part _part;
@@ -94,12 +93,12 @@ namespace VolumetricAsteroids
         /// <summary>The next set is complete and hidden.</summary>
         public bool SwapPending { get; private set; }
 
-        public static AsteroidSurface Create(Transform parent, LodSurface surface, double extent, Renderer stock, Material material, Material cut, Part part)
+        public static AsteroidSurface Create(Transform parent, LodSurface surface, double extent, Renderer stock, Material material, Part part)
         {
             var go = new GameObject("VolumetricSurface") { layer = stock.gameObject.layer };
             go.transform.SetParent(parent, false);
             var s = go.AddComponent<AsteroidSurface>();
-            s._surface = surface; s._extent = extent; s._outside = new[] { material }; s._both = new[] { material, cut }; s._layer = go.layer; s._part = part;
+            s._surface = surface; s._extent = extent; s._outside = new[] { material }; s._layer = go.layer; s._part = part;
             // carries the secondary asteroids' seeded glow colour
             s._block = new MaterialPropertyBlock();
             stock.GetPropertyBlock(s._block);
@@ -255,50 +254,18 @@ namespace VolumetricAsteroids
         {
             if (m == null) return null;
             int n = m.VertexCount;
-            // Triangles of dug rock get their own copies of vertices, one per axis the texture is projected along.
-            var outside = new List<int>(); var cut = new List<int>(); var source = new List<int>(); var axes = new List<int>();
-            var copy = new Dictionary<int, int>();
-            for (int t = 0; t < m.Triangles.Length; t += 3)
-            {
-                int a = m.Triangles[t], b = m.Triangles[t + 1], c = m.Triangles[t + 2];
-                if (m.Open[a] > 0.99f && m.Open[b] > 0.99f && m.Open[c] > 0.99f) { outside.Add(a); outside.Add(b); outside.Add(c); continue; }
-                // not the triangle's own direction, which is noisy and would make the borders ragged
-                Vector3 nrm = At(m.Normals, a) + At(m.Normals, b) + At(m.Normals, c);
-                float ax = Mathf.Abs(nrm.x), ay = Mathf.Abs(nrm.y), az = Mathf.Abs(nrm.z);
-                int axis = ax >= ay && ax >= az ? (nrm.x > 0 ? 0 : 1) : ay >= az ? (nrm.y > 0 ? 2 : 3) : nrm.z > 0 ? 4 : 5;
-                for (int k = 0; k < 3; k++)
-                {
-                    int v = m.Triangles[t + k], id = v * 6 + axis;
-                    if (!copy.TryGetValue(id, out int at)) { copy[id] = at = n + source.Count; source.Add(v); axes.Add(axis); }
-                    cut.Add(at);
-                }
-            }
-            int total = n + source.Count;
-            var r = new Made { Key = m.Key, Positions = new Vector3[total], Normals = new Vector3[total], Uv = new Vector2[total], Colors = new Color32[total], Triangles = outside.ToArray() };
-            if (cut.Count > 0) { r.Cut = cut.ToArray(); r.Tangents = new Vector4[total]; }
+            // Dug rock has the same material as the rest, so nothing changes where they meet.
+            var r = new Made { Key = m.Key, Positions = new Vector3[n], Normals = new Vector3[n], Uv = new Vector2[n], Colors = new Color32[n], Triangles = m.Triangles };
             var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
             Vector3 hi = -lo;
-            for (int i = 0; i < total; i++)
+            for (int i = 0; i < n; i++)
             {
-                int v = i < n ? i : source[i - n];
-                Vector3 p = At(m.Positions, v);
+                Vector3 p = At(m.Positions, i);
                 r.Positions[i] = p;
-                r.Normals[i] = At(m.Normals, v);
-                if (i < n)
-                {
-                    // the lowest band of stock's shader is black, so edges of dug rock stay out of it
-                    r.Uv[i] = new Vector2(m.Uv[2 * v], m.Open[v] < 0.99f ? Mathf.Max(m.Uv[2 * v + 1], 0.3f) : m.Uv[2 * v + 1]);
-                    r.Colors[i] = new Color32(255, 255, 255, 255);
-                    if (r.Tangents != null) r.Tangents[i] = new Vector4(1, 0, 0, 1);
-                }
-                else
-                {
-                    int axis = axes[i - n], kind = axis >> 1;
-                    float sign = (axis & 1) == 0 ? 1 : -1, s = 1 / RockMaterial.CutPeriod;
-                    r.Uv[i] = kind == 0 ? new Vector2(p.z * s, p.y * s) : kind == 1 ? new Vector2(p.x * s, p.z * s) : new Vector2(p.x * s, p.y * s);
-                    r.Tangents[i] = kind == 0 ? new Vector4(0, 0, 1, -sign) : new Vector4(1, 0, 0, kind == 1 ? -sign : sign);
-                    r.Colors[i] = new Color32(255, 255, 255, 255); // the game's shaders multiply lamps by it too, so no darkening by depth
-                }
+                r.Normals[i] = At(m.Normals, i);
+                // the lowest band of stock's shader is black, so edges of dug rock stay out of it
+                r.Uv[i] = new Vector2(m.Uv[2 * i], m.Open[i] < 0.99f ? Mathf.Max(m.Uv[2 * i + 1], 0.3f) : m.Uv[2 * i + 1]);
+                r.Colors[i] = new Color32(255, 255, 255, 255);
                 lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
             }
             r.Bounds = new Bounds((lo + hi) * 0.5f, hi - lo);
@@ -333,14 +300,8 @@ namespace VolumetricAsteroids
             // Not Clear(): it keeps the channels, and a reused mesh's left-over tangents, all zero, make stock's shader draw black.
             mesh.Clear(false);
             mesh.vertices = m.Positions; mesh.normals = m.Normals; mesh.uv = m.Uv; mesh.colors32 = m.Colors;
-            if (m.Cut != null)
-            {
-                mesh.tangents = m.Tangents;
-                mesh.subMeshCount = 2;
-                mesh.SetTriangles(m.Cut, 1, false);
-            }
             mesh.SetTriangles(m.Triangles, 0, false);
-            Material[] materials = m.Cut != null ? _both : _outside;
+            Material[] materials = _outside;
             if (p.Materials != materials) { p.Renderer.sharedMaterials = materials; p.Materials = materials; }
             mesh.bounds = m.Bounds;
             mesh.UploadMeshData(false);
