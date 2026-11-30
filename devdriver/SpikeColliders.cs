@@ -399,6 +399,8 @@ namespace VolumetricAsteroidsDev
 
         // The shell is a child, so the game's frame shifts move it too. Each step it heads for where the asteroid will be, which
         // gives contacts the wall's real velocity.
+        public bool SyncFirst = true, ExactPose; // the diagnosis switches these off and on
+        public float Inertia;
         private void Follow()
         {
             Rigidbody a = Asteroid.rb;
@@ -410,9 +412,12 @@ namespace VolumetricAsteroidsDev
                 Shell.position = t.position;
                 Shell.rotation = t.rotation;
             }
+            if (Inertia > 0) a.inertiaTensor = Vector3.one * Inertia; // the game writes the mass again and again, which resets it
             if (a.isKinematic) return;
+            if (SyncFirst) Physics.SyncTransforms();
             Shell.mass = a.mass;
             float dt = Time.fixedDeltaTime;
+            if (ExactPose) { Shell.MovePosition(t.position); Shell.MoveRotation(t.rotation); return; }
             Vector3 w = a.angularVelocity;
             float angle = w.magnitude * dt;
             Quaternion turn = angle > 1e-9f ? Quaternion.AngleAxis(angle * Mathf.Rad2Deg, w.normalized) : Quaternion.identity;
@@ -421,7 +426,7 @@ namespace VolumetricAsteroidsDev
             Shell.MoveRotation(turn * t.rotation);
         }
 
-        private sealed class Push { public Vector3 Impulse, Point; public float Weight, Mass, Speed; public Vessel Vessel; public Rigidbody Body; }
+        private sealed class Push { public object Key; public Vector3 Impulse, Point; public float Weight, Mass, Speed; public Vessel Vessel; public Rigidbody Body; }
         private readonly Dictionary<object, Push> _pushes = new Dictionary<object, Push>();
 
         // In a hard impact the engine reports also what it used to undo the overlap, so a vessel can't give more than its own
@@ -434,23 +439,80 @@ namespace VolumetricAsteroidsDev
             foreach (Push p in _pushes.Values)
             {
                 if (p.Weight <= 0 || a.isKinematic) continue;
+                var bodies = new List<Rigidbody> { a };
+                if (p.Vessel != null) { foreach (Part q in p.Vessel.parts) if (q.rb != null) bodies.Add(q.rb); }
+                else if (p.Body != null) bodies.Add(p.Body);
+                double before = _energy.TryGetValue(p.Key, out double stored) ? stored : -1;
                 Vector3 j = Vector3.ClampMagnitude(p.Impulse, p.Mass * Math.Max(p.Speed, 0.1f));
-                if (j.sqrMagnitude < 1e-16f) continue;
-                Vector3 point = Asteroid.transform.TransformPoint(p.Point / p.Weight), n = j.normalized;
-                Vector3 turn = Vector3.Cross(point - Asteroid.transform.TransformPoint(a.centerOfMass), n);
-                Quaternion frame = Asteroid.transform.rotation * a.inertiaTensorRotation;
-                Vector3 t = Quaternion.Inverse(frame) * turn, i = a.inertiaTensor;
-                float rock = 1 / a.mass + t.x * t.x / i.x + t.y * t.y / i.y + t.z * t.z / i.z;
-                Vector3 given = j / (1 + p.Mass * rock);
-                // Set at once, not as a force: the shell's next move must already include it, or it hits the vessel again.
-                a.velocity += given / a.mass;
-                Vector3 spin = Quaternion.Inverse(frame) * Vector3.Cross(point - Asteroid.transform.TransformPoint(a.centerOfMass), given);
-                a.angularVelocity += frame * new Vector3(spin.x / i.x, spin.y / i.y, spin.z / i.z);
-                Vector3 back = (j - given) / p.Mass;
-                if (p.Vessel != null) foreach (Part q in p.Vessel.parts) { if (q.rb != null) q.rb.velocity += back; }
-                else if (p.Body != null) p.Body.velocity += back;
+                if (j.sqrMagnitude >= 1e-16f)
+                {
+                    Vector3 point = Asteroid.transform.TransformPoint(p.Point / p.Weight), n = j.normalized;
+                    Vector3 turn = Vector3.Cross(point - Asteroid.transform.TransformPoint(a.centerOfMass), n);
+                    Quaternion frame = Asteroid.transform.rotation * a.inertiaTensorRotation;
+                    Vector3 t = Quaternion.Inverse(frame) * turn, i = a.inertiaTensor;
+                    float rock = 1 / a.mass + t.x * t.x / i.x + t.y * t.y / i.y + t.z * t.z / i.z;
+                    Vector3 given = j / (1 + p.Mass * rock);
+                    // Set at once, not as a force: the shell's next move must already include it, or it hits the vessel again.
+                    a.velocity += given / a.mass;
+                    Vector3 spin = Quaternion.Inverse(frame) * Vector3.Cross(point - Asteroid.transform.TransformPoint(a.centerOfMass), given);
+                    a.angularVelocity += frame * new Vector3(spin.x / i.x, spin.y / i.y, spin.z / i.z);
+                    Vector3 back = (j - given) / p.Mass;
+                    for (int k = 1; k < bodies.Count; k++) bodies[k].velocity += back;
+                }
+                if (p.Mass > a.mass * 0.02f && before >= 0) Limit(bodies, before, p);
             }
             _pushes.Clear();
+            Remember(a);
+        }
+
+        private readonly Dictionary<object, double> _energy = new Dictionary<object, double>();
+        public float ExtraAcceleration; // what the driver itself adds to the vessels
+        public int Limited; public double LeastScale = 1;
+
+        // A wall that gives way cannot be had from a kinematic body: against a rock not much heavier than the vessel the
+        // engine turns motion into spin, or stacks contacts, with more energy than the pair had. The pair's energy is that
+        // about its common centre of mass, so it doesn't depend on the frame and the total momentum stays as it is.
+        private void Limit(List<Rigidbody> bodies, double before, Push p)
+        {
+            double now = Energy(bodies, out Vector3 centre);
+            double push = ExtraAcceleration * p.Mass, fastest = 0;
+            if (p.Vessel != null)
+                foreach (Part q in p.Vessel.parts)
+                    foreach (ModuleEngines e in q.FindModulesImplementing<ModuleEngines>()) push += e.finalThrust;
+            foreach (Rigidbody b in bodies) fastest = Math.Max(fastest, (b.velocity - centre).magnitude);
+            double most = before + push * (fastest + push / p.Mass * Time.fixedDeltaTime) * Time.fixedDeltaTime; // what its own engines may have added
+            if (now <= most || now <= 1e-12) return;
+            float s = (float)Math.Sqrt(most / now);
+            Limited++; LeastScale = Math.Min(LeastScale, s);
+            foreach (Rigidbody b in bodies) { b.velocity = centre + (b.velocity - centre) * s; b.angularVelocity *= s; }
+        }
+
+        private static double Energy(List<Rigidbody> bodies, out Vector3 centre)
+        {
+            Vector3 sum = Vector3.zero; float mass = 0;
+            foreach (Rigidbody b in bodies) { sum += (b.velocity - bodies[0].velocity) * b.mass; mass += b.mass; }
+            centre = bodies[0].velocity + sum / mass;
+            double e = 0;
+            foreach (Rigidbody b in bodies)
+            {
+                Vector3 w = Quaternion.Inverse(b.transform.rotation * b.inertiaTensorRotation) * b.angularVelocity;
+                e += 0.5 * b.mass * (b.velocity - centre).sqrMagnitude + 0.5 * Vector3.Dot(w, Vector3.Scale(w, b.inertiaTensor));
+            }
+            return e;
+        }
+
+        private void Remember(Rigidbody a)
+        {
+            _energy.Clear();
+            if (!Momentum || a.isKinematic) return;
+            var bodies = new List<Rigidbody>();
+            foreach (Vessel v in FlightGlobals.VesselsLoaded)
+            {
+                if (v == Asteroid.vessel || v.packed || v.GetTotalMass() < a.mass * 0.02) continue;
+                bodies.Clear(); bodies.Add(a);
+                foreach (Part q in v.parts) if (q.rb != null) bodies.Add(q.rb);
+                _energy[v] = Energy(bodies, out _);
+            }
         }
 
         /// <summary>A kinematic body isn't pushed, so what it took is given to the asteroid.</summary>
@@ -465,7 +527,7 @@ namespace VolumetricAsteroidsDev
             Part other = c.collider.GetComponentInParent<Part>();
             object key = other != null && other.vessel != null ? (object)other.vessel : c.rigidbody;
             if (key == null) return;
-            if (!_pushes.TryGetValue(key, out Push p0)) _pushes[key] = p0 = new Push { Vessel = other != null ? other.vessel : null, Body = c.rigidbody, Mass = other != null && other.vessel != null ? other.vessel.parts.Sum(q => q.rb != null ? q.rb.mass : 0) : c.rigidbody.mass };
+            if (!_pushes.TryGetValue(key, out Push p0)) _pushes[key] = p0 = new Push { Key = key, Vessel = other != null ? other.vessel : null, Body = c.rigidbody, Mass = other != null && other.vessel != null ? other.vessel.parts.Sum(q => q.rb != null ? q.rb.mass : 0) : c.rigidbody.mass };
             p0.Impulse += j; p0.Point += Asteroid.transform.InverseTransformPoint(point) * j.magnitude; // local: the frame may shift before it is used
             p0.Weight += j.magnitude;
             p0.Speed = Math.Max(p0.Speed, c.relativeVelocity.magnitude);
