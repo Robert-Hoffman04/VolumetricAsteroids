@@ -86,7 +86,7 @@ namespace VolumetricAsteroids.Core
         /// Removes a volume. Returns the chunks whose surface may have changed. Cost follows the dug volume. Digging only lowers
         /// samples, so the order of digs doesn't matter.
         /// </summary>
-        public HashSet<ChunkCoord> Dig(IDigShape dig)
+        public HashSet<ChunkCoord> Dig(IDigShape dig, Dictionary<ChunkCoord, sbyte[]> before = null)
         {
             var changed = new HashSet<ChunkCoord>();
             var block = new SampleBlock();
@@ -101,12 +101,20 @@ namespace VolumetricAsteroids.Core
                         var c = new ChunkCoord(cx, cy, cz);
                         var center = new Double3((cx + 0.5) * s, (cy + 0.5) * s, (cz + 0.5) * s);
                         if (dig.UpperBound(center, s * 0.8660254037844387) < -pad) continue;
-                        DigChunk(c, dig, block, changed);
+                        DigChunk(c, dig, block, changed, before);
                     }
             return changed;
         }
 
-        private void DigChunk(ChunkCoord c, IDigShape dig, SampleBlock block, HashSet<ChunkCoord> changed)
+        /// <summary>Takes digs back: 'before' is what Dig filled, null for a chunk that had no edits.</summary>
+        public void Restore(Dictionary<ChunkCoord, sbyte[]> before)
+        {
+            foreach (KeyValuePair<ChunkCoord, sbyte[]> b in before)
+                if (b.Value == null) _edited.TryRemove(b.Key, out _);
+                else _edited[b.Key] = b.Value;
+        }
+
+        private void DigChunk(ChunkCoord c, IDigShape dig, SampleBlock block, HashSet<ChunkCoord> changed, Dictionary<ChunkCoord, sbyte[]> before)
         {
             const int n = ChunkCoord.Size;
             int ox = c.X * n, oy = c.Y * n, oz = c.Z * n;
@@ -124,6 +132,7 @@ namespace VolumetricAsteroids.Core
                         x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); z1 = Math.Max(z1, z);
                     }
             if (x1 < 0) return;
+            if (before != null && !before.ContainsKey(c)) before[c] = _edited.TryGetValue(c, out sbyte[] old) ? old : null;
             _edited[c] = samples;
             for (int l = 0; l < EditedLevels; l++)
                 if (!_editedNodes.TryAdd((l, new ChunkCoord(c.X >> l, c.Y >> l, c.Z >> l)), 0)) break;

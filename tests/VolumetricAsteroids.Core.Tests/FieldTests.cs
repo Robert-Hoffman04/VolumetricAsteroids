@@ -88,6 +88,23 @@ public class FieldTests
     }
 
     [Fact]
+    public void RestoreTakesDigsBack()
+    {
+        DensityField f = Rock(12, 0.5);
+        f.Dig(new DigCapsule(new Double3(14, 0, 0), new Double3(6, 0, 0), 2));
+        double near = f.Evaluate(new Double3(8, 0, 0)), far = f.Evaluate(new Double3(-11, 0, 0));
+        int n = f.EditedChunkCount;
+        var before = new Dictionary<ChunkCoord, sbyte[]>();
+        f.Dig(new DigCapsule(new Double3(-14, 0, 0), new Double3(8, 0, 0), 2.5), before);
+        f.Dig(new DigCapsule(new Double3(-14, 0, 0), new Double3(8, 0, 0), 3), before);
+        Assert.True(f.Evaluate(new Double3(-11, 0, 0)) < 0);
+        f.Restore(before);
+        Assert.Equal(far, f.Evaluate(new Double3(-11, 0, 0)));
+        Assert.Equal(near, f.Evaluate(new Double3(8, 0, 0)));
+        Assert.Equal(n, f.EditedChunkCount);
+    }
+
+    [Fact]
     public void DigOrderDoesNotMatter()
     {
         var digs = Enumerable.Range(0, 6).Select(i => new DigCapsule(new Double3(i * 3 - 8, 0, 0), new Double3(i * 3 - 8, 11, i), 1.2)).ToArray();

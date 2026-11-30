@@ -42,6 +42,8 @@ namespace VolumetricAsteroids
             public readonly ConcurrentQueue<Made> Done = new ConcurrentQueue<Made>();
             public volatile Exception Error;
             public volatile bool Cancelled;
+            public readonly Dictionary<ChunkCoord, sbyte[]> Before = new Dictionary<ChunkCoord, sbyte[]>(); // under the lock on this
+            public bool Swapping;
             public readonly Dictionary<LodKey, Piece> New = new Dictionary<LodKey, Piece>();
             public IDigShape[] Digs;
             public HashSet<ChunkCoord> Changed; // written before Listed is set
@@ -111,9 +113,24 @@ namespace VolumetricAsteroids
 
         private void Fail(Exception e)
         {
-            enabled = false;
-            if (_request != null) _request.Cancelled = true;
+            Stop();
             Failed?.Invoke(e);
+        }
+
+        /// <summary>Changes nothing any more. A dig that wasn't shown yet is taken out of the field again.</summary>
+        public void Stop()
+        {
+            enabled = false;
+            Request r = _request;
+            if (r == null || r.Cancelled) return;
+            lock (r)
+            {
+                r.Cancelled = true;
+                if (!r.Swapping) _surface.Field.Restore(r.Before);
+            }
+            if (r.Swapping || Collision == null) return;
+            if (r.Batch != null) { Collision.Cancel(r.Batch); r.Batch = null; }
+            Collision.Refresh(r.Before.Keys);
         }
 
         private void Step()
@@ -192,7 +209,11 @@ namespace VolumetricAsteroids
                 {
                     // only here, one request at a time, so no picture is ever made from a half-dug field
                     var changed = new HashSet<ChunkCoord>();
-                    foreach (IDigShape d in r.Digs) changed.UnionWith(surface.Field.Dig(d));
+                    lock (r)
+                    {
+                        if (r.Cancelled) return;
+                        foreach (IDigShape d in r.Digs) changed.UnionWith(surface.Field.Dig(d, r.Before));
+                    }
                     r.Changed = changed;
                     if (changed.Count > 0)
                     {
@@ -345,6 +366,7 @@ namespace VolumetricAsteroids
         private void Swap(Request r)
         {
             var watch = Stopwatch.StartNew();
+            r.Swapping = true;
             bool first = !Ready;
             var next = new Dictionary<LodKey, Piece>(r.Wanted.Count);
             int pieces = 0, triangles = 0;

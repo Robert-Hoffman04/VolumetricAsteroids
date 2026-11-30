@@ -109,6 +109,7 @@ namespace VolumetricAsteroids
         {
             if (_removed) return;
             _removed = true;
+            SweepOff();
             enabled = false;
             foreach (Entry e in _entries.Values) Drop(e);
             _entries.Clear();
@@ -447,9 +448,52 @@ namespace VolumetricAsteroids
 
         private Double3 Local(Vector3 world) => D(Asteroid.transform.InverseTransformPoint(world));
 
+        // A wall is a sheet without thickness: what moves further than its own size in a step would be behind it.
+        private const float SweepSpeed = 15;
+        private readonly Dictionary<Rigidbody, CollisionDetectionMode> _swept = new Dictionary<Rigidbody, CollisionDetectionMode>();
+
+        private void Sweep()
+        {
+            Rigidbody rock = Asteroid.rb;
+            if (rock == null) return;
+            foreach (Rigidbody b in _swept.Keys.Where(x => x == null).ToList()) _swept.Remove(b);
+            Bodies(rb =>
+            {
+                if (rb.isKinematic) return;
+                float v = (rb.velocity - rock.GetPointVelocity(rb.worldCenterOfMass)).magnitude;
+                if (!_swept.TryGetValue(rb, out CollisionDetectionMode was))
+                {
+                    // speculative: the only kind that sees kinematic bodies
+                    if (v < SweepSpeed || rb.collisionDetectionMode != CollisionDetectionMode.Discrete || !Around(rb)) return;
+                    _swept.Add(rb, rb.collisionDetectionMode);
+                    rb.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
+                }
+                else if (v < SweepSpeed * 0.8f || !Around(rb))
+                {
+                    rb.collisionDetectionMode = was;
+                    _swept.Remove(rb);
+                }
+            });
+        }
+
+        // within reach of any collider that is loaded
+        private bool Around(Rigidbody rb)
+        {
+            Double3 p = Local(rb.worldCenterOfMass);
+            foreach (ChunkCoord k in _entries.Keys) if (DistanceToChunk(k, p) < NearRange) return true;
+            return false;
+        }
+
+        private void SweepOff()
+        {
+            foreach (var b in _swept) if (b.Key != null) b.Key.collisionDetectionMode = b.Value;
+            _swept.Clear();
+        }
+
         private void Stream()
         {
             _step++;
+            if (Active) Sweep();
             for (int i = _orphans.Count - 1; i >= 0; i--) if (_orphans[i].Baked) { Destroy(_orphans[i].Mesh); _orphans.RemoveAt(i); }
             bool changed = false;
             var now = new HashSet<ChunkCoord>();
@@ -510,6 +554,27 @@ namespace VolumetricAsteroids
             foreach (ChunkCoord k in Around(p, reach))
                 if (DistanceToChunk(k, p) <= reach && Field.MayHaveSurface(k) && !(_entries.TryGetValue(k, out Entry e) && e.Settled)) return false;
             return true;
+        }
+
+        /// <summary>The field was set back here: what was made but has no collider yet is made again, also in the chunks next to it.</summary>
+        internal void Refresh(IEnumerable<ChunkCoord> chunks)
+        {
+            var near = new HashSet<ChunkCoord>();
+            foreach (ChunkCoord c in chunks)
+                for (int i = 0; i < 27; i++) near.Add(new ChunkCoord(c.X + i % 3 - 1, c.Y + i / 3 % 3 - 1, c.Z + i / 9 - 1));
+            var again = new List<ChunkCoord>();
+            foreach (ChunkCoord k in near)
+                if (_entries.TryGetValue(k, out Entry e) && e.Object == null) { Drop(e); again.Add(k); _entries.Remove(k); }
+            if (again.Count == 0) return;
+            foreach (ChunkCoord k in again)
+            {
+                var e = new Entry();
+                _entries.Add(k, e);
+                if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
+                _upload.Enqueue(e);
+                DensityField field = Field;
+                WorkQueue.Add(() => MeshJob(e, field, k, MeshMs));
+            }
         }
 
         /// <summary>Builds now what is missing this close.</summary>

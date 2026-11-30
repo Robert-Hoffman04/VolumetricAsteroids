@@ -249,7 +249,7 @@ namespace VolumetricAsteroids
             Exception inner = e;
             while (inner.InnerException != null) inner = inner.InnerException;
             Error = inner.Message;
-            if (keep) { Collision.Frozen = true; if (Surface != null) Surface.enabled = false; }
+            if (keep) { Collision.Frozen = true; if (Surface != null) Surface.Stop(); }
             else Clear();
             if (!_destroyed) Debug.LogWarning("[VolumetricAsteroids] " + (vessel != null ? vessel.vesselName : "asteroid")
                 + (keep ? " gets its stock surface when no vessel is near: " : " keeps its stock surface: ") + Error.Replace('\n', ' '));

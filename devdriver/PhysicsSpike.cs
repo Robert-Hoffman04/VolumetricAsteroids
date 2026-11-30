@@ -403,7 +403,8 @@ namespace VolumetricAsteroidsDev
             eye.transform.SetParent(_view.transform, false);
             eye.transform.localPosition = inside ? _chamber + _outward * 9 : _mouth + _outward * 26 + new Vector3(14, 0, 0);
             eye.transform.LookAt(inside ? (Vector3)v.CoM : (Vector3)v.CoM * 0.7f + World(_mouth) * 0.3f, WorldDir(Vector3.right));
-            eye.gameObject.AddComponent<Light>().range = 80;
+            Light lamp = eye.gameObject.AddComponent<Light>();
+            lamp.range = 120; lamp.intensity = 2; lamp.renderMode = LightRenderMode.ForcePixel;
             GameEvents.onHideUI.Fire();
             yield return null;
             ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-" + (_tag + "-" + name).Replace(' ', '-') + ".png");
