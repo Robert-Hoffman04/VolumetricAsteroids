@@ -1,8 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
 using System.Linq;
 using UnityEngine;
 
@@ -12,20 +9,14 @@ namespace VolumetricAsteroidsDev
     /// Test only: makes a throwaway save, spawns one asteroid of every class and records what the game generated.
     /// Uses public members only, so one DLL can measure both games.
     /// </summary>
-    [KSPAddon(KSPAddon.Startup.MainMenu, true)]
-    public class AsteroidSurvey : MonoBehaviour
+    public class AsteroidSurvey : DevTest
     {
-        private const string Save = "volasteroids-test";
         private const int BaseSeed = 20010;      // fixed, so both games build the same asteroids
         private const double Distance = 1500;    // metres; inside load range, outside unpack range
 
-        private int _bad, _checks, _measured;
-        private static string _trace;
+        private int _measured;
+        protected override bool Complete => _measured > 0;
 
-        // Unbuffered, unlike KSP.log.
-        private static void Trace(string s) { Debug.Log("[VolumetricAsteroidsDev] " + s); File.AppendAllText(_trace, s + "\n"); }
-        private void Check(bool ok, string what) { _checks++; if (!ok) _bad++; Trace((ok ? "ok   " : "FAIL ") + what); }
-        private static string S(object o) => Convert.ToString(o, CultureInfo.InvariantCulture);
         private static void Data(string cls, string key, object value) => Trace("DATA\t" + cls + "\t" + key + "\t" + S(value));
 
         /// <summary>Records a value, or the reason it could not be read.</summary>
@@ -37,68 +28,10 @@ namespace VolumetricAsteroidsDev
             Data(cls, key, v ?? "null");
         }
 
-        private void Start()
+        protected override IEnumerator Run()
         {
-            _trace = KSPUtil.ApplicationRootPath + "volasteroids-trace.txt";
-            DontDestroyOnLoad(this);
-            StartCoroutine(Guard());
-        }
-
-        // Runs nested coroutines by hand so that any exception still ends in a RESULT line.
-        private IEnumerator Guard()
-        {
-            var stack = new Stack<IEnumerator>();
-            IEnumerator run = Run();
-            for (;;)
-            {
-                bool more;
-                try { more = run.MoveNext(); }
-                catch (Exception e) { Debug.LogException(e); Check(false, "exception " + e); break; }
-                if (!more) { if (stack.Count == 0) break; run = stack.Pop(); continue; }
-                if (run.Current is IEnumerator inner) { stack.Push(run); run = inner; }
-                else yield return run.Current;
-            }
-            Trace("RESULT " + (_bad == 0 && _measured > 0 ? "PASS" : "FAIL") + " (" + _checks + " checks, " + _bad + " bad, " + _measured + " classes measured)");
-            yield return new WaitForSecondsRealtime(2);
-            Application.Quit();
-        }
-
-        private static IEnumerator Until(Func<bool> f, float max, string what)
-        {
-            float t = Time.realtimeSinceStartup;
-            while (!f())
-            {
-                if (Time.realtimeSinceStartup - t > max) throw new TimeoutException("timed out waiting for " + what);
-                yield return null;
-            }
-        }
-
-        private IEnumerator Run()
-        {
-            yield return new WaitForSecondsRealtime(5);
-            Trace("game " + Versioning.GetVersionString() + ", Unity " + Application.unityVersion + ", " + SystemInfo.graphicsDeviceType);
-            Check(AssemblyLoader.loadedAssemblies.Any(a => a.assembly.GetName().Name == "VolumetricAsteroids"), "plugin assembly loaded");
-
-            Game g = GamePersistence.CreateNewGame(Save, Game.Modes.SANDBOX, GameParameters.GetDefaultParameters(Game.Modes.SANDBOX,
-                GameParameters.Preset.Normal), "Squad/Flags/default", GameScenes.SPACECENTER, EditorFacility.VAB);
-            HighLogic.CurrentGame = g;
-            HighLogic.SaveFolder = Save;
-            g.Start();
-            yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
-            yield return new WaitForSecondsRealtime(8);
-
-            CelestialBody home = FlightGlobals.GetHomeBody();
-            string probe = PartLoader.LoadedPartsList.First(x => x.name.StartsWith("probeCoreOcto")).name;
-            ConfigNode part = ProtoVessel.CreatePartNode(probe, ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState));
-            var orbit = new Orbit(0.5, 0.001, home.Radius + 500000, 20, 0, 1, Planetarium.GetUniversalTime(), home);
-            Guid me = HighLogic.CurrentGame.AddVessel(ProtoVessel.CreateVesselNode("surveyor", VesselType.Probe, orbit, 0, new[] { part })).vesselRef.id;
-            GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), "persistent", Save, SaveMode.OVERWRITE);
-            Game g2 = GamePersistence.LoadGame("persistent", Save, true, false);
-            FlightDriver.StartAndFocusVessel(g2, g2.flightState.protoVessels.FindIndex(v => v.vesselID == me));
-            yield return Until(() => HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && FlightGlobals.ActiveVessel != null
-                && !FlightGlobals.ActiveVessel.packed, 120, "flight");
-            yield return new WaitForSecondsRealtime(5);
-
+            yield return EnterFlight("surveyor", () => new[] { ProtoVessel.CreatePartNode(
+                PartLoader.LoadedPartsList.First(x => x.name.StartsWith("probeCoreOcto")).name, NewPartId()) });
             Array classes = Enum.GetValues(typeof(UntrackedObjectClass));
             Check(classes.Length > 0, classes.Length + " size classes in this game: " + string.Join(" ", classes.Cast<object>().Select(S).ToArray()));
             foreach (UntrackedObjectClass c in classes) yield return Survey(c);
@@ -117,18 +50,7 @@ namespace VolumetricAsteroidsDev
             Data(n, "prefabRadius", prefab.radius);
 
             // 1. A real asteroid vessel, as the game makes them.
-            Orbit o = FlightGlobals.ActiveVessel.orbit;
-            var near = new Orbit(o.inclination, o.eccentricity, o.semiMajorAxis, o.LAN, o.argumentOfPeriapsis,
-                o.meanAnomalyAtEpoch + Distance / o.semiMajorAxis, o.epoch, o.referenceBody);
-            ConfigNode pn = ProtoVessel.CreatePartNode("PotatoRoid", ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState));
-            ConfigNode module = pn.AddNode("MODULE");
-            module.AddValue("name", "ModuleAsteroid");
-            module.AddValue("isEnabled", "True");
-            module.AddValue("seed", seed);
-            module.AddValue("currentState", 1); // primary
-            ConfigNode discovery = ProtoVessel.CreateDiscoveryNode(DiscoveryLevels.Owned, c, 1e9, 1e9);
-            Vessel v = HighLogic.CurrentGame.AddVessel(ProtoVessel.CreateVesselNode("survey " + n, VesselType.SpaceObject, near, 0,
-                new[] { pn }, new ConfigNode("ACTIONGROUPS"), discovery)).vesselRef;
+            Vessel v = SpawnAsteroid("survey " + n, c, seed, Distance);
             PAsteroid pa = null;
             float t0 = Time.realtimeSinceStartup;
             yield return Until(() => v.loaded && v.rootPart != null && v.rootPart.started

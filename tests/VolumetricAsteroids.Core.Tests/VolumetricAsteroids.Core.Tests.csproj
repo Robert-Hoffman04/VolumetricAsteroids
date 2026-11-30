@@ -10,4 +10,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" PrivateAssets="all" />
     <ProjectReference Include="../../src/VolumetricAsteroids.Core/VolumetricAsteroids.Core.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../../devdriver/SlabBuilder.cs" />
+  </ItemGroup>
 </Project>

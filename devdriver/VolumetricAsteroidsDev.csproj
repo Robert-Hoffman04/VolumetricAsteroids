@@ -3,4 +3,9 @@
   <PropertyGroup>
     <Version>0.0.1</Version>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../src/VolumetricAsteroids.Core/VolumetricAsteroids.Core.csproj" />
+    <ProjectReference Include="../src/VolumetricAsteroids/VolumetricAsteroids.csproj" />
+    <Compile Include="../tests/VolumetricAsteroids.Core.Tests/GoldenShape.cs" />
+  </ItemGroup>
 </Project>

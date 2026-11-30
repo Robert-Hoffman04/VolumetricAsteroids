@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# launch-test.sh stock|retooled: run that test instance under KSPShipyard's watchdog (7000 MB GPU limit),
+# launch-test.sh stock|retooled [test words]: run that test instance under KSPShipyard's watchdog (7000 MB GPU limit),
 # wait for the dev driver's result, then close only that KSP. Never launches anything else.
+# The test words tell the dev driver what to run (default "survey"; see devdriver/DevTest.cs). LIMIT = time limit in seconds.
 set -u
+LIMIT="${LIMIT:-540}"
 case "${1:-}" in
   stock) NAME=volasteroids-dev ;;
   retooled) NAME=volasteroids-retooled ;;
@@ -22,10 +24,11 @@ mkdir -p "$RUN" "$U" "$I/prefix"
 cp "$REPO/tools/instances/$NAME.toml" "$I/instance.toml"
 [ -f "$U/settings.cfg" ] || cp "$REPO/tools/instances/settings.cfg" "$U/"
 rm -f "$L" "$T"
+echo "${*:2}" | sed 's/^$/survey/' >"$U/volasteroids-test.txt"
 # Always closes the game, whatever ends this script.
 close() { local p; for p in $(ours); do host kill "$p"; done; sleep 5; for p in $(ours); do host kill -9 "$p"; done; }
 trap close EXIT; trap 'exit 130' INT TERM HUP
-host env KSP_INSTANCE_MATCH="$MATCH" setsid "$WATCHDOG" "$RUN/watchdog.log" 7000 2500 900 >/dev/null 2>&1 &
+host env KSP_INSTANCE_MATCH="$MATCH" setsid "$WATCHDOG" "$RUN/watchdog.log" 7000 2500 $((LIMIT + 360)) >/dev/null 2>&1 &
 host setsid "$KSPVFS" "$I/instance.toml" >"$RUN/launch.out" 2>&1 &
 start=$(date +%s); last=-1; grow=$start; why=""
 while :; do
@@ -35,7 +38,7 @@ while :; do
   size=$(cat "$L" "$T" 2>/dev/null | wc -c)
   [ "$size" = "$last" ] || { last=$size; grow=$now; }
   [ $((now - grow)) -ge 120 ] && { why="STALLED: log quiet for 120 s"; break; } # Proton's first start is quiet for long
-  [ $((now - start)) -ge 540 ] && { why="TIME LIMIT 9 min"; break; }
+  [ $((now - start)) -ge "$LIMIT" ] && { why="TIME LIMIT $LIMIT s"; break; }
   [ $((now - start)) -ge 90 ] && [ -z "$(ours)" ] && { why="KSP died"; break; }
   sleep 3
 done
