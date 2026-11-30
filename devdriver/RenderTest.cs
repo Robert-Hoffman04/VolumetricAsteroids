@@ -17,7 +17,7 @@ namespace VolumetricAsteroidsDev
     }
 
     /// <summary>M2: the drawn surface against stock's, detail levels, fallback, material, save and load.</summary>
-    public class RenderTest : DevTest
+    public partial class RenderTest : DevTest
     {
         public string[] Only = new string[0];
         private bool _done;
@@ -41,7 +41,7 @@ namespace VolumetricAsteroidsDev
             Camera.onPreCull += OnPreCullAll;
             _rt = new RenderTexture(W, H, 24);
             _read = new Texture2D(W, H, TextureFormat.RGB24, false);
-            foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "fallback", "save" })
+            foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "patches", "pop", "fallback", "save" })
                 if (Only.Contains(t) || Only.Length == 0 && !t.StartsWith("material")) yield return Guarded(Test(t), t);
             Trace("NOTE dug material made in " + S(RockMaterial.CutMs) + " ms, once");
             _done = true;
@@ -64,6 +64,10 @@ namespace VolumetricAsteroidsDev
                     yield return Spawn(UntrackedObjectClass.H, 20017, 1, 1000);
                     Check(_m.RecipeName == "devHuge" && _m.Extent > 2000, "recipe " + _m.RecipeName + ", reaches " + S(_m.Extent) + " m, voxel " + S(_m.Field.VoxelSize));
                     yield return Approach(t, 2500); yield return Toggle(t); break;
+                case "patches":
+                    yield return Spawn(UntrackedObjectClass.F, 20015); yield return Patches(t, true); yield return Walls(t); break;
+                case "pop":
+                    yield return Spawn(UntrackedObjectClass.H, 20017, 1, 1000); yield return Pop(t); break;
                 case "fallback": yield return Fallback(); break;
                 case "save": yield return SaveLoad(); break;
             }
@@ -348,7 +352,7 @@ namespace VolumetricAsteroidsDev
                 }
             }
             s.HoldSwap = false;
-            Check(swaps >= 2 && worstDeep <= 2, t + " approach " + S(from) + " m to 1.5 m: " + swaps + " swaps, worst outline change " + worstDeep + " px deep (" + worstOut + " px, at " + where
+            Check(swaps >= 2 && worstDeep <= 2 && worstColour <= 4, t + " approach " + S(from) + " m to 1.5 m: " + swaps + " swaps, worst outline change " + worstDeep + " px deep (" + worstOut + " px, at " + where
                 + "), worst mean colour change " + S(Math.Round(worstColour, 2)) + "/255; now " + s.Pieces + " pieces, " + s.Triangles + " triangles");
             yield return Settle();
             Look(dir, (float)(ground + 3)); Place(dir.normalized * (float)(ground + 3), dir.normalized * (float)ground + Vector3.Cross(dir, Vector3.up).normalized * 6);
@@ -374,7 +378,7 @@ namespace VolumetricAsteroidsDev
                 held += Time.realtimeSinceStartup - freeze;
             }
             s.HoldSwap = false;
-            Check(swaps >= 2 && worstDeep <= 2, t + " approach in motion, 40 s: " + swaps + " swaps, worst outline change " + worstDeep + " px deep (" + worstOut + " px, at " + where + "), worst mean colour change " + S(Math.Round(worstColour, 2)) + "/255");
+            Check(swaps >= 2 && worstDeep <= 2 && worstColour <= 4, t + " approach in motion, 40 s: " + swaps + " swaps, worst outline change " + worstDeep + " px deep (" + worstOut + " px, at " + where + "), worst mean colour change " + S(Math.Round(worstColour, 2)) + "/255");
             for (int pass = 0; pass < 2; pass++)
             {
                 Look(dir, (float)(ground + from)); yield return Settle();
@@ -418,12 +422,13 @@ namespace VolumetricAsteroidsDev
             yield return Shot(t + "-inside-dark");
             var lamp = new GameObject("lamp").AddComponent<Light>();
             lamp.transform.SetParent(Frame, false); lamp.range = 30; lamp.intensity = 1; lamp.transform.position = Frame.TransformPoint(dir * (ground - deep * 0.35f));
+            Light[] suns = Suns(); foreach (Light l in suns) l.enabled = false; // its light through the mouth isn't what is judged
             Color32[] lit = Render();
-            lamp.intensity = 0; Color32[] dark = Render(); lamp.intensity = 1;
+            lamp.intensity = 0; Color32[] dark = Render(); lamp.intensity = 1; foreach (Light l in suns) l.enabled = true;
             double Mean(Color32[] x) => x.Average(c => (c.r + c.g + c.b) / 3.0);
             double step = 0; for (int i = 1; i < lit.Length; i++) step += Math.Abs(lit[i].g - lit[i - 1].g);
             double sharp = step / lit.Length / Math.Max(0.01, Mean(lit));
-            Check(lit.Count(Bg) == 0 && Mean(lit) > 5 && Mean(lit) > Mean(dark) * 1.3 && sharp > 0.005, t + " inside: mean with lamp " + S(Math.Round(Mean(lit), 2)) + ", without " + S(Math.Round(Mean(dark), 2)) + ", step between pixels " + S(Math.Round(sharp, 4)) + " of the mean");
+            Check(lit.Count(Bg) == 0 && Mean(lit) > 15 && Mean(lit) < 150 && Mean(dark) > 2 && Mean(dark) < 20 && Mean(lit) > Mean(dark) * 1.3 && sharp > 0.005, t + " inside: mean with lamp " + S(Math.Round(Mean(lit), 2)) + ", without " + S(Math.Round(Mean(dark), 2)) + ", step between pixels " + S(Math.Round(sharp, 4)) + " of the mean");
             yield return Shot(t + "-inside-lamp");
             Destroy(lamp.gameObject);
         }

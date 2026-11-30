@@ -15,3 +15,5 @@
 - Digging: rock can be removed, with picture and collision changing together (`docs/DIGGING.md`). A debug dig key, off by default.
 - After a failure, the mod's colliders and picture stay while a vessel is near, and stock's return when it has left. Unfinished digs are taken back.
 - Parts faster than 15 m/s no longer pass through asteroid walls.
+- Fixed black patches on the rock's outside after digging, and on huge rocks, in both games, and the colour pops they caused.
+- Dug walls are bright enough for the game's lamps; undug rock never gets the dug material.

@@ -36,10 +36,11 @@ So, until shader bundles exist:
 
 - Outside: the asteroid's own stock material (also the glowing one, with its seeded colour). Mesh origins are the centre, so far-off
   vertices have float precision (0.1 mm at 2 km). Rocks over 100 m get a copy with the tilings scaled to their size.
-- Dug surfaces: a second submesh with `KSP/Bumped`. Texture coordinates by each triangle's dominant axis, split vertices,
-  8 m per repeat, so they are the same in every chunk and level. The picture is made once from stock's texture, whose channels
-  are masks. It is tinted darker: the only "darker ambient" this shader allows, so lamps look dimmer too. Shadows are the
-  game's own.
+- Dug surfaces: a second submesh with `KSP/Bumped`, where digging changed the density. Texture coordinates by each triangle's
+  dominant axis (from its vertex normals), split vertices, 8 m per repeat, so they are the same in every chunk and level. The
+  picture is made once from stock's texture, whose channels are masks, and is brighter than the outside so that the game's
+  weak lamps show it. No darkening by depth: these shaders multiply lamps by it too. Shadows are the game's own.
+- Reused meshes are cleared with `Clear(false)`. A left-over tangent channel, all zero, makes stock's shader draw pure black.
 - Stock's shader has no rim colour; highlighting is the game's outline effect, which covers our meshes as it does stock's.
 
 `unity/` holds shader source and a bundle build script. **Never compiled**: there is no Unity editor here. The plugin loads
@@ -48,7 +49,7 @@ path is untested.
 
 ## Deviations from PLAN
 
-- No shader bundles, and no real triplanar (above); no depth-based ambient, a constant tint instead.
+- No shader bundles, and no real triplanar (above); no depth-based ambient.
 - Beyond 2 radii our own low-detail mesh is drawn, not stock's: switching between two meshes of different origin can't be
   guaranteed seamless, and ours has about the same triangle count there.
 - Recipe caves that nobody dug keep the outside material, so it stretches in them (only dug rock is told apart).
@@ -81,16 +82,54 @@ repeated with that last change. 1024 x 640 pictures rendered to a texture; frame
 | Background build: A, C, E; 2 km | 0.25, 0.47, 0.95; 1.8 s | same |
 | Dug material, made once on the main thread | 27 ms | not read |
 
-How it looks: from outside the stock classes can't be told from stock's. Dug tunnels are textured, but soft, with straight
-seams where the projection axis changes, and dim even with a lamp (mean 5 to 6 of 255 in E). The test instances run quarter-size
-textures. The 2 km rock looks like rock, a little blurred near the surface.
+How it looks: from outside the stock classes can't be told from stock's. The 2 km rock looks like rock, a little blurred near the
+surface. The test instances run quarter-size textures. Dug tunnels: see below.
+
+## Black patches, dim walls, colour pops (M3 leftovers)
+
+Cause of the black patches: `Mesh.Clear()` keeps the vertex channels. A pooled mesh that once held dug rock was reused for a piece
+without any, and its tangents stayed, all zero. Old code, stock 20261130-095840 and again 100317, class F, the game's own sun: a
+piece of 424 vertices with "zero tangents 424 of 424" is 0 of 255; the same 424 vertices undug, without the channel, are lit.
+10 of 200 pieces had such a channel. Toggles: tangents (1,0,0,1) and channel removed give 0 -> 33.83; plain material 0 -> 189; shadows, sun, pixel lights, normals,
+colours, uv, no normal map and a copy of the mesh change nothing. The old checks never dug, left and looked at the outside.
+
+Cause of the colour pop on huge rocks: very likely the same. With `Clear(false)` alone the worst swap fell from 17.8 to 1.9, and no
+part of the material had mattered before (17.76 with each of 8 variants). Dug material without a dig supplied the tangents: coarse vertices
+ended a little below the surface and counted as dug (16 pieces, Retooled 20261130-101209). Now 0. So huge rocks could go black in play without digging.
+
+Cause of the dim walls: vertex colours fell to 0.25 with depth, and `KSP/Bumped` multiplies by them, on top of a dark tint.
+
+| | Stock | Retooled |
+|---|---|---|
+| Each piece's outside against stock's picture, dug, sun and lamp | 0 off (old code: 2 to 3 off, darkest 0) | 0.89 to 1.20 of stock's, 0 off |
+| Dug walls, mean: Illuminator `spotLight1` / `spotLight2` / helmet (sun off) | 27.5 / 20.7 / 32.1 | 27.6 / 20.7 / 32.2 |
+| Without a lamp (sun off) | 10.9 | 10.9 |
+| Same with the first, half-done brightening (sun on) | 7.6 / 6.0 / not read | not run |
+| Worst colour at a swap, 2 km: approach, in motion, `pop` | 0.94, 1.52, 1.84 | 2.25, 1.33, 2.31 |
+
+Final code, RenderTest: Retooled 20261130-102917 76 of 76; stock 20261130-101542 79 of 80, the one being class A's cavity unlit at 30.3
+against 30, with the sun shining in. The cavity test now turns the sun off (unlit limit 20) and A, E, secondary were run again:
+stock 20261130-104058 passed (unlit 10.6 to 11, with lamp 51 to 107), Retooled 20261130-104609 passed (unlit 10.1 to 10.8, with lamp 55 to 100). Tunnel arm T: stock 20261130-102458 and
+Retooled 20261130-103732, 25 of 25 each. The black-patch check was shown to fail on old code in stock only; Retooled's old picture
+(20261130-093035) has the patches, the fixed build has none.
+
+Checks added: `patches` (each piece's brightness within 0.75 to 1.5 of stock's; whole rocks gave up to 1.415, so the first upper limit of 1.33 failed an undug rock and was raised), walls under the stock lamps
+(at least 20, 1.5 times the unlit value, unlit 2 to 20), `pop`; a limit of 4/255 on colour in every approach. The limit that had
+passed 5 to 6/255 as "inside" is now 15. The first wall limits (25, and unlit under 14, sun on) were guesses; these were set after
+turning the sun off and looking at the pictures. The helmet's lamp object is switched on directly: `ToggleLamp` didn't switch it on in the test.
+
+How dug rock looks now: no black patches. A spotlight shows every wall and the far end; the floodlight and the helmet show the
+near walls clearly and the tunnel beyond 10 m stays dark. Without a lamp, dark grey. Fresh rock is paler than the outside, and the
+jagged rim of a mouth is close to white under a strong lamp. Straight texture seams aren't obvious in the pictures; they are still
+there. Texture is soft and the walls look scaly.
 
 ## Open bugs
 
-- 2 km recipe: mean colour change of 16 to 23 of 255 at some swaps, in both games. It was 1.3 in the one run before tilings
-  were scaled (Retooled), and scaling the far tiling by 1/8 hardly helped. This is a visible pop in colour, so M2's "no visible pop" is
-  **not met for huge rocks**. Two attempts made. *Assumed*: normals sampled at half a voxel on coarse vertices make the shader's blend weights noisy.
+- Texture seams on dug walls: no shader in the games was found that blends projections by vertex. Axes from vertex normals make the
+  borders less ragged, no more. A bundle would fix it.
+- Recipe caves and the seams beyond 8 km: not looked at in the game this time, not fixed. Stock's shader places textures by direction from the mesh's origin, and
+  beyond 8 km origins must differ; caves would need to know the outer shape.
 - Uploads can pass 2 ms now and then (3.55 and 2.53 seen): one mesh is the smallest unit.
 - The shared dug material costs one 27 ms frame per session.
-- Dug interiors: see above. A bundle would fix seams and ambient.
+- Dug rims look pale under strong light.
 - On fast approaches to huge rocks detail lags by up to 3 s.

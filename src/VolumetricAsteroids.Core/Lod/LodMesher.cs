@@ -80,7 +80,7 @@ namespace VolumetricAsteroids.Core
                     }
             if (_tris.Count == 0) return null;
             Project(edits);
-            return Finish(surface);
+            return Finish(surface, edits);
         }
 
         // Bounds of small parts are much tighter than the whole node's, and far cheaper than sampling it.
@@ -278,7 +278,7 @@ namespace VolumetricAsteroids.Core
             radius = new Double3(x1 - x0, y1 - y0, z1 - z0).Length / 2 * 1.000001;
         }
 
-        private LodMesh Finish(LodSurface surface)
+        private LodMesh Finish(LodSurface surface, bool edits)
         {
             int n = _moves.Count;
             var used = new int[n];
@@ -299,6 +299,16 @@ namespace VolumetricAsteroids.Core
             Sphere(all, out Double3 center, out double radius);
             _points.SetPoints(count, center, radius);
             for (int k = 0; k < count; k++) { _points.X[k] = _pos[3 * all[k]]; _points.Y[k] = _pos[3 * all[k] + 1]; _points.Z[k] = _pos[3 * all[k] + 2]; }
+            // A coarse vertex can end a little below the true surface. It is dug rock only if digging changed the density there.
+            double[] dug = null;
+            if (edits)
+            {
+                _field.EvaluatePoints(_points, true);
+                dug = new double[count];
+                Array.Copy(_points.D, dug, count);
+                _points.SetPoints(count, center, radius);
+                for (int k = 0; k < count; k++) { _points.X[k] = _pos[3 * all[k]]; _points.Y[k] = _pos[3 * all[k] + 1]; _points.Z[k] = _pos[3 * all[k] + 2]; }
+            }
             _field.Shape.Evaluate(_points);
             double span = Math.Max(1e-6, surface.HighestRadius - surface.LowestRadius);
             for (int k = 0; k < count; k++)
@@ -308,7 +318,7 @@ namespace VolumetricAsteroids.Core
                 m.Positions[3 * k] = (float)(p.X - m.Origin.X); m.Positions[3 * k + 1] = (float)(p.Y - m.Origin.Y); m.Positions[3 * k + 2] = (float)(p.Z - m.Origin.Z);
                 for (int j = 0; j < 3; j++) m.Normals[3 * k + j] = _normal[3 * i + j];
                 double l = p.Length, dot = l > 0 ? (p.X * _normal[3 * i] + p.Y * _normal[3 * i + 1] + p.Z * _normal[3 * i + 2]) / l : 1;
-                double open = 1 - Clamp((_points.D[k] - _field.VoxelSize) / surface.DarkDepth);
+                double open = dug == null || dug[k] > _points.D[k] - 0.5 * _field.VoxelSize ? 1 : 1 - Clamp((_points.D[k] - _field.VoxelSize) / surface.DarkDepth);
                 m.Uv[2 * k] = (float)Clamp(1 - dot);
                 m.Uv[2 * k + 1] = (float)Clamp((l - surface.LowestRadius) / span);
                 m.Open[k] = (float)open;

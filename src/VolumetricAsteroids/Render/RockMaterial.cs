@@ -71,7 +71,7 @@ namespace VolumetricAsteroids
             _cut = new Material(Shader.Find(m.HasProperty("_BumpMap") && m.GetTexture("_BumpMap") != null ? "KSP/Bumped" : "KSP/Diffuse"));
             _cut.SetTexture("_MainTex", Grey(rock));
             if (_cut.HasProperty("_BumpMap")) _cut.SetTexture("_BumpMap", m.GetTexture("_BumpMap"));
-            _cut.SetColor("_Color", new Color(0.6f, 0.58f, 0.56f)); // darker than the outside
+            _cut.SetColor("_Color", new Color(1.25f, 1.22f, 1.17f)); // bright enough for the game's weak lamps
             CutMs = watch.Elapsed.TotalMilliseconds;
             return _cut;
         }
@@ -92,7 +92,7 @@ namespace VolumetricAsteroids
             float mean = Mathf.Max(1, (float)(sum / p.Length));
             for (int i = 0; i < p.Length; i++)
             {
-                var g = (byte)Mathf.Clamp(110 * (1 + 1.2f * (p[i].g / mean - 1)), 8, 255);
+                var g = (byte)Mathf.Clamp(150 * (1 + 1.2f * (p[i].g / mean - 1)), 8, 255);
                 p[i] = new Color32(g, g, g, 255);
             }
             t.SetPixels32(p);

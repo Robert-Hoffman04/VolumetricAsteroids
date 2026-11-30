@@ -263,7 +263,8 @@ namespace VolumetricAsteroids
             {
                 int a = m.Triangles[t], b = m.Triangles[t + 1], c = m.Triangles[t + 2];
                 if (m.Open[a] > 0.99f && m.Open[b] > 0.99f && m.Open[c] > 0.99f) { outside.Add(a); outside.Add(b); outside.Add(c); continue; }
-                Vector3 pa = At(m.Positions, a), nrm = Vector3.Cross(At(m.Positions, b) - pa, At(m.Positions, c) - pa);
+                // not the triangle's own direction, which is noisy and would make the borders ragged
+                Vector3 nrm = At(m.Normals, a) + At(m.Normals, b) + At(m.Normals, c);
                 float ax = Mathf.Abs(nrm.x), ay = Mathf.Abs(nrm.y), az = Mathf.Abs(nrm.z);
                 int axis = ax >= ay && ax >= az ? (nrm.x > 0 ? 0 : 1) : ay >= az ? (nrm.y > 0 ? 2 : 3) : nrm.z > 0 ? 4 : 5;
                 for (int k = 0; k < 3; k++)
@@ -297,8 +298,7 @@ namespace VolumetricAsteroids
                     float sign = (axis & 1) == 0 ? 1 : -1, s = 1 / RockMaterial.CutPeriod;
                     r.Uv[i] = kind == 0 ? new Vector2(p.z * s, p.y * s) : kind == 1 ? new Vector2(p.x * s, p.z * s) : new Vector2(p.x * s, p.y * s);
                     r.Tangents[i] = kind == 0 ? new Vector4(0, 0, 1, -sign) : new Vector4(1, 0, 0, kind == 1 ? -sign : sign);
-                    var c = (byte)(255 * (0.25f + 0.75f * m.Open[v])); // for shaders that use it
-                    r.Colors[i] = new Color32(c, c, c, 255);
+                    r.Colors[i] = new Color32(255, 255, 255, 255); // the game's shaders multiply lamps by it too, so no darkening by depth
                 }
                 lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
             }
@@ -331,7 +331,8 @@ namespace VolumetricAsteroids
         {
             Piece p = _pool.Count > 0 ? _pool.Pop() : NewPiece();
             Mesh mesh = p.Mesh;
-            mesh.Clear();
+            // Not Clear(): it keeps the channels, and a reused mesh's left-over tangents, all zero, make stock's shader draw black.
+            mesh.Clear(false);
             mesh.vertices = m.Positions; mesh.normals = m.Normals; mesh.uv = m.Uv; mesh.colors32 = m.Colors;
             if (m.Cut != null)
             {

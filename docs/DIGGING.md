@@ -100,8 +100,7 @@ goes on as far as it works; stock comes back when nothing is near. One warning.
 
 ## Open
 
-- **Black patches** on the outside near the mouth in `volasteroids-T-tunnel-end.png`, both games: whole areas, and single triangles in the
-  Retooled picture. Still there with the test's lamp forced to per-pixel. Not explained: light, shadow or a wrong submesh.
+- Black patches near the mouth: explained and fixed, see `RENDERING.md`.
 - A failure in the middle of the swap itself can't be taken back. Colliders attached between edit and failure keep the dug shape.
 - The baseline's frames in stock vary as much as the dig's; in Retooled the dig flight has a 16 ms frame the baselines don't have.
 - A dug field isn't saved (M4).
