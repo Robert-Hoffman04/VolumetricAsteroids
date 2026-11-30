@@ -392,7 +392,7 @@ namespace VolumetricAsteroidsDev
 
         private IEnumerator Shot(string name, Vessel who = null)
         {
-            if (!_taken.Add(_tag + name)) yield break;
+            if (_view == null || !_taken.Add(_tag + name)) yield break;
             // its own camera and light for this picture: inside the tunnel, or outside above the mouth
             Vessel v = who ?? _craft;
             bool inside = (v.CoM - (Vector3d)World(_chamber)).magnitude < 12;
@@ -573,6 +573,7 @@ namespace VolumetricAsteroidsDev
             foreach (char c in Candidates)
             {
                 _tag = c.ToString();
+                _keepModule = false;
                 yield return Guarded(c == 'D' ? Digging() : Candidate(false), "candidate " + c);
                 _deadline = float.MaxValue;
                 _throttle = 0;
@@ -1010,6 +1011,15 @@ namespace VolumetricAsteroidsDev
 
         private Vector3 Wall(Vector3 localDir)
         {
+            int on = 0, all = 0; float off = 0; string sample = "";
+            foreach (Collider c in _col.Colliders)
+            {
+                all++; if (c.enabled && c.gameObject.activeInHierarchy) on++;
+                Rigidbody b = c.attachedRigidbody;
+                if (sample == "") sample = c.transform.localPosition + " in " + c.transform.parent.localPosition + ", bounds " + c.bounds + ", body " + (b == null ? "none" : b.position.ToString("F2") + " detect " + b.detectCollisions);
+            }
+            foreach (Rigidbody b in _rock.GetComponentsInChildren<Rigidbody>()) off = Math.Max(off, (b.position - b.transform.position).magnitude);
+            Data("wall probe", on + " of " + all + " on, body against transform " + F(off) + ", rock " + _rock.transform.position.ToString("F2") + ", chamber " + World(_chamber).ToString("F2") + ", " + sample);
             RaycastHit h = Physics.RaycastAll(World(_chamber), WorldDir(localDir), 60, 1 << 0).Where(x => x.collider.transform.IsChildOf(_rock.transform)).OrderBy(x => x.distance).First();
             return _rock.transform.InverseTransformPoint(h.point);
         }

@@ -511,7 +511,7 @@ namespace VolumetricAsteroids
                 if (e == null || !e.Meshed) _entries[k] = e = new Entry();
                 if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
                 BuildNow(e, k, Field);
-                if (DistanceToChunk(k, p) < 1.5) Late++;
+                if (e.Object != null && DistanceToChunk(k, p) < 1.5) Late++;
             }
         }
 
