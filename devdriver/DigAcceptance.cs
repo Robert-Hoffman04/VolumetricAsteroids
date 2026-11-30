@@ -402,6 +402,8 @@ namespace VolumetricAsteroidsDev
                 Ray now = FlightCamera.fetch.mainCamera.ScreenPointToRay(Input.mousePosition);
                 bool hits = Physics.Raycast(now, out RaycastHit hit, 1000);
                 Trace("NOTE key " + on + ": downs " + downs + ", key setting " + Settings.DebugDigKey + ", map " + MapView.MapIsEnabled + ", listeners " + FindObjectsOfType<DebugDig>().Length + ", ray hits " + (hits ? hit.collider.name + " of " + hit.collider.GetComponentInParent<Part>() + " at " + F(hit.distance, "F1") : "nothing") + ", digs " + (_m.Surface.Digs - n));
+                onRock = hits && hit.collider.GetComponentInParent<ModuleVolumetricAsteroid>() == _m;
+                if (!onRock) { Trace("NOTE debug key NOT TESTED: the key arrives, but the mouse points at something else"); break; }
                 if (on == 0) Check(_m.Surface.Digs == n, _tag + " debug key does nothing while its setting is off");
             }
             Settings.DebugDig = was;

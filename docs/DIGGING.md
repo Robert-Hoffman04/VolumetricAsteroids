@@ -66,20 +66,43 @@ Arm A (own field, no module), runs 20261130-081753-stock and 20261130-083232-ret
 The claw checks passed without digs. The 0.24 m/s kick came in none of the six 2 km holds. This build was the one before the
 failure fallback.
 
-## Not run yet
+## Acceptance (runs 20261130-092015-stock and 20261130-093035-retooled, arms T U X C E)
 
-Written in `devdriver/DigAcceptance.cs` and compiled against stock, never run: the 50 m tunnel (class F and 2 km), digs at a claw, cells,
-physics warp, 50 m/s, debug key, the dig edge cases, forced failure. The RenderTest after its dig change wasn't run either.
+Stock 76 of 77, Retooled 74 of 77. The RenderTest after the dig change: stock 64 of 64 (20261130-094014), Retooled RESULT PASS (60 checks, 0 bad) (20261130-094808-retooled).
+
+Done-condition met in both games, class F and 2 km: a 50 m tunnel dug in one call, flown through three times (second flight with 10
+digs) and flown out of. No frame over 33 ms in any flight. "Mod" adds its worst upload, worst swap and three worst physics steps,
+as if all came in one frame.
+
+| | Stock F | Stock 2 km | Retooled F | Retooled 2 km |
+|---|---|---|---|---|
+| Worst frame, 50 m dig | 10.1 ms | 11.9 | 8.3 | 8.3 |
+| Worst frame, flight with 10 digs | 13.1 | 14.7 | 16.0 | 15.7 |
+| Worst frame, the two flights without | 16.3, 14.1 | 12.5, 12.3 | 8.3, 8.3 | 8.3, 8.3 |
+| Mod, 50 m dig; flight with digs | 4.2; 13.1 | 4.4; 6.2 | 5.7; 8.5 | 3.5; 5.8 |
+
+- Passed in both: digs at a claw and the kept ball of 1.5 m; forced failure both ways, also halfway through a dig; two craft in different
+  cells; crossing a cell boundary; digs under the contact at warp 2 to 4; the edge cases; 50 m/s into tunnel end, side wall and from
+  120 m; tunnel through the rock.
+- **Failed, Retooled:** dig beside the contact at physics warp 2 and 3, 0.327 and 0.318 m/s against a limit of 0.30 (warp 4: 0.268). Stock
+  failed the same two in one earlier run (0.334, 0.321) and passed in the last. Contact never breaks and no step is over 0.08 m/s.
+- **Not tested:** the debug key's dig with the mouse on rock. The key event arrives, but the mouse stays on the craft. The FAIL line in
+  both runs is this; the driver now says NOT TESTED. The same dig along a given ray passes.
+- Found and fixed: at 50 m/s a part went through the tunnel's end. Seen at physics warp 2, left on by a failed test. Parts over 15 m/s
+  against the rock are now swept (speculative). 50 m/s passes at warp 1; **at physics warp it wasn't run again**.
+- Found and fixed: an unfinished dig stayed in the field after a failure. It is taken back.
+- The arm A errors (2 and 3) come from the game's own UI closing at quit (KnowledgeBase, KbApp, CrewHatchController), not from the mod.
 
 ## Failure
 
 After a failure with a vessel within 30 m of the rock's reach, our colliders and the picture stay, digs are refused and streaming
-goes on as far as it works; stock comes back when nothing is near. One warning. Not tested yet.
+goes on as far as it works; stock comes back when nothing is near. One warning.
 
 ## Open
 
-- Several craft in different cells, and craft touching two cells, were not tested beyond what a chamber across cells gives.
-- After a dig that failed halfway, chunks streamed in later show the dug field, the old ones the undug one.
-- 2 and 3 exceptions or errors in the log of the arm A runs weren't looked at.
+- **Black patches** on the outside near the mouth in `volasteroids-T-tunnel-end.png`, both games: whole areas, and single triangles in the
+  Retooled picture. Still there with the test's lamp forced to per-pixel. Not explained: light, shadow or a wrong submesh.
+- A failure in the middle of the swap itself can't be taken back. Colliders attached between edit and failure keep the dug shape.
+- The baseline's frames in stock vary as much as the dig's; in Retooled the dig flight has a 16 ms frame the baselines don't have.
 - A dug field isn't saved (M4).
 - The old open ones on light rocks and glancing hits.
