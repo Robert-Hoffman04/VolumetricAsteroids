@@ -134,6 +134,7 @@ namespace VolumetricAsteroidsDev
             if (Only.Contains("import")) yield break;
             SaveAs("m4a");
             if (Want("quick")) yield return Guarded(Quick(), "quick");
+            if (Want("cycles")) yield return Guarded(Cycles(), "cycles");
             if (Want("config")) yield return Guarded(Config(), "config");
             if (Want("far")) yield return Guarded(FarAway(false), "far");
             if (Want("farjump")) yield return Guarded(FarAway(true), "farjump");
@@ -228,6 +229,43 @@ namespace VolumetricAsteroidsDev
             yield return LoadBack("persistent");
             yield return Settled();
             Check(Hashes() == h && _craft.parts.Count == 4 && (InRock(_craft) - at).magnitude < 0.5f, _tag + " space centre and back: " + h + " -> " + Hashes() + ", craft moved " + F((InRock(_craft) - at).magnitude) + " m");
+        }
+
+        // Saved again after every load, so that errors add up. First the rock still, then turning, then with another centre of mass.
+        private IEnumerator Cycles()
+        {
+            Vector3 first = InRock(_craft);
+            for (int i = 0; i < 12; i++)
+            {
+                bool scene = i % 2 == 1, turning = i >= 6, moved = i >= 9;
+                if (i == 9) { _rock.CoMOffset = new Vector3(3, -4, 2); ModuleVolumetricAsteroid.TestCentre = _rock.CoMOffset; yield return Steps(20); Where("centre moved"); }
+                if (turning)
+                {
+                    Vector3 spin = _rock.transform.TransformDirection(new Vector3(0.004f, 0.003f, 0));
+                    foreach (Part p in _craft.parts.Concat(new[] { _rock }))
+                        if (p.rb != null) { p.rb.angularVelocity = spin; p.rb.velocity = _rock.rb.velocity + Vector3.Cross(spin, p.rb.worldCenterOfMass - _rock.rb.worldCenterOfMass); }
+                    yield return Steps(5);
+                }
+                Vector3 at = InRock(_craft);
+                SaveAs("cyc");
+                if (scene)
+                {
+                    _col = null; _field = null;
+                    HighLogic.LoadScene(GameScenes.SPACECENTER);
+                    yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space centre");
+                    yield return new WaitForSecondsRealtime(4);
+                }
+                yield return LoadBack("cyc");
+                yield return Settled();
+                float one = (InRock(_craft) - at).magnitude, all = (InRock(_craft) - first).magnitude;
+                Check(_craft.parts.Count == 4 && one < 0.05f && Fullest(_craft) < 0, _tag + " cycle " + (i + 1) + (scene ? " by the space centre" : " quickload") + (turning ? ", rock turning" : "") + (moved ? ", centre moved" : "") + ": " + F(one, "F4") + " m, since the first " + F(all, "F4") + " m");
+                if (!turning) Check(all < 0.05f, _tag + " drift in all after " + (i + 1) + " cycles");
+                Where("cycle " + (i + 1));
+            }
+            ModuleVolumetricAsteroid.TestCentre = null;
+            _rock.CoMOffset = Vector3.zero;
+            yield return Steps(20);
+            SaveAs("m4a");
         }
 
         private IEnumerator Unloading()

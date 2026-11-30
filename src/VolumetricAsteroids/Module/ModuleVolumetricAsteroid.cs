@@ -189,28 +189,39 @@ namespace VolumetricAsteroids
         public override void OnStart(StartState state)
         {
             if (!HighLogic.LoadedSceneIsFlight) return;
+            if (TestCentre.HasValue) part.CoMOffset = TestCentre.Value;
             KeepCentre();
+            TimingManager.FixedUpdateAdd(TimingManager.TimingStage.ObscenelyEarly, KeepCentre);
             _phase = Phase.WaitForStock;
             _since = Time.realtimeSinceStartup;
             HoldCraft();
         }
 
-        // Stock KSP (1.12) takes a packed asteroid's centre from its collider, 11.6 m off in a class F, and puts the rock there for it. After
-        // unpacking it is CoMOffset again, as it was when the orbit was saved. So use that all the time, or craft aren't where they were.
+        // Both games take the centre of a packed vessel from its bodies (VesselPrecalculate.CalculatePhysicsStats), and put the vessel where
+        // that centre is on its orbit (OrbitDriver.updateFromParameters, with Vessel.localCoM). An asteroid's packed body has the centre of its
+        // collider, 11.6 m off in a class F; with physics it has CoMOffset, and that is what the orbit was saved for. Retooled's engine also
+        // takes the centre from the collider again in every step, after the body's was set. So before the game places the vessel, give it
+        // the centre it will have with physics.
         /// <summary>For testing.</summary>
         public int CentreSets, KeepCentreCalls;
+        public static Vector3? TestCentre;
         private void KeepCentre()
         {
-            if (vessel == null || !vessel.packed || part.rb == null) return;
+            if (vessel == null || part == null || part.rb == null) return;
             KeepCentreCalls++;
-            if ((part.rb.centerOfMass - part.CoMOffset).sqrMagnitude <= 1e-8f) return;
-            part.rb.centerOfMass = part.CoMOffset;
-            CentreSets++;
-        }
-
-        private void FixedUpdate()
-        {
-            if (_phase != Phase.Off && _phase != Phase.Failed) KeepCentre();
+            if ((part.rb.centerOfMass - part.CoMOffset).sqrMagnitude > 1e-8f) { part.rb.centerOfMass = part.CoMOffset; CentreSets++; }
+            if (!vessel.packed || !vessel.loaded) return;
+            // always all of the sum: an amount added in every step would add up
+            Vector3d sum = Vector3d.zero;
+            double mass = 0;
+            foreach (Part p in vessel.parts)
+            {
+                if (p == null || p.rb == null) continue;
+                bool ours = p == part || p.FindModuleImplementing<ModuleVolumetricAsteroid>() != null;
+                sum += (Vector3d)p.transform.TransformPoint(ours ? p.CoMOffset : p.rb.centerOfMass) * p.physicsMass;
+                mass += p.physicsMass;
+            }
+            if (mass > 0) vessel.localCoM = vessel.vesselTransform.InverseTransformPoint(sum / mass);
         }
 
         private void Update()
@@ -429,6 +440,7 @@ namespace VolumetricAsteroids
         private void OnDestroy()
         {
             _destroyed = true;
+            TimingManager.FixedUpdateRemove(TimingManager.TimingStage.ObscenelyEarly, KeepCentre);
             if (_made != null) Destroy(_made);
         }
     }
