@@ -21,7 +21,7 @@ namespace VolumetricAsteroidsDev
         {
             ulong h = 0; int n = 0;
             foreach (ChunkCoord c in _col.Loaded.Where(c => Touches(c, P(_chamber), 20)).OrderBy(c => c.X).ThenBy(c => c.Y).ThenBy(c => c.Z)) { n++; h = unchecked(h * 31 + _col.Surface(c).Hash()); }
-            return FieldHash() + " colliders " + h.ToString("X16") + " of " + n + ", " + _m.Field.EditedChunkCount + " edited chunks";
+            return FieldHash() + " colliders " + h.ToString("X16") + " of " + n + ", " + (_m.Edits.Leaves + _m.Edits.Voids) + " edited chunks";
         }
 
         private string FieldHash()
