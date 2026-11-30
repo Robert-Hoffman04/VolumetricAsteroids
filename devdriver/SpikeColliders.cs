@@ -458,16 +458,23 @@ namespace VolumetricAsteroidsDev
         /// <summary>The vessel nearest a wall has gone far from where the shell's origin is. One shell for all is enough for the spike.</summary>
         private bool Moved()
         {
-            double best = double.MinValue;
+            double best = double.MinValue, own = double.MinValue;
+            Vessel who = null;
+            Vector3 at = Vector3.zero;
             foreach (Vessel v in FlightGlobals.VesselsLoaded)
             {
                 if (v == Asteroid.vessel || v.rootPart == null) continue;
                 Vector3 p = Asteroid.transform.InverseTransformPoint(v.rootPart.transform.position);
                 double f = Field.Evaluate(D(p));
-                if (f > best) { best = f; _want = p; }
+                if (v == _anchorVessel) { own = f; at = p; }
+                if (f > best) { best = f; who = v; _want = p; }
             }
-            return best > double.MinValue && (_want - _anchor).sqrMagnitude > 64 * 64;
+            if (who == null) return false;
+            // Moving the origin resets the shell's own pose, so two vessels must not take turns.
+            if (own > double.MinValue && best < own + 10) _want = at; else _anchorVessel = who;
+            return (_want - _anchor).sqrMagnitude > 64 * 64;
         }
+        private Vessel _anchorVessel;
         private Vector3 _want;
 
         private void Reanchor()
