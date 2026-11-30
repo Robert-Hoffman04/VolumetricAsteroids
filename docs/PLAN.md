@@ -1,6 +1,6 @@
 # Volumetric Asteroids: plan
 
-**Status: draft, awaiting the project owner's approval.** §9 records the decisions made so far.
+**Status: approved.** This file is read-only; any change needs the project owner's explicit permission. §9 records the decisions made.
 
 ## 1. Goal
 
