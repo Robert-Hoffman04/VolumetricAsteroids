@@ -18,8 +18,10 @@ namespace VolumetricAsteroids
             public ShapeNode Resolved;
             public double Extent, Ms;
             public MassShape Mass;
-            public AsteroidSave Save;      // what was saved, or null
-            public HeightField Heights;
+            public Dictionary<ChunkCoord, sbyte[]> Edits; // what was saved, or null
+            public DigPacker Packer;
+            public byte[] Bytes;           // the file, if it could be used
+            public bool Same;              // the rock is the one that was dug
             public string Unreadable;      // why what was saved can't be used
             public Exception Error;
         }
@@ -36,20 +38,22 @@ namespace VolumetricAsteroids
         // saved
         private ConfigNode _saved;
         private double _voxel, _radius;
-        private string _data, _unreadable;                // text as saved; text that couldn't be read is kept for good
-        private HeightField _heights;
+        private string _digs, _unreadable;                // names of dig files; one that couldn't be read is kept for good
+        private byte[] _bytes;                            // the content of _digs, if known
+        private string _folder;                           // the game's save folder when _digs was read
+        private string _there;                            // the save folder that has _digs for sure
+        private DigPacker _packer;
         private bool _ready;                              // what is below is known
         private readonly Dictionary<ChunkCoord, sbyte[]> _edits = new Dictionary<ChunkCoord, sbyte[]>(); // only digs that are shown
-        private bool _stale;                              // _data is older than _edits
+        private bool _stale;                              // _digs is older than _edits
         private int _change;                              // counts changes of _edits
-        private volatile Tuple<int, string, double> _encoded; // made in the background, for a change
+        private volatile Tuple<int, byte[], double, Exception> _encoded; // packed in the background, for a change
         private bool _encoding;
-        private float _changed;
+        private float _changed, _packed;
         private float _holdSince = -1;
-        private bool _warned;
         /// <summary>For testing.</summary>
         public static bool NoHold;
-        public const string DataKey = "asteroidData", UnreadableKey = "unreadableData";
+        public const string DigsKey = "digs", UnreadableKey = "unreadableDigs";
 
         public AsteroidSurface Surface { get; private set; }
         public AsteroidCollision Collision { get; private set; }
@@ -65,11 +69,12 @@ namespace VolumetricAsteroids
         public override void OnLoad(ConfigNode node)
         {
             _saved = node.GetNode(ShapeRecipe.NodeName) ?? _saved;
-            _data = node.GetValue(DataKey) ?? _data;
+            string digs = node.GetValue(DigsKey);
+            if (digs != null) { _digs = digs; _folder = HighLogic.SaveFolder; }
             _unreadable = node.GetValue(UnreadableKey) ?? _unreadable;
             Read(node, "voxelSize", ref _voxel);
             // a rock that loads within unpacking range would unpack before its first Update
-            if (_data != null && HighLogic.LoadedSceneIsFlight && !NoHold) OrbitPhysicsManager.HoldVesselUnpack(3);
+            if (_digs != null && HighLogic.LoadedSceneIsFlight && !NoHold) OrbitPhysicsManager.HoldVesselUnpack(3);
             Read(node, "shapeRadius", ref _radius);
         }
 
@@ -80,8 +85,8 @@ namespace VolumetricAsteroids
 
         public override void OnSave(ConfigNode node)
         {
-            try { UpdateData(); } catch (Exception e) { Debug.LogWarning("[VolumetricAsteroids] digs couldn't be saved: " + e.Message); }
-            if (_data != null) node.AddValue(DataKey, _data);
+            try { UpdateDigs(); } catch (Exception e) { Debug.LogWarning("[VolumetricAsteroids] digs couldn't be saved: " + e.Message); }
+            if (_digs != null) node.AddValue(DigsKey, _digs);
             if (_unreadable != null) node.AddValue(UnreadableKey, _unreadable);
             if (_saved == null || !(_voxel > 0)) return;
             node.AddNode(_saved.CreateCopy());
@@ -89,64 +94,81 @@ namespace VolumetricAsteroids
             node.AddValue("shapeRadius", _radius.ToString("G17", CultureInfo.InvariantCulture));
         }
 
-        /// <summary>What a save made now would hold, or null. Digs in progress aren't in it.</summary>
-        public AsteroidSave Current => !_ready ? null : new AsteroidSave { VoxelSize = _voxel, Radius = _radius, Recipe = ConfigNodeAdapter.ToShapeNode(_saved), Heights = _heights, Chunks = _edits };
+        /// <summary>Chunks that a save made now would hold. Digs in progress aren't in it. For testing.</summary>
+        public IDictionary<ChunkCoord, sbyte[]> Edits => _ready ? _edits : null;
         public double EncodeMs { get; private set; }
-        public int SavedLength => _data?.Length ?? 0;
-
+        public int SavedLength => _bytes?.Length ?? 0;
+        public string DigsName => _digs;
+        public byte[] DigsBytes => _bytes;
         /// <summary>Saves that had to wait for the data because the last digs were too recent.</summary>
         public int SyncEncodes { get; private set; }
+        public int FilesWritten { get; private set; }
         public bool EncodePending => _stale;
 
-        // While nothing is dug the data is made ahead in the background, so that a save needn't wait for it.
+        private static DigFolder Folder(string save) => DigFolder.Of(KSPUtil.ApplicationRootPath + "saves", save);
+
+        // While nothing is dug the data is packed in the background, so that a save needn't wait for it.
         private void EncodeAhead()
         {
             if (_encoded != null) TakeEncoded();
-            if (!_ready || !_stale || _encoding || Time.realtimeSinceStartup - _changed < 0.5f) return;
-            AsteroidSave now = Current;
-            now.Chunks = new Dictionary<ChunkCoord, sbyte[]>(_edits); // the arrays never change
+            if (!_ready || !_stale || _encoding || Time.realtimeSinceStartup - _changed < 0.5f && Time.realtimeSinceStartup - _packed < 2) return;
+            _packed = Time.realtimeSinceStartup;
+            var now = new Dictionary<ChunkCoord, sbyte[]>(_edits); // the arrays never change
+            DigPacker packer = _packer;
             int change = _change;
             _encoding = true;
             WorkQueue.Add(() =>
             {
-                string text = null;
+                byte[] b = null; Exception error = null;
                 var w = System.Diagnostics.Stopwatch.StartNew();
-                try { text = now.ToText(); } catch (Exception) { } // the save itself tries again and reports
-                _encoded = Tuple.Create(change, text, w.Elapsed.TotalMilliseconds);
+                try { b = packer.Pack(now); } catch (Exception e) { error = e; } // the save itself tries again and reports
+                _encoded = Tuple.Create(change, b, w.Elapsed.TotalMilliseconds, error);
             });
         }
 
         private void TakeEncoded()
         {
-            Tuple<int, string, double> e = _encoded;
+            Tuple<int, byte[], double, Exception> e = _encoded;
             if (e == null) return;
             _encoded = null; _encoding = false;
-            if (e.Item2 == null || e.Item1 != _change) { _changed = Time.realtimeSinceStartup; return; }
-            _data = e.Item2; _stale = false; EncodeMs = e.Item3;
-            Warn();
+            if (e.Item4 != null || e.Item1 != _change) { _changed = Time.realtimeSinceStartup; return; }
+            Take(e.Item2, e.Item3);
         }
 
-        private void UpdateData()
+        private void Take(byte[] bytes, double ms)
         {
-            if (!_ready || !_stale) return;
-            TakeEncoded();
-            if (!_stale) { return; }
-            SyncEncodes++;
-            var w = System.Diagnostics.Stopwatch.StartNew();
-            _data = Current.ToText();
-            _stale = false;
-            EncodeMs = w.Elapsed.TotalMilliseconds;
-            Warn();
+            _stale = false; EncodeMs = ms;
+            if (bytes == null) return; // nothing was lowered
+            // digs on an asteroid whose own couldn't be read
+            if (_bytes == null && _digs != null) _unreadable = _digs;
+            _bytes = bytes;
+            _digs = DigFolder.NameOf(part.persistentId, bytes);
+            _there = null;
         }
 
-        private void Warn()
+        // The file must be there before a save names it.
+        private void UpdateDigs()
         {
-            if (_data.Length <= AsteroidSave.Budget || _warned) return;
-            _warned = true;
-            Debug.LogWarning("[VolumetricAsteroids] " + vessel?.vesselName + " takes " + _data.Length / 1024 + " kB in the save");
+            if (_ready && _stale)
+            {
+                TakeEncoded();
+                if (_stale)
+                {
+                    SyncEncodes++;
+                    var w = System.Diagnostics.Stopwatch.StartNew();
+                    Take(_packer.Pack(_edits), w.Elapsed.TotalMilliseconds);
+                }
+            }
+            if (_digs == null || _bytes == null) return;
+            string save = HighLogic.SaveFolder;
+            DigFolder f = Folder(save);
+            if (f == null) throw new InvalidOperationException("strange save folder name");
+            if (_there == save && f.Has(_digs)) return;
+            if (f.Write(_digs, _bytes)) FilesWritten++;
+            _there = save;
         }
 
-        private bool Opening => _data != null && (_phase == Phase.WaitForStock || _phase == Phase.Building || _phase == Phase.Surfacing || _phase == Phase.Shown && !(Collision != null && Collision.Active));
+        private bool Opening => _digs != null && (_phase == Phase.WaitForStock || _phase == Phase.Building || _phase == Phase.Surfacing || _phase == Phase.Shown && !(Collision != null && Collision.Active));
 
         // Craft may be in a tunnel, which the game's closed colliders don't have, so nothing near gets physics before ours are in use.
         private void HoldCraft()
@@ -229,28 +251,20 @@ namespace VolumetricAsteroids
             long seed = stock.seed;
             ShapeNode saved = _saved != null ? ConfigNodeAdapter.ToShapeNode(_saved) : null;
             List<ShapeRecipe> all = Recipes.All;
-            string data = _data;
+            string digs = _digs;
+            DigFolder folder = digs != null ? Folder(_folder) : null;
             _phase = Phase.Building;
-            WorkQueue.Add(() => _plan = Make(data, saved, () => ShapeRecipe.Select(all, size, type, seed), v, tris, radius, voxel, seed));
+            WorkQueue.Add(() => _plan = Make(digs, folder, saved, () => ShapeRecipe.Select(all, size, type, seed), v, tris, radius, voxel, seed));
         }
 
         // In the background.
-        private static Plan Make(string data, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed)
+        private static Plan Make(string digs, DigFolder folder, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed)
         {
             var plan = new Plan();
             try
             {
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 HeightField heights = null;
-                Shape BuildSaved()
-                {
-                    AsteroidSave read = AsteroidSave.FromText(data);
-                    heights = read.Heights;
-                    Shape built = ShapeRecipe.Parse(read.Recipe).Build(new ShapeContext { Radius = read.Radius, Seed = seed, Stock = Stock });
-                    radius = read.Radius; voxel = read.VoxelSize;
-                    plan.Save = read;
-                    return built;
-                }
                 Shape Fresh() => (saved != null ? ShapeRecipe.Parse(saved) : select()).Build(new ShapeContext { Radius = radius, Seed = seed, Stock = Stock });
                 HeightField Stock()
                 {
@@ -259,19 +273,22 @@ namespace VolumetricAsteroids
                     for (int i = 0; i < v.Length; i++) { xyz[3 * i] = v[i].x; xyz[3 * i + 1] = v[i].y; xyz[3 * i + 2] = v[i].z; }
                     return heights = HeightField.FromMesh(xyz, tris, 128);
                 }
-                Shape shape = null;
-                if (data != null)
-                    try { shape = BuildSaved(); }
-                    catch (SaveException e) { plan.Unreadable = e.Message; heights = null; }
-                if (shape == null)
-                    try { shape = Fresh(); }
-                    catch (ShapeException) when (plan.Unreadable != null) { saved = null; shape = Fresh(); } // the recipe beside it is damaged too
-                plan.Heights = heights; // set only if the recipe uses it
+                Shape shape = Fresh();
                 plan.Resolved = shape.Resolved;
                 plan.Extent = ShapeExtent.Outer(shape, radius);
                 if (!(voxel > 0)) voxel = plan.Extent < 9 ? 0.25 : plan.Extent < 500 ? 0.5 : 1;
                 var field = new DensityField(shape, voxel);
-                if (plan.Save != null) field.Load(plan.Save.Chunks);
+                plan.Packer = new DigPacker(shape, voxel);
+                if (digs != null)
+                    try
+                    {
+                        byte[] bytes = DigFolder.IsName(digs) ? folder?.Read(digs) : throw new SaveException("not a file name");
+                        if (bytes == null) throw new SaveException("the file isn't there");
+                        plan.Edits = plan.Packer.Unpack(DigFile.FromBytes(bytes), out plan.Same);
+                        plan.Bytes = bytes;
+                        field.Load(plan.Edits);
+                    }
+                    catch (Exception e) { plan.Unreadable = e.Message; plan.Edits = null; plan.Packer = new DigPacker(shape, voxel); }
                 var s = new LodSurface { Field = field, OriginStep = plan.Extent < 8000 ? 0 : 1000 };
                 if (shape.Resolved.Nodes.Count == 1 && shape.Resolved.Nodes[0].Get("type") == "stock" && shape.Resolved.Nodes[0].Values.Count == 1)
                 {
@@ -298,11 +315,11 @@ namespace VolumetricAsteroids
             if (_stock == null) throw new InvalidOperationException("stock's asteroid is gone");
             RecipeName = plan.Resolved.Get("name");
             if (plan.Unreadable != null)
-            {
-                Debug.LogWarning("[VolumetricAsteroids] " + vessel.vesselName + " has saved digs that can't be used (" + plan.Unreadable + "); it starts undug, and the data stays in the save");
-                _unreadable = _data; _data = null;
-            }
-            if (plan.Save != null) foreach (var c in plan.Save.Chunks) _edits[c.Key] = c.Value;
+                Debug.LogWarning("[VolumetricAsteroids] " + vessel.vesselName + " has saved digs that can't be used (" + _digs + ": " + plan.Unreadable + "); it starts undug, and the save keeps naming them");
+            else if (plan.Edits != null && !plan.Same)
+                Debug.LogWarning("[VolumetricAsteroids] " + vessel.vesselName + " isn't the shape it was when dug; its digs are used as they are");
+            if (plan.Edits != null) { foreach (var c in plan.Edits) _edits[c.Key] = c.Value; _bytes = plan.Bytes; _there = _folder; }
+            _packer = plan.Packer;
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
             if (made) _made = m;
@@ -314,11 +331,8 @@ namespace VolumetricAsteroids
                 _phase = Phase.Shown;
                 _saved = ConfigNodeAdapter.ToConfigNode(plan.Resolved);
                 _voxel = Field.VoxelSize;
-                _heights = plan.Heights;
-                if (plan.Save != null) _radius = plan.Save.Radius;
                 if (!(_radius > 0)) _radius = Math.Pow(part.GetComponentInChildren<PAsteroid>().volume / 4.1887902047863905, 1.0 / 3);
                 _ready = true;
-                if (_data == null) _stale = true;
             };
             Surface.Dug = chunks =>
             {

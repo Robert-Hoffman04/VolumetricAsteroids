@@ -19,11 +19,24 @@ namespace VolumetricAsteroidsDev
         // field, and every collider within 20 m of the chamber
         private string Hashes()
         {
-            AsteroidSave s = _m.Current;
             ulong h = 0; int n = 0;
             foreach (ChunkCoord c in _col.Loaded.Where(c => Touches(c, P(_chamber), 20)).OrderBy(c => c.X).ThenBy(c => c.Y).ThenBy(c => c.Z)) { n++; h = unchecked(h * 31 + _col.Surface(c).Hash()); }
-            return s.Hash().ToString("X16") + " colliders " + h.ToString("X16") + " of " + n + ", " + s.Chunks.Count + " edited chunks";
+            return FieldHash() + " colliders " + h.ToString("X16") + " of " + n + ", " + _m.Edits.Count + " edited chunks";
         }
+
+        private string FieldHash()
+        {
+            ulong h = 14695981039346656037;
+            foreach (var c in _m.Edits.OrderBy(c => c.Key.Z).ThenBy(c => c.Key.Y).ThenBy(c => c.Key.X))
+            {
+                h = unchecked((h ^ (ulong)c.Key.GetHashCode()) * 1099511628211);
+                foreach (sbyte v in c.Value) h = unchecked((h ^ (byte)v) * 1099511628211);
+            }
+            return h.ToString("X16");
+        }
+
+        private string SaveDir { get { return KSPUtil.ApplicationRootPath + "saves/" + Save + "/"; } }
+        private string DigDir { get { return SaveDir + DigFolder.Name + "/"; } }
 
         private IEnumerator Settled()
         {
@@ -36,7 +49,7 @@ namespace VolumetricAsteroidsDev
         {
             var w = System.Diagnostics.Stopwatch.StartNew();
             GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), name, HighLogic.SaveFolder, SaveMode.OVERWRITE);
-            Data("save " + name, F(w.Elapsed.TotalMilliseconds, "F1") + " ms in all, asteroid " + _m.SavedLength + " characters, made in " + F(_m.EncodeMs, "F1") + " ms, waited for " + _m.SyncEncodes);
+            Data("save " + name, F(w.Elapsed.TotalMilliseconds, "F1") + " ms in all, asteroid " + _m.SavedLength + " bytes in " + _m.DigsName + ", made in " + F(_m.EncodeMs, "F1") + " ms, waited for " + _m.SyncEncodes);
         }
 
         /// <summary>Loads a save as the game's quickload does and finds everything again.</summary>
@@ -86,7 +99,7 @@ namespace VolumetricAsteroidsDev
                 return _m.HasFailed || active;
             }, 120, "the module to take over");
             Check(!_m.HasFailed, _tag + " took over after a load in " + F(Time.realtimeSinceStartup - t0, "F1") + " s, " + _m.Error);
-            if (_m.Current != null && _m.Current.Chunks.Count > 0) Check(packedUntil, _tag + " no physics for a craft at the rock before the colliders" + (packedUntil ? "" : ", but after " + F(lost, "F1") + " s"));
+            if (_m.Edits != null && _m.Edits.Count > 0) Check(packedUntil, _tag + " no physics for a craft at the rock before the colliders" + (packedUntil ? "" : ", but after " + F(lost, "F1") + " s"));
             _col = _m.Collision; _field = _m.Field;
             yield return Until(() => !_craft.packed && !_rock.vessel.packed && _rock.rb != null && !_rock.rb.isKinematic, 60, "unpacking");
             foreach (Vessel v in FlightGlobals.VesselsLoaded) Ranges(v);
@@ -130,6 +143,7 @@ namespace VolumetricAsteroidsDev
             if (Want("scenes")) yield return Guarded(Scenes(), "scenes");
             if (Want("unload")) yield return Guarded(Unloading(), "unload");
             if (Want("corrupt")) yield return Guarded(Corrupt(), "corrupt");
+            if (Want("cleanup")) yield return Guarded(Cleanup(), "cleanup");
             if (Want("nomod")) yield return Guarded(NoMod(), "nomod");
             if (Want("many")) yield return Guarded(Many(), "many");
             if (Want("clawed")) yield return Guarded(Clawed(), "clawed");
@@ -184,6 +198,8 @@ namespace VolumetricAsteroidsDev
             string from = KSPUtil.ApplicationRootPath + "saves/" + Save + "/m4a.sfs", to = KSPUtil.ApplicationRootPath + "saves/cross-" + Mine;
             Directory.CreateDirectory(to);
             File.Copy(from, to + "/persistent.sfs", true);
+            Directory.CreateDirectory(to + "/" + DigFolder.Name);
+            File.Copy(DigDir + _m.DigsName, to + "/" + DigFolder.Name + "/" + _m.DigsName, true);
             File.WriteAllText(to + "/hash.txt", h1 + "|" + _craftId + "|" + _observerId + "|" + string.Join("|", new[] { _chamber.x, _chamber.y, _chamber.z }.Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)).ToArray()));
         }
 
@@ -232,7 +248,7 @@ namespace VolumetricAsteroidsDev
             yield return Steps(50);
             Check(!ast.loaded && old == null, _tag + " rock unloaded at " + F((ast.GetWorldPos3D() - craft.GetWorldPos3D()).magnitude, "F0") + " m");
             ProtoPartModuleSnapshot snap = ast.protoVessel.protoPartSnapshots[0].FindModule("ModuleVolumetricAsteroid");
-            Check(snap != null && snap.moduleValues.HasValue(ModuleVolumetricAsteroid.DataKey), _tag + " unloaded rock keeps its data");
+            Check(snap != null && snap.moduleValues.HasValue(ModuleVolumetricAsteroid.DigsKey), _tag + " unloaded rock keeps its data");
             Vector3d to = ast.GetWorldPos3D() - craft.GetWorldPos3D();
             craft.SetPosition(craft.transform.position + (Vector3)(to.normalized * (to.magnitude - 250)));
             yield return Until(() => ast.loaded && ast.rootPart != null, 60, "the rock to load");
@@ -254,35 +270,121 @@ namespace VolumetricAsteroidsDev
             root.Save(dir + to + ".sfs");
         }
 
+        private int _warnings, _errors;
+        private string _warning;
+        private void Listen(string s, string st, LogType type)
+        {
+            if (type == LogType.Warning && s.StartsWith("[VolumetricAsteroids]")) { _warnings++; _warning = s; }
+            if (type == LogType.Exception) _errors++;
+        }
+
         private IEnumerator Corrupt()
         {
             SaveAs("m4d");
-            string clean = null;
-            foreach (string kind in new[] { "cut", "changed", "newer", "comment" })
+            byte[] good = File.ReadAllBytes(DigDir + _m.DigsName);
+            int had = _m.Edits.Count, number = 0;
+            foreach (string kind in new[] { "cut", "changed", "newer", "empty", "missing", "path", "shape" })
             {
-                string bad = null;
-                EditSave("m4d", "m4e", m =>
-                {
-                    string d = m.GetValue(ModuleVolumetricAsteroid.DataKey);
-                    bad = kind == "cut" ? d.Substring(0, d.Length / 2) : kind == "changed" ? d.Substring(0, 500) + (d[500] == 'A' ? 'B' : 'A') + d.Substring(501) : kind == "newer" ? d.Substring(0, 2) + "EJ" + d.Substring(4) : d.Substring(0, 100) + "!" + d.Substring(101);
-                    m.SetValue(ModuleVolumetricAsteroid.DataKey, bad);
-                });
-                int warnings = 0, errors = 0;
-                string warning = "";
-                Application.LogCallback log = (s, st, type) => { if (s.Contains("saved digs that can't")) { warnings++; warning = s; } if (type == LogType.Exception) errors++; };
-                Application.logMessageReceived += log;
+                string name = "deadbeef-000000000000000" + (++number) + DigFolder.Extension;
+                byte[] bad = (byte[])good.Clone();
+                if (kind == "cut") bad = bad.Take(bad.Length / 2).ToArray();
+                if (kind == "changed") bad[bad.Length / 3] ^= 8;
+                if (kind == "newer") bad[3]++;
+                if (kind == "empty") bad = new byte[0];
+                if (kind == "shape") { bad[16] ^= 1; uint crc = DigFile.Crc(bad, 8); for (int i = 0; i < 4; i++) bad[4 + i] = (byte)(crc >> 8 * i); }
+                if (kind == "path") name = "../m4d.sfs";
+                else if (kind != "missing") File.WriteAllBytes(DigDir + name, bad);
+                EditSave("m4d", "m4e", m => m.SetValue(ModuleVolumetricAsteroid.DigsKey, name));
+                _warnings = _errors = 0; _warning = "";
+                Application.logMessageReceived += Listen;
                 // no craft in the rock: an undug rock has no tunnel
-                string back = null;
                 _craftId = _observerId;
                 yield return LoadBack("m4e");
-                Application.logMessageReceived -= log;
                 yield return Settled();
-                AsteroidSave now = _m.Current;
-                clean = clean ?? now.Hash().ToString("X16");
+                Application.logMessageReceived -= Listen;
+                int edits = _m.Edits.Count;
                 SaveAs("m4f");
-                EditSave("m4f", "m4g", m => back = m.GetValue(ModuleVolumetricAsteroid.UnreadableKey));
-                Check(warnings == 1 && errors == 0 && now.Chunks.Count == 0 && now.Hash().ToString("X16") == clean && back == bad && !_m.HasFailed, _tag + " " + kind + ": " + warnings + " warning, " + errors + " exceptions, " + now.Chunks.Count + " edited chunks, data kept " + (back == bad) + ": " + warning);
+                string back = null;
+                EditSave("m4f", "m4g", m => back = m.GetValue(ModuleVolumetricAsteroid.DigsKey));
+                Check(_warnings == 1 && _errors == 0 && edits == (kind == "shape" ? had : 0) && back == name && !_m.HasFailed, _tag + " " + kind + ": " + _warnings + " warning, " + _errors + " exceptions, " + edits + " edited chunks, name kept " + (back == name) + ": " + _warning);
+                if (kind != "changed") continue;
+                int n = _m.Surface.Digs;
+                _m.DigSphere(P(_chamber), 3);
+                yield return Dug(n, 1); yield return Settled();
+                SaveAs("m4f");
+                string kept = null;
+                EditSave("m4f", "m4g", m => { back = m.GetValue(ModuleVolumetricAsteroid.DigsKey); kept = m.GetValue(ModuleVolumetricAsteroid.UnreadableKey); });
+                Check(_m.Edits.Count > 0 && back == _m.DigsName && back != name && kept == name, _tag + " dug after that: " + back + ", kept " + kept);
             }
+        }
+
+        private IEnumerator Menu(string load)
+        {
+            _col = null; _field = null;
+            HighLogic.LoadScene(GameScenes.MAINMENU);
+            yield return Until(() => HighLogic.LoadedScene == GameScenes.MAINMENU, 120, "main menu");
+            yield return new WaitForSecondsRealtime(5);
+            yield return LoadBack(load);
+            yield return Settled();
+        }
+
+        private IEnumerator DigMore(Vector3 at, string name)
+        {
+            int n = _m.Surface.Digs;
+            _m.DigSphere(P(_chamber + at), 3);
+            yield return Dug(n, 1); yield return Settled();
+            SaveAs(name);
+        }
+
+        private IEnumerator Cleanup()
+        {
+            yield return Back();
+            SaveAs("m4q"); string a = _m.DigsName, h = Hashes();
+            yield return DigMore(new Vector3(0, 5, 0), "m4r"); string b = _m.DigsName, hb = Hashes();
+            yield return DigMore(new Vector3(0, -5, 0), "m4s"); string c = _m.DigsName;
+            File.Delete(SaveDir + "m4s.sfs");
+            Func<string, bool> has = n => File.Exists(DigDir + n);
+            File.WriteAllText(DigDir + "readme.txt", "not ours");
+            Check(a != b && b != c && has(a) && has(b) && has(c), _tag + " three versions: " + a + " " + b + " " + c);
+            yield return LoadBack("m4q"); yield return Settled();
+            Check(has(c), _tag + " a quickload deletes nothing");
+            HighLogic.LoadScene(GameScenes.SPACECENTER);
+            yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space centre");
+            yield return new WaitForSecondsRealtime(5);
+            yield return LoadBack("m4q"); yield return Settled();
+            Check(has(c), _tag + " scene changes delete nothing");
+            string line = "";
+            Application.LogCallback log = (s, st, t) => { if (s.Contains("dig files")) line += s; };
+            Application.logMessageReceived += log;
+            File.WriteAllText(SaveDir + "broken.sfs", "GAME\n{\n");
+            yield return Menu("m4q");
+            Check(has(a) && has(b) && has(c) && line.Contains("kept all"), _tag + " a damaged save keeps all: " + line);
+            File.Delete(SaveDir + "broken.sfs"); line = "";
+            yield return Menu("m4r");
+            Check(has(a) && has(b) && !has(c) && File.Exists(DigDir + "readme.txt") && Hashes() == hb, _tag + " unused one deleted: " + line);
+            yield return LoadBack("m4q"); yield return Settled();
+            Check(Hashes() == h, _tag + " the older save still has its digs: " + Hashes());
+            GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), "persistent", Save, SaveMode.OVERWRITE);
+            File.Delete(SaveDir + "m4r.sfs"); line = "";
+            yield return Menu("m4q");
+            // the game's own backups of persistent.sfs may still name it
+            bool named = Directory.GetFiles(SaveDir, "*.sfs", SearchOption.AllDirectories).Any(f => File.ReadAllText(f).Contains(b));
+            Check(has(a) && has(b) == named && Hashes() == h, _tag + " after deleting a quicksave (still named by a backup: " + named + "): " + line);
+            Application.logMessageReceived -= log;
+            string copy = KSPUtil.ApplicationRootPath + "saves/va-copy";
+            if (Directory.Exists(copy)) Directory.Delete(copy, true);
+            Directory.CreateDirectory(copy);
+            File.Copy(SaveDir + "m4q.sfs", copy + "/persistent.sfs");
+            _warnings = _errors = 0; _warning = "";
+            Application.logMessageReceived += Listen;
+            _craftId = _observerId;
+            yield return LoadBack("persistent", "va-copy"); yield return Settled();
+            Application.logMessageReceived -= Listen;
+            var node = new ConfigNode("MODULE");
+            _m.OnSave(node);
+            Check(_warnings == 1 && _errors == 0 && _m.Edits.Count == 0 && node.GetValue(ModuleVolumetricAsteroid.DigsKey) == a && !Directory.Exists(copy + "/" + DigFolder.Name), _tag + " save copied without its files: " + _warnings + " warning, " + _errors + " exceptions: " + _warning);
+            yield return Back();
+            Check(Hashes() == h, _tag + " and the first game is as it was: " + Hashes());
         }
 
         private IEnumerator NoMod()
@@ -303,10 +405,10 @@ namespace VolumetricAsteroidsDev
             _craftId = _observerId;
             yield return LoadBack("m4i");
             yield return Settled();
-            Check(mass > 0 && _rock.mass == (float)mass && threshold() == ore && _m.Shown && _m.Current.Chunks.Count == 0, _tag + " converted: mass " + mass + " -> " + _rock.mass + ", ore limit " + ore + " -> " + threshold() + ", edits " + _m.Current.Chunks.Count);
+            Check(mass > 0 && _rock.mass == (float)mass && threshold() == ore && _m.Shown && _m.Edits.Count == 0, _tag + " converted: mass " + mass + " -> " + _rock.mass + ", ore limit " + ore + " -> " + threshold() + ", edits " + _m.Edits.Count);
             SaveAs("m4j");
             yield return LoadBack("m4j");
-            Check(_m.Current.Hash() != 0 && _rock.mass == (float)mass, _tag + " and saved again");
+            Check(_m.DigsName == null && _m.SavedLength == 0 && _rock.mass == (float)mass, _tag + " and saved again");
         }
 
         private IEnumerator Many()
@@ -334,12 +436,15 @@ namespace VolumetricAsteroidsDev
             var w = System.Diagnostics.Stopwatch.StartNew();
             for (int i = 0; i < 60; i++) { yield return null; worst = Math.Max(worst, Time.unscaledDeltaTime); }
             Data("frames after the save", F(worst * 1000, "F1") + " ms at worst");
-            AsteroidSave now = _m.Current;
-            w.Restart(); string t = now.ToText(); double write = w.Elapsed.TotalMilliseconds;
-            w.Restart(); AsteroidSave.FromText(t); double read = w.Elapsed.TotalMilliseconds;
-            Data("200 digs", t.Length + " characters, written in " + F(write, "F1") + " ms, read in " + F(read, "F1") + " ms");
-            now.Chunks = new Dictionary<ChunkCoord, sbyte[]>();
-            Data("undug", now.ToText().Length + " characters");
+            var packer = new DigPacker(_m.Field.Shape, _m.Field.VoxelSize);
+            w.Restart(); byte[] t = packer.Pack(_m.Edits); double write = w.Elapsed.TotalMilliseconds;
+            w.Restart(); packer.Pack(_m.Edits); double again = w.Elapsed.TotalMilliseconds;
+            w.Restart(); DigFile file = DigFile.FromBytes(t); double read = w.Elapsed.TotalMilliseconds;
+            w.Restart(); packer.Unpack(file, out bool same); double on = w.Elapsed.TotalMilliseconds;
+            Data("200 digs", t.Length + " bytes, hash " + DigFile.Hash(t).ToString("X16") + ", packed in " + F(write, "F1") + " ms, again in " + F(again, "F1") + " ms, read in " + F(read, "F1") + " ms, put on the rock in " + F(on, "F1") + " ms, same rock " + same);
+            var bare = new ConfigNode("MODULE");
+            _m.OnSave(bare);
+            Data("module in the save", bare.ToString().Length + " characters, dug");
             yield return LoadBack("m4k2");
             worst = 0;
             yield return Settled();
@@ -532,14 +637,8 @@ namespace VolumetricAsteroidsDev
                 _m.OnSave(new ConfigNode("MODULE"));
                 cost.Add(w.Elapsed.TotalMilliseconds);
             }
-            AsteroidSave now = _m.Current;
-            Check(_m.SyncEncodes > sync && cost.Count > 10, _tag + " " + (_m.SyncEncodes - sync) + " saves while digging, " + now.Chunks.Count + " chunks, " + _m.SavedLength + " characters");
+            Check(_m.SyncEncodes > sync && cost.Count > 10, _tag + " " + (_m.SyncEncodes - sync) + " saves while digging, " + _m.Edits.Count + " chunks, " + _m.SavedLength + " bytes");
             Data("saving while digging", "ms: " + string.Join(" ", cost.Select(c => F(c, "F1")).ToArray()));
-            ulong wasHash = now.Hash();
-            string t = now.ToText();
-            _m.OnSave(new ConfigNode("MODULE"));
-            yield return Settled();
-            Check(AsteroidSave.FromText(t).Hash() == wasHash, _tag + " text reads back");
             yield return LoadBack("m4a");
         }
     }
