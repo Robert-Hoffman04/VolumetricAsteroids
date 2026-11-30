@@ -93,7 +93,7 @@ any recipe works, including ones with caves or overhangs.
 - **Default recipe:** `stock` alone, the close approximation of the standard shape. Undamaged asteroids have no caves by
   default. The `stock` source bakes the stock mesh into a cube map of heights on first load, so it doesn't depend on prefab
   internals.
-- **Stable once seen:** the resolved recipe (and the height map, for `stock`) is saved with the asteroid, so later config
+- **Stable once seen:** the resolved recipe is saved with the asteroid, so later config
   changes affect only asteroids not yet visited.
 
 ```
@@ -166,13 +166,17 @@ chunks bake synchronously if needed.
   shape, with ore kept at stock's share of the mass.
 - **Balance of the part:** centre of mass and inertia follow the remaining rock, updated gradually, never while on rails.
 - **Parts attached to removed rock:** digging is blocked within a small radius of a claw's grip point.
-- **Saving:** stored in the part module's `ConfigNode`, so quicksave, revert and docking need no special handling. Digging
-  is saved as one **merged dig list**, and loading replays it on the original shape to rebuild the edited chunks. No chunk
-  data is saved. Digs are merged as they happen: one that continues the last in a line extends it, and one already inside
-  others is dropped, so a straight tunnel is a single entry however long it took. The terrain in play is always exactly what
-  the list produces, so a load never changes it. Rock a dig left in place (around claw grips) is part of its entry.
-  Format: version, voxel size, resolved shape, then the dig list, deflated, as base64url text. Plain base64 is unsafe here,
-  since it can contain `//`, which ConfigNode reads as a comment. Budget: 1 MB per asteroid, with a warning above that.
+- **Saving:** each dug asteroid's terrain is stored in its own file, in a folder of this mod inside that game's save folder.
+  The `.sfs` holds only a pointer to it (plus the voxel size and resolved shape), and an undug asteroid has no file.
+  - **Contents:** deltas against the original rock. Only samples that digging lowered are stored, in one compressed binary
+    stream. Undug rock and the height map are never stored: both are rebuilt from the asteroid's shape, and a check value
+    detects a shape that no longer matches. Size depends on the dug surface, not on how many digs made it.
+  - **Versions:** a file never changes once written. Digging more makes a new file, so every quicksave, named save and
+    revert keeps pointing at its own terrain. Files are written completely before any save points at them.
+  - **Cleanup:** when a game is loaded from the main menu, asteroid files that no `.sfs` in that save folder (backups
+    included) points at are deleted. If any `.sfs` can't be read, nothing is deleted. Nothing outside the mod's own folder
+    is ever touched.
+  - **Missing or damaged file:** the asteroid loads undug with one warning, and its pointer is kept.
 - **Existing saves:** asteroids convert on first load, keeping their current mass and ore.
 
 ## 8. Milestones
@@ -210,7 +214,7 @@ Baseline budgets, per loaded asteroid, to be confirmed in M1: 2 ms main thread p
 | Concave collision in KSP's physics | M1 spike before any other feature; two candidates |
 | Retooled is still at release-candidate stage and may change | Use only public, stable API; build check each time; re-run on each Retooled release |
 | Collider baking hitches | Small chunks, off-thread baking, radius limit |
-| Saves grow | Merged dig list, no chunk data; size budget and warning |
+| Saves grow | Only deltas stored, in separate files; unreferenced files cleaned up on game load |
 | Other mods touching asteroids | Stock modules stay in place; fall back to stock on any error |
 | Reading the stock mesh fails because another mod replaced it | Fall back to stock for that asteroid, with one log line |
 
