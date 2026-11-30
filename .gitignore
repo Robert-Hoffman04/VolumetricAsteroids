@@ -12,3 +12,5 @@ runs/
 dist/
 unity/*/Library/
 unity/*/Temp/
+# test instances: state, prefixes and local paths
+instances/

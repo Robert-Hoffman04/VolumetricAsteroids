@@ -13,6 +13,8 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{9DFE0B77
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VolumetricAsteroids.Core.Tests", "tests\VolumetricAsteroids.Core.Tests\VolumetricAsteroids.Core.Tests.csproj", "{97D75B8D-227A-4429-934E-A2DB4AFCF7BB}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VolumetricAsteroidsDev", "devdriver\VolumetricAsteroidsDev.csproj", "{8338622B-2E80-4FB2-B29B-FF1652F0EBE0}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -34,6 +36,10 @@ Global
 		{97D75B8D-227A-4429-934E-A2DB4AFCF7BB}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{97D75B8D-227A-4429-934E-A2DB4AFCF7BB}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{97D75B8D-227A-4429-934E-A2DB4AFCF7BB}.Release|Any CPU.Build.0 = Release|Any CPU
+		{8338622B-2E80-4FB2-B29B-FF1652F0EBE0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8338622B-2E80-4FB2-B29B-FF1652F0EBE0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8338622B-2E80-4FB2-B29B-FF1652F0EBE0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8338622B-2E80-4FB2-B29B-FF1652F0EBE0}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{E86A97A4-B91A-48BB-8769-F6291F569063} = {776373E0-A530-458B-A2A4-4219F8494E3C}

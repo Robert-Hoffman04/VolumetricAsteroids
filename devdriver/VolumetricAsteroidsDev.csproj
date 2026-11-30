@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Test only, never shipped. -->
+  <PropertyGroup>
+    <Version>0.0.1</Version>
+  </PropertyGroup>
+</Project>
