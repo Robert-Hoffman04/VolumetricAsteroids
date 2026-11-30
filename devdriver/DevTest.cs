@@ -21,6 +21,7 @@ namespace VolumetricAsteroidsDev
             DontDestroyOnLoad(go);
             if (words[0] == "survey") go.AddComponent<AsteroidSurvey>();
             else if (words[0] == "shaders") go.AddComponent<ShaderProbe>();
+            else if (words[0] == "render") go.AddComponent<RenderTest>().Only = words.Skip(1).ToArray();
             else if (words[0] == "spike")
             {
                 var t = go.AddComponent<PhysicsSpike>();
@@ -114,14 +115,14 @@ namespace VolumetricAsteroidsDev
         protected static uint NewPartId() => ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState);
 
         /// <summary>An asteroid, as the game makes them, ahead of the active vessel on its orbit.</summary>
-        protected static Vessel SpawnAsteroid(string name, UntrackedObjectClass c, int seed, double ahead)
+        protected static Vessel SpawnAsteroid(string name, UntrackedObjectClass c, int seed, double ahead, int state = 1)
         {
             ConfigNode pn = ProtoVessel.CreatePartNode("PotatoRoid", NewPartId());
             ConfigNode module = pn.AddNode("MODULE");
             module.AddValue("name", "ModuleAsteroid");
             module.AddValue("isEnabled", "True");
             module.AddValue("seed", seed);
-            module.AddValue("currentState", 1); // primary
+            module.AddValue("currentState", state); // 1 = primary, 2 = secondary
             ConfigNode discovery = ProtoVessel.CreateDiscoveryNode(DiscoveryLevels.Owned, c, 1e9, 1e9);
             return HighLogic.CurrentGame.AddVessel(ProtoVessel.CreateVesselNode(name, VesselType.SpaceObject, Ahead(ahead), 0,
                 new[] { pn }, new ConfigNode("ACTIONGROUPS"), discovery)).vesselRef;

@@ -10,6 +10,7 @@ G="$REPO/deploy/GameData"
 rm -rf "$G/VolumetricAsteroids" "$G/VolumetricAsteroidsDev"
 mkdir -p "$G/VolumetricAsteroidsDev/Plugins"
 cp -r "$REPO/GameData/VolumetricAsteroids" "$G/"
+cp "$REPO/devdriver/DevRecipes.cfg" "$G/VolumetricAsteroidsDev/"
 find "$G" -name .gitkeep -delete
 cp "$REPO/devdriver/bin/stock/Release/VolumetricAsteroidsDev.dll" "$G/VolumetricAsteroidsDev/Plugins/"
 echo "Deployed to $G"

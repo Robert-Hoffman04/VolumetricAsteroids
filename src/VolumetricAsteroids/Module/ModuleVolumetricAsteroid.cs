@@ -1,0 +1,190 @@
+using System;
+using System.Globalization;
+using UnityEngine;
+using VolumetricAsteroids.Core;
+
+namespace VolumetricAsteroids
+{
+    /// <summary>
+    /// Replaces the asteroid's picture by a surface made from its density field. Stock's modules, colliders and mass are left
+    /// alone. On any failure stock's own picture stays or comes back.
+    /// </summary>
+    public class ModuleVolumetricAsteroid : PartModule
+    {
+        private sealed class Plan
+        {
+            public LodSurface Surface;
+            public ShapeNode Resolved;
+            public double Extent, Ms;
+            public Exception Error;
+        }
+
+        private enum Phase { Off, WaitForStock, Building, Surfacing, Shown, Failed }
+
+        private Phase _phase;
+        private float _since;
+        private Renderer _stock;
+        private Material _made;
+        private volatile Plan _plan;
+        private bool _destroyed;
+        // saved
+        private ConfigNode _saved;
+        private double _voxel, _radius;
+
+        public AsteroidSurface Surface { get; private set; }
+        public DensityField Field { get; private set; }
+        public string RecipeName { get; private set; }
+        public string Error { get; private set; }
+        public bool Shown => _phase == Phase.Shown;
+        public bool HasFailed => _phase == Phase.Failed;
+        public double BuildMs { get; private set; }
+        public double Extent { get; private set; }
+        public Renderer StockRenderer => _stock;
+
+        public override void OnLoad(ConfigNode node)
+        {
+            _saved = node.GetNode(ShapeRecipe.NodeName) ?? _saved;
+            Read(node, "voxelSize", ref _voxel);
+            Read(node, "shapeRadius", ref _radius);
+        }
+
+        private static void Read(ConfigNode n, string key, ref double v)
+        {
+            if (double.TryParse(n.GetValue(key), NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && d > 0) v = d;
+        }
+
+        public override void OnSave(ConfigNode node)
+        {
+            if (_saved == null || !(_voxel > 0)) return;
+            node.AddNode(_saved.CreateCopy());
+            node.AddValue("voxelSize", _voxel.ToString("G17", CultureInfo.InvariantCulture));
+            node.AddValue("shapeRadius", _radius.ToString("G17", CultureInfo.InvariantCulture));
+        }
+
+        public override void OnStart(StartState state)
+        {
+            if (!HighLogic.LoadedSceneIsFlight) return;
+            _phase = Phase.WaitForStock;
+            _since = Time.realtimeSinceStartup;
+        }
+
+        private void Update()
+        {
+            if (_phase == Phase.Off || _phase == Phase.Failed) return;
+            try
+            {
+                if (_phase == Phase.WaitForStock) WaitForStock();
+                else if (_phase == Phase.Building && _plan != null) StartSurface(_plan);
+                // something else may switch stock's renderer on again
+                else if (_phase == Phase.Shown && _stock != null && _stock.enabled) _stock.enabled = false;
+            }
+            catch (Exception e) { Fail(e); }
+        }
+
+        private void WaitForStock()
+        {
+            PAsteroid pa = part.GetComponentInChildren<PAsteroid>();
+            Renderer r = pa != null ? pa.VisualRenderer : null;
+            MeshFilter f = r != null ? r.GetComponent<MeshFilter>() : null;
+            var stock = part.FindModuleImplementing<ModuleAsteroid>();
+            if (f == null || f.sharedMesh == null || stock == null || pa.volume <= 0)
+            {
+                if (Time.realtimeSinceStartup - _since > 30) throw new InvalidOperationException("stock made no asteroid");
+                return;
+            }
+            _stock = r;
+            Mesh mesh = f.sharedMesh;
+            if (!mesh.isReadable) throw new InvalidOperationException("stock's mesh can't be read");
+            Vector3[] v = mesh.vertices;
+            int[] tris = mesh.triangles;
+            if (v.Length == 0 || tris.Length == 0) throw new InvalidOperationException("stock's mesh is empty");
+            // Stock's volume is that of a sphere with the mean vertex height.
+            double radius = _radius > 0 ? _radius : Math.Pow(pa.volume / 4.1887902047863905, 1.0 / 3), voxel = _voxel;
+            string url = stock.prefabBaseURL ?? "", type = stock.currentState == 2 ? "secondary" : "primary";
+            string size = url.LastIndexOf('_') is int u && u >= 0 ? url.Substring(u + 1) : "";
+            long seed = stock.seed;
+            ShapeRecipe recipe = _saved != null ? ShapeRecipe.Parse(ConfigNodeAdapter.ToShapeNode(_saved)) : ShapeRecipe.Select(Recipes.All, size, type, seed);
+            RecipeName = recipe.Name;
+            _phase = Phase.Building;
+            WorkQueue.Add(() => _plan = Make(recipe, v, tris, radius, voxel, seed));
+        }
+
+        // In the background.
+        private static Plan Make(ShapeRecipe recipe, Vector3[] v, int[] tris, double radius, double voxel, long seed)
+        {
+            var plan = new Plan();
+            try
+            {
+                var watch = System.Diagnostics.Stopwatch.StartNew();
+                HeightField heights = null;
+                HeightField Stock()
+                {
+                    if (heights != null) return heights;
+                    var xyz = new double[v.Length * 3];
+                    for (int i = 0; i < v.Length; i++) { xyz[3 * i] = v[i].x; xyz[3 * i + 1] = v[i].y; xyz[3 * i + 2] = v[i].z; }
+                    return heights = HeightField.FromMesh(xyz, tris, 128);
+                }
+                Shape shape = recipe.Build(new ShapeContext { Radius = radius, Seed = seed, Stock = Stock });
+                plan.Resolved = shape.Resolved;
+                plan.Extent = ShapeExtent.Outer(shape, radius);
+                if (!(voxel > 0)) voxel = plan.Extent < 9 ? 0.25 : plan.Extent < 500 ? 0.5 : 1;
+                var s = new LodSurface { Field = new DensityField(shape, voxel) };
+                if (shape.Resolved.Nodes.Count == 1 && shape.Resolved.Nodes[0].Get("type") == "stock" && shape.Resolved.Nodes[0].Values.Count == 1)
+                {
+                    // the same heights as stock's mesh, so that the colours are the same
+                    s.LowestRadius = double.MaxValue;
+                    foreach (Vector3 p in v)
+                    {
+                        s.LowestRadius = Math.Min(s.LowestRadius, p.magnitude);
+                        s.HighestRadius = Math.Max(s.HighestRadius, p.magnitude);
+                    }
+                }
+                else ShapeExtent.Heights(shape, plan.Extent, 1000, out s.LowestRadius, out s.HighestRadius);
+                plan.Surface = s;
+                plan.Ms = watch.Elapsed.TotalMilliseconds;
+            }
+            catch (Exception e) { plan.Error = e; }
+            return plan;
+        }
+
+        private void StartSurface(Plan plan)
+        {
+            if (plan.Error != null) throw plan.Error;
+            if (_stock == null) throw new InvalidOperationException("stock's asteroid is gone");
+            Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
+            Material m = RockMaterial.For(_stock, out bool made);
+            if (made) _made = m;
+            Surface = AsteroidSurface.Create(_stock.transform, plan.Surface, plan.Extent, _stock, m, part);
+            Surface.Failed = Fail;
+            Surface.First = () =>
+            {
+                _stock.enabled = false;
+                _phase = Phase.Shown;
+                _saved = ConfigNodeAdapter.ToConfigNode(plan.Resolved);
+                _voxel = Field.VoxelSize;
+                if (!(_radius > 0)) _radius = Math.Pow(part.GetComponentInChildren<PAsteroid>().volume / 4.1887902047863905, 1.0 / 3);
+            };
+            _phase = Phase.Surfacing;
+        }
+
+        private void Fail(Exception e)
+        {
+            if (_phase == Phase.Failed) return;
+            _phase = Phase.Failed;
+            Exception inner = e;
+            while (inner.InnerException != null) inner = inner.InnerException;
+            Error = inner.Message;
+            if (Surface != null) Destroy(Surface.gameObject);
+            Surface = null;
+            if (_stock != null) _stock.enabled = true;
+            if (!_destroyed) Debug.LogWarning("[VolumetricAsteroids] " + (vessel != null ? vessel.vesselName : "asteroid") + " keeps its stock surface: "
+                + Error.Replace('\n', ' '));
+        }
+
+        private void OnDestroy()
+        {
+            _destroyed = true;
+            if (_made != null) Destroy(_made);
+        }
+    }
+}
