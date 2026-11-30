@@ -155,7 +155,7 @@ namespace VolumetricAsteroidsDev
             Vector3d live = _craft.rootPart.transform.position - _rock.transform.position;
             Vector3d byOrbit = (_craft.orbit.getRelativePositionAtUT(Planetarium.GetUniversalTime()) - _rock.vessel.orbit.getRelativePositionAtUT(Planetarium.GetUniversalTime())).xzy;
             Trace("NOTE where " + when + ": root to root " + F(live.magnitude) + " m, CoM to CoM " + F((_craft.CoMD - _rock.vessel.CoMD).magnitude) + ", by orbits " + F(byOrbit.magnitude)
-                + "; rock CoM from root " + F((_rock.vessel.CoMD - (Vector3d)_rock.transform.position).magnitude) + ", localCoM " + F(_rock.vessel.localCoM.magnitude) + ", body CoM " + F(_rock.rb.centerOfMass.magnitude) + ", CoMOffset " + F(_rock.CoMOffset.magnitude)
+                + "; rock CoM from root " + F((_rock.vessel.CoMD - (Vector3d)_rock.transform.position).magnitude) + ", localCoM " + F(_rock.vessel.localCoM.magnitude) + ", body CoM " + F(_rock.rb.centerOfMass.magnitude) + ", set " + _rock.FindModuleImplementing<ModuleVolumetricAsteroid>().CentreSets + " of " + _rock.FindModuleImplementing<ModuleVolumetricAsteroid>().KeepCentreCalls + ", CoMOffset " + F(_rock.CoMOffset.magnitude)
                 + "; turned " + F(Quaternion.Angle(_rock.vessel.srfRelRotation, Quaternion.Inverse(_rock.vessel.mainBody.bodyTransform.rotation) * _rock.transform.rotation)) + " deg");
         }
 
@@ -283,7 +283,7 @@ namespace VolumetricAsteroidsDev
             SaveAs("m4d");
             byte[] good = File.ReadAllBytes(DigDir + _m.DigsName);
             int had = _m.Edits.Count, number = 0;
-            foreach (string kind in new[] { "cut", "changed", "newer", "empty", "missing", "path", "shape" })
+            foreach (string kind in new[] { "cut", "changed", "newer", "empty", "absent", "path", "shape" })
             {
                 string name = "deadbeef-000000000000000" + (++number) + DigFolder.Extension;
                 byte[] bad = (byte[])good.Clone();
@@ -293,7 +293,7 @@ namespace VolumetricAsteroidsDev
                 if (kind == "empty") bad = new byte[0];
                 if (kind == "shape") { bad[16] ^= 1; uint crc = DigFile.Crc(bad, 8); for (int i = 0; i < 4; i++) bad[4 + i] = (byte)(crc >> 8 * i); }
                 if (kind == "path") name = "../m4d.sfs";
-                else if (kind != "missing") File.WriteAllBytes(DigDir + name, bad);
+                else if (kind != "absent") File.WriteAllBytes(DigDir + name, bad);
                 EditSave("m4d", "m4e", m => m.SetValue(ModuleVolumetricAsteroid.DigsKey, name));
                 _warnings = _errors = 0; _warning = "";
                 Application.logMessageReceived += Listen;
@@ -360,8 +360,12 @@ namespace VolumetricAsteroidsDev
             yield return Menu("m4q");
             Check(has(a) && has(b) && has(c) && line.Contains("kept all"), _tag + " a damaged save keeps all: " + line);
             File.Delete(SaveDir + "broken.sfs"); line = "";
+            // the game's own saves and backups may name it too
+            Func<string, string> naming = n => string.Join(" ", Directory.GetFiles(SaveDir, "*.sfs", SearchOption.AllDirectories).Where(f => File.ReadAllText(f).Contains(n)).Select(f => Path.GetFileName(f)).ToArray());
+            Trace("NOTE saves that name the third version: " + naming(c));
+            foreach (string f in Directory.GetFiles(SaveDir, "*.sfs", SearchOption.AllDirectories)) if (File.ReadAllText(f).Contains(c)) File.Delete(f);
             yield return Menu("m4r");
-            Check(has(a) && has(b) && !has(c) && File.Exists(DigDir + "readme.txt") && Hashes() == hb, _tag + " unused one deleted: " + line);
+            Check(has(a) && has(b) && !has(c) && File.Exists(DigDir + "readme.txt") && Hashes() == hb, _tag + " unused one deleted: " + has(a) + has(b) + !has(c) + " " + hb + " -> " + Hashes() + ", still named by: " + naming(c) + "; " + line);
             yield return LoadBack("m4q"); yield return Settled();
             Check(Hashes() == h, _tag + " the older save still has its digs: " + Hashes());
             GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), "persistent", Save, SaveMode.OVERWRITE);
@@ -556,7 +560,9 @@ namespace VolumetricAsteroidsDev
             obs.SetPosition(obs.transform.position + (Vector3)(to.normalized * (to.magnitude - 250)));
             yield return Until(() => ast.loaded && ast.rootPart != null && craft.loaded && craft.rootPart != null, 60, "both to load");
             _craft = craft;
+            _rock = ast.rootPart; _craft = craft; if (craft.rootPart != null && _rock.rb != null) Where("as loaded, packed " + _rock.vessel.packed);
             yield return Found(true);
+            Where("unpacked");
             yield return Settled();
             Check(Hashes() == h && craft.parts.Count == 4 && (InRock(craft) - at).magnitude < 0.2f && Fullest(craft) < 0, _tag + " craft in the tunnel while the rock was unloaded" + (jump ? ", loaded at 250 m: " : ": ") + h + " -> " + Hashes() + ", " + craft.parts.Count + " parts, moved " + F((InRock(craft) - at).magnitude) + " m, field " + F(Fullest(craft), "F2"));
             Same("after both unloaded", _chamber);
@@ -590,9 +596,14 @@ namespace VolumetricAsteroidsDev
             uint id = ship.rootPart.flightID;
             Vector3 at = InRock(ship);
             Check(ship.parts.Count == 4 && Hashes() == h, _tag + " two ships docked at the rock: " + ship.parts.Count + " parts, " + Hashes());
+            foreach (Part p in ship.parts) if (p.rb != null) { p.rb.velocity = _rock.rb.GetPointVelocity(p.transform.position); p.rb.angularVelocity = _rock.rb.angularVelocity; }
+            yield return Steps(5);
+            at = InRock(ship);
+            _craft = ship;
+            Where("docked, before saving");
             SaveAs("m4n");
             _craftId = ship.id;
-            yield return LoadBack("m4n"); yield return Settled();
+            yield return LoadBack("m4n"); Where("docked, loaded"); yield return Settled();
             Check(_craft.parts.Count == 4 && _craft.rootPart.flightID == id && Hashes() == h && (InRock(_craft) - at).magnitude < 0.5f, _tag + " saved docked: " + _craft.parts.Count + " parts, moved " + F((InRock(_craft) - at).magnitude) + " m, " + Hashes());
             ModuleDockingNode d = _craft.parts.SelectMany(p => p.FindModulesImplementing<ModuleDockingNode>()).First(x => x.vesselInfo != null);
             string was = d.state;

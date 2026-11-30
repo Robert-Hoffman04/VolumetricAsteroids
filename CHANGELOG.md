@@ -17,4 +17,4 @@
 - Parts faster than 15 m/s no longer pass through asteroid walls.
 - Fixed black patches on the rock's outside after digging, and on huge rocks, in both games, and the colour pops they caused.
 - Dug walls are bright enough for the game's lamps; undug rock never gets the dug material.
-- Digs are saved with the asteroid, and saves move between stock KSP and Retooled (`docs/SAVING.md`). Not finished: in stock, a craft inside a tunnel is misplaced after a load.
+- Digs are saved in small files of their own in the game's save folder; the save only names them. Unused ones are deleted when a game is loaded from the main menu. Saves move between stock KSP and Retooled if that folder goes with them (`docs/SAVING.md`). Not finished: in Retooled, a craft in a tunnel can be misplaced after a load.

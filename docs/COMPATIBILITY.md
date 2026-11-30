@@ -71,12 +71,13 @@ stock asteroid and log one warning; digging must still work. Whether the 2019.4 
 ## Save compatibility
 
 Saves must move between the two games. The save format is written by `VolumetricAsteroids.Core`, which has no Unity
-references. Each asteroid saves its resolved shape recipe, plus the sampled heights when the `stock` source is used. Noise
+references. Each asteroid saves its resolved shape recipe; digs are in files of their own (`SAVING.md`); heights are rebuilt. Noise
 is implemented in Core in double precision, because Unity's random numbers and `Mathf.PerlinNoise` are not guaranteed
 identical across engine versions.
 
-Checked (M4): saves went both ways with identical field and collider hashes (`SAVING.md`). In stock a craft in a tunnel is misplaced
-after a load, so craft in tunnels across the games aren't checked yet.
+Checked (M4): saves with their dig files went both ways with identical field and collider hashes, no shape warning, and the craft in its
+tunnel (runs 130037-stock, 130220-retooled). The same digs give byte-identical files. In Retooled a craft in a tunnel can still be misplaced
+by 11.6 m if it loads while packed (`SAVING.md`).
 
 ## Test instances
 

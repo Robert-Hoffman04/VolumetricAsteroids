@@ -197,9 +197,15 @@ namespace VolumetricAsteroids
 
         // Stock KSP (1.12) takes a packed asteroid's centre from its collider, 11.6 m off in a class F, and puts the rock there for it. After
         // unpacking it is CoMOffset again, as it was when the orbit was saved. So use that all the time, or craft aren't where they were.
+        /// <summary>For testing.</summary>
+        public int CentreSets, KeepCentreCalls;
         private void KeepCentre()
         {
-            if (vessel != null && vessel.packed && part.rb != null && (part.rb.centerOfMass - part.CoMOffset).sqrMagnitude > 1e-8f) part.rb.centerOfMass = part.CoMOffset;
+            if (vessel == null || !vessel.packed || part.rb == null) return;
+            KeepCentreCalls++;
+            if ((part.rb.centerOfMass - part.CoMOffset).sqrMagnitude <= 1e-8f) return;
+            part.rb.centerOfMass = part.CoMOffset;
+            CentreSets++;
         }
 
         private void FixedUpdate()

@@ -1,56 +1,91 @@
 # Saving (M4)
 
-Code: `src/VolumetricAsteroids.Core/Saving/AsteroidSave.cs`, `ModuleVolumetricAsteroid`, test `devdriver/SaveTest.cs` (`spike S`).
+Code: `src/VolumetricAsteroids.Core/Saving/` (`DigFile`, `DigPacker`, `DigFolder`, `RangeCoder`), `ModuleVolumetricAsteroid`,
+`DigCleaner` in `Startup.cs`. Test: `devdriver/SaveTest.cs` (`spike S`).
 
-## In the save file
+## Where
 
-The module's node holds the recipe in plain text, `voxelSize`, `shapeRadius` (as since M2) and:
+- In the `.sfs`, in the module's node: the resolved recipe in plain text, `voxelSize`, `shapeRadius`, and, once dug, `digs`: the name
+  of a file. `unreadableDigs` names an earlier file that couldn't be used, if the player dug after that.
+- In `saves/<game>/VolumetricAsteroids/`: one file per version of a dug asteroid, `<part persistent id>-<FNV-1a 64 of the bytes>.vad`.
+  A file is written to `.tmp`, then renamed, in `OnSave`, before the node names it; it never changes. An identical file is used again.
+- Undug: no file. Nothing of the original rock or its height map is stored anywhere.
 
-- `asteroidData`: everything below. It wins over the plain values and over later config changes.
-- `unreadableData`: only if an earlier `asteroidData` couldn't be read. Kept for good, never used. A later failure replaces it.
+## File format 1
 
-`asteroidData` is base64url without padding, so no `/`, `+` or `=`. Decoded: `V`, `A`, format version (1), CRC-32 of the content,
-deflated content. The content:
+Little endian: `VAD`, version byte, CRC-32 of everything after it (xor the version), voxel size (double), check value (8 bytes),
+number of chunks (4 bytes), one range-coded stream to the end. The bytes depend only on the data and are the same in both games.
 
-1. voxel size, radius (doubles, little endian);
-2. the resolved recipe;
-3. the height map, if the recipe uses `stock`: 6 x 129 x 129 heights in steps of 1/1024 m, each as its difference from a + b - c;
-4. edited chunks sorted by z, y, x: place relative to the last one, then 4096 samples, each as its difference from what its
-   neighbours suggest, with runs of zeros counted.
+- The stream: chunks sorted by z, y, x. Place as differences; then per sample either "not lowered", "saturated" (-127) or a value.
+- A value is guessed from 13 samples already coded (chunks before it included) and the one a distance field's steepness suggests,
+  with weights that adapt while coding (one set per kind of the three nearest neighbours). The guess's error is coded with
+  adaptive bits chosen by the errors nearby. Plain Deflate of differences is 1.5 to 2.3 times as large.
+- Neither position nor value is coded from the original rock, so a file can be read when the rock no longer matches.
+- Only + - * /, square root and floor of doubles are used, so that both games agree.
+- Check value: sum over the stored chunks of a hash of the original rock's samples. If it differs, there is one warning and the digs
+  are used as they are (each sample the lower of rock and dig).
+- Positions in a chunk are 16 x 16 x 16; "not lowered" in empty places costs about 0.002 bits.
 
-Numbers are variable-length. The content depends only on the data. The compressed text may differ between the games' deflate, so
-compare `AsteroidSave.Hash()`.
+## When
 
-## What is saved, and when
+- Only digs whose picture and colliders are in use are saved.
+- Packing is in the background half a second after the last dig, and every 2 s while digging goes on. A save with newer digs
+  packs on the main thread (a known limit: up to 0.2 s with 200 digs seconds before). Which samples are lowered is remembered per
+  chunk, so only new chunks are compared with the rock; the stream itself is always coded anew.
+- `OnSave` without new digs only looks whether the file is there (0.1 ms).
+- Missing, damaged or newer file, or a name that isn't one: undug, one warning, the name stays in the save. No exception.
+- While an asteroid with digs isn't ready and craft are near, the game's physics for craft is held back (`HoldVesselUnpack`, at most
+  60 s), because the game's closed colliders would hit a craft in a tunnel.
+- A `SaveFolder` with empty or dot-only parts, or a colon, is refused (no saving, a warning). Subfolders (missions) are allowed.
+  Comparisons of file names ignore case when cleaning.
 
-- Only digs whose picture and colliders are in use. Digs in progress, queued ones and those taken back by a failure aren't.
-- An asteroid that isn't ready yet, or has failed, writes back what it had.
-- The text is made in the background half a second after the last dig. A save before that makes it on the main thread.
-- Damaged or newer data: one warning, an undug rock of the recipe in plain text, the text moves to `unreadableData`.
-- While an asteroid with saved data isn't ready and craft are near, the game's physics for craft is held back (`HoldVesselUnpack`, at
-  most 60 s), because the game's closed colliders would hit a craft in a tunnel.
+## Cleanup
+
+On leaving the main menu for a game (`onGameSceneSwitchRequested`), never on scene changes or quickloads. Every `.sfs` in the save folder
+and all folders below it is searched for file names. Files of our naming (and `.tmp` ones) directly in our folder that no
+save names are deleted. If a save can't be opened, has no `GAME` or doesn't end in `}`, nothing is deleted. One line in the log, with
+counts and time; none if there are no files. Saves kept elsewhere (or zipped) by other mods are not seen: their digs' files may go.
 
 ## Limits
 
-- With damaged or newer data a craft parked in a tunnel is inside solid rock.
-- If a recipe's operation type is missing (another mod removed), stock's asteroid stays, and the data is kept.
-- Above 1 MB there is one warning; nothing is refused.
+- With a missing, damaged or newer file a craft parked in a tunnel is inside solid rock.
+- A save file copied to another game without the folder loads undug.
+- Digs that overlap into a sponge have much surface, so they are large: 5000 balls of 2 m in an 80 m rock make 859 kB.
 
-## Measured (class F, 0.5 m voxels)
+## Why a craft in a tunnel was 11.586 m off (stock)
 
-| | Characters | Write | Read |
-|---|---|---|---|
-| undug (recipe and heights) | 93 027 | | |
-| cave of 35 chunks | 114 368 | 12 ms | |
-| 200 digs of 3 m, 361 chunks, stock | 618 163 | 68 ms | 32 ms |
-| the same, Retooled | 618 163 | 63 ms | 44 ms |
-| unit test without heights: 1 / 50 / 500 digs of 3 m | 3 139 / 206 267 / 1 034 484 | 0.4 / 28 / 92 ms | 0.4 / 27 / 76 ms |
-| unit test: 200 digs of 10 m, 830 chunks | 656 239 | 109 ms | 108 ms |
+Stock 1.12 takes a packed asteroid's centre from its collider's mass centre, 11.6 m from the part in a class F, and places the part
+so that this centre is on the orbit. After unpacking the centre is `CoMOffset` (0) again, which is what the saved orbit was for. So a
+loaded rock was put 11.6 m away from where it had been while its neighbours weren't. `KeepCentre()` sets the body's centre to
+`CoMOffset` while the rock is packed. Rechecked in stock: moved 0.002 m in the tunnel on quickload and after both unloaded.
 
-500 digs fit in 1 MB only without the height map. A save right after the last dig took 82 ms (stock) and 72 ms (Retooled), later
-ones 13 and 8 ms. Worst frame in the 60 after a save: 20.2 and 8.3 ms. Reading is in the background; the frame spike of a load is unmeasured.
+## Measured
+
+Unit test (80 m rock with 0.5 m voxels; 'big': 2 km radius recipe, 1 m voxels; Release, .NET 8):
+
+| | chunks | bytes | Deflate | target | pack first / again | read | put on rock |
+|---|---|---|---|---|---|---|---|
+| undug | 0 | no file | | no file | | | |
+| 50 m tunnel, 100 capsules of 3 m | 32 | 7 199 | 12 095 | 15 KB | 22 / 2 ms | 2 ms | 20 ms |
+| room 20 m wide | 36 | 9 740 | 18 587 | | 26 / 3 | 3 | 23 |
+| 200 scattered digs of 3 m | 465 | 148 505 | 343 993 | 150 KB | 364 / 44 | 44 | 308 |
+| 5000 overlapping digs of 2 m | 674 | 858 585 | 1 304 542 | | 576 / 153 | 156 | 422 |
+| 200 m tunnel in a 2 km rock, 4 m | 50 | 8 772 | 15 226 | | 26 / 6 | 6 | 21 |
+
+Memory: 4 KB per chunk for the dug samples as before, 0.6 KB per chunk for the packer, and the packed bytes.
+
+In game, class F, identical in stock and Retooled: cave of 35 chunks and 200 digs of 3 m (361 chunks): 129 946 bytes, hash
+1E0810574F6EFC04 in both. Packed first 218 / 207 ms, again 82 / 80, read 79 / 77, put on the rock 135 / 125 (stock / Retooled).
+Module node of a dug asteroid: 177 characters. A save right after the last of 200 digs takes 198 / 193 ms, later 8 ms. `OnSave` while
+digging goes on: mostly 0.1 to 3 ms, up to 52 / 88 ms. Worst frame in the 60 after a save 13 ms (stock). Worst frame
+after a load is shown: 36 to 53 ms at 0.06 s (stock), not compared with a load without the mod. Cleaning looked at 26 saves in 135 ms.
 
 ## Open
 
-- **Stock: a craft in a tunnel isn't where it was after a load.** It is 11.586 m away, inside the rock, every time. The saved orbits
-  are right (3.7085 m between the centres of mass); after the load it is 10.726 m. Retooled puts it back within 2 mm. Cause unknown.
+- **Retooled: the same 11.586 m** when rock and craft both load packed, on loading a save with the active ship outside, and
+  on coming back from the space centre. `KeepCentre` sets the centre in every step (150 of 150) and every step something sets it back to
+  11.587 before the game reads it, so at unpacking the rock is 11.6 m off. Quickload with the craft in the tunnel was right in run 125226.
+  Tried without success: `automaticCenterOfMass = false` together with setting it at execution order -30000 (run 131016). That also made
+  the quickload wrong, so it was taken back. Next: find what resets it (mass or collider changes), or move the
+  rock back by the change of its centre when it unpacks, before its orbit is taken from its position.
+- A save in the half second after digs packs on the main thread, above all if many new chunks were dug.
