@@ -121,7 +121,7 @@ namespace VolumetricAsteroids
             {
                 DigBytes b = null; Exception error = null;
                 var w = System.Diagnostics.Stopwatch.StartNew();
-                try { b = packer.Pack(now, false); } catch (Exception e) { error = e; } // the save itself tries again and reports
+                try { b = packer.Pack(now, true); } catch (Exception e) { error = e; } // the save itself tries again and reports
                 _encoded = Tuple.Create(change, b, w.Elapsed.TotalMilliseconds, error);
             });
         }
@@ -180,7 +180,9 @@ namespace VolumetricAsteroids
 
         private bool NearOpening()
         {
-            float reach = (float)Math.Max(Extent, _radius * 3) + 100;
+            // how far a recipe's rock reaches isn't known before it is built
+            bool unknown = !(Extent > 0) && _saved != null && _saved.GetValue("name") != ShapeRecipe.Default.Name;
+            float reach = unknown ? float.MaxValue : (float)Math.Max(Extent, _radius * 3) + 100;
             foreach (Vessel v in FlightGlobals.VesselsLoaded)
                 if (v == vessel ? v.parts.Count > 1 : (v.GetWorldPos3D() - part.transform.position).magnitude < reach) return true;
             return false;

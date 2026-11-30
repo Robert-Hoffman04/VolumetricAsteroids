@@ -105,3 +105,18 @@ goes on as far as it works; stock comes back when nothing is near. One warning.
 - The baseline's frames in stock vary as much as the dig's; in Retooled the dig flight has a 16 ms frame the baselines don't have.
 - Saving is in `SAVING.md`.
 - The old open ones on light rocks and glancing hits.
+
+## What digging costs
+
+Edits are an octree that never changes once made (`EditTree`); a dig makes a new one that shares what it didn't touch. Per chunk only lowered
+samples are kept, in blocks of 4 x 4 x 4 that are untouched, gone, or stored (about 1.8 KB for a chunk with a wall; 4.1 KB before). A chunk
+with nothing left is a shared mark, and eight of them become one, up to any size. Nothing is stored where there was no rock.
+
+- A dig goes down the tree: cubes outside of it, cubes with nothing left, and cubes where the recipe's bounds exclude rock are skipped;
+  cubes that lie deeper than 2 voxels inside are emptied in one step, unless they are at most 2 chunks wide and may never have had rock (those are
+  looked at exactly). So the cost follows the dig's surface. A cube emptied that way may include empty space.
+- What changed is a set of chunks plus such cubes (`ChangedChunks`), and is asked for what is loaded (colliders, drawn nodes) rather than listed.
+- A node has no surface if it and all that touch it are gone.
+- Undoing a dig puts the old tree back, so it is exact. A dig that throws changes nothing.
+- The tests compare the field sample for sample, and every chunk's mesh, with a plain array, over random digs (`EmptyTests`).
+- A recipe's rock holds back physics of craft near it while it loads from the first moment: its size isn't known before it is built.

@@ -93,6 +93,7 @@ namespace VolumetricAsteroidsDev
             if (!rockOnly) _craft = FlightGlobals.ActiveVessel;
             _observer = FlightGlobals.VesselsLoaded.FirstOrDefault(v => v.id == _observerId) ?? _observer;
             bool packedUntil = true; float lost = -1;
+            if (Only.Contains("huge")) foreach (Vessel v in FlightGlobals.VesselsLoaded) Ranges(v); // its centre is further away than the game gives physics
             yield return Until(() =>
             {
                 if (_m == null) return true;
@@ -584,7 +585,6 @@ namespace VolumetricAsteroidsDev
             Data("huge frames digging", frames.Count + " frames, median " + F(frames.OrderBy(x => x).ElementAt(frames.Count / 2), "F1") + " ms, worst " + string.Join(" ", frames.OrderByDescending(x => x).Take(4).Select(x => F(x, "F1")).ToArray()));
             GC.Collect();
             Data("huge memory", F((GC.GetTotalMemory(true) - memory) / 1e6, "F1") + " MB of managed memory more");
-            SaveAs("m4h0"); // at once: coded while the game waits
             yield return Until(() => !_m.Surface.Busy && !_m.EncodePending, 60, "data");
             SaveAs("m4h");
             _chamber = centre + side * 290;
@@ -597,11 +597,19 @@ namespace VolumetricAsteroidsDev
             Place(_craft, _chamber, _outward, Vector3.zero);
             yield return Steps(5);
             SaveAs("m4h");
-            string h = FieldHash(); Vector3 at = InRock(_craft);
+            string h = FieldHash(); Vector3 at = InRock(_craft); double ut = Planetarium.GetUniversalTime();
             yield return LoadBack("m4h"); yield return Until(() => !_m.Surface.Busy, 60, "surface");
             _col.Ensure(P(_chamber), 24);
             yield return Steps(5);
-            Check(h == FieldHash() && (InRock(_craft) - at).magnitude < 0.1f, _tag + " huge load: field " + h + " -> " + FieldHash() + ", craft moved " + F((InRock(_craft) - at).magnitude, "F4") + " m");
+            Vector3 moved = InRock(_craft) - at;
+            double time = Planetarium.GetUniversalTime() - ut;
+            // 1.7 km from the rock's centre it is on another orbit, so it drifts without a load too
+            Place(_craft, _chamber, _outward, Vector3.zero);
+            yield return Steps(5);
+            at = InRock(_craft); ut = Planetarium.GetUniversalTime();
+            yield return Until(() => Planetarium.GetUniversalTime() - ut >= time, 60, "the drift");
+            Vector3 drift = InRock(_craft) - at;
+            Check(h == FieldHash() && (moved - drift).magnitude < 0.1f, _tag + " huge load: field " + h + " -> " + FieldHash() + ", craft moved " + moved.ToString("F3") + " m in " + F(time, "F2") + " s, without a load " + drift.ToString("F3"));
             Wall(centre, side, "loaded");
             yield return Bump(centre, side);
             // once more inside the hole costs nothing
@@ -619,7 +627,7 @@ namespace VolumetricAsteroidsDev
                 {
                     Vector3 dir = (side * 290 + _outward * a * 1.5f + Vector3.right * b * 1.5f).normalized;
                     RaycastHit hit;
-                    if (!Physics.Raycast(World(centre + dir * 288), WorldDir(dir), out hit, 25, 1 << 15 | 1 << 0, QueryTriggerInteraction.Ignore) || hit.collider.GetComponentInParent<Part>() == _craft.rootPart) continue;
+                    if (!Physics.Raycast(World(centre + dir * 288), WorldDir(dir), out hit, 25, 1 << 15 | 1 << 0, QueryTriggerInteraction.Ignore)) continue;
                     Part p = hit.collider.GetComponentInParent<Part>();
                     if (p != null && p.vessel == _craft) { hits++; right++; continue; }
                     hits++;

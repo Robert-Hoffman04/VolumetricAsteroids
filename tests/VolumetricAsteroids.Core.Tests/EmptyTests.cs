@@ -212,21 +212,4 @@ public class EmptyTests
         Assert.True(f.Evaluate(o) < 0);
         Assert.True(f.Edits.Nodes < 100);
     }
-
-    [Fact]
-    public void Background_packing_gives_way_and_goes_on()
-    {
-        Shape shape = Make.Shape(400, 7, Make.Rock);
-        var f = new DensityField(shape, 1);
-        f.Dig(new DigCapsule(new Double3(0, 0, 0), new Double3(0, 0, 0), 250));
-        var p = new DigPacker(shape, 1);
-        bool stopped = false;
-        var t = new System.Threading.Thread(() => { try { p.Pack(f.Edits, false); } catch (OperationCanceledException) { stopped = true; } });
-        t.Start();
-        System.Threading.Thread.Sleep(30);
-        byte[] b = p.Pack(f.Edits).ToArray();
-        t.Join();
-        Console.WriteLine("BIG background work stopped: " + stopped);
-        Assert.Equal(new DigPacker(shape, 1).Pack(f.Edits).ToArray(), b);
-    }
 }

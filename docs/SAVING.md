@@ -1,6 +1,6 @@
 # Saving (M4)
 
-Code: `src/VolumetricAsteroids.Core/Saving/` (`DigFile`, `DigPacker`, `DigFolder`, `RangeCoder`), `ModuleVolumetricAsteroid`,
+Code: `src/VolumetricAsteroids.Core/Saving/` (`DigFile`, `DigBytes`, `DigPacker`, `DigFolder`, `RangeCoder`), `Field/EditTree.cs`, `ModuleVolumetricAsteroid`,
 `DigCleaner` in `Startup.cs`. Test: `devdriver/SaveTest.cs` (`spike S`).
 
 ## Where
@@ -11,27 +11,40 @@ Code: `src/VolumetricAsteroids.Core/Saving/` (`DigFile`, `DigPacker`, `DigFolder
   A file is written to `.tmp`, then renamed, in `OnSave`, before the node names it; it never changes. An identical file is used again.
 - Undug: no file. Nothing of the original rock or its height map is stored anywhere.
 
-## File format 1
+## File format
 
-Little endian: `VAD`, version byte, CRC-32 of everything after it (xor the version), voxel size (double), check value (8 bytes),
-number of chunks (4 bytes), one range-coded stream to the end. The bytes depend only on the data and are the same in both games.
+Not released before; the format of earlier development builds is not read (reported as damaged).
 
-- The stream: chunks sorted by z, y, x. Place as differences; then per sample either "not lowered", "saturated" (-127) or a value.
-- A value is guessed from 13 samples already coded (chunks before it included) and the one a distance field's steepness suggests,
-  with weights that adapt while coding (one set per kind of the three nearest neighbours). The guess's error is coded with
-  adaptive bits chosen by the errors nearby. Plain Deflate of differences is 1.5 to 2.3 times as large.
+Little endian. Head: `VAD`, version byte 1, CRC-32 of everything after it in the head (xor the version), voxel size (double), check value
+(8 bytes), length of the tree (4 bytes), the tree. Then sections to the end of the file, each: length (4 bytes), CRC-32, range-coded data.
+The bytes depend only on the edits and are the same in both games.
+
+- **Tree:** eight octrees that meet in the rock's centre, no higher than needed. Per cube: untouched, gone, or more detail, down to cubes of
+  8 x 8 x 8 chunks. A cube that is gone costs a fraction of a byte, whatever its size.
+- **Section:** one such cube with more detail, in the order of the tree: the tree inside it, then its chunks with samples by z, y, x;
+  per sample "not lowered", "saturated" (-127) or a value.
+- A value is guessed from 13 samples already coded, and the one a distance field's steepness suggests, with weights that adapt while
+  coding. The guess's error is coded with adaptive bits chosen by the errors nearby. Samples of chunks in sections on the earlier sides are
+  used too, so sections are read in waves. Every section starts from what coding some made-up digs teaches (`Teach`, part of the format).
 - Neither position nor value is coded from the original rock, so a file can be read when the rock no longer matches.
 - Only + - * /, square root and floor of doubles are used, so that both games agree.
-- Check value: sum over the stored chunks of a hash of the original rock's samples. If it differs, there is one warning and the digs
-  are used as they are (each sample the lower of rock and dig).
-- Positions in a chunk are 16 x 16 x 16; "not lowered" in empty places costs about 0.002 bits.
+- Check value: sum of hashes of the original rock's samples in at most 512 chunks with samples, chosen by their place. If it differs, there
+  is one warning and the digs are used as they are (each sample the lower of rock and dig). Cubes that are gone aren't checked.
+- The same digs in any order give the same bytes. Different digs that happen to give the same field may not, if one of them is a huge one
+  that reaches into space where the recipe's bounds can't exclude rock: that space is marked gone as well.
+
+### Limits of the format
+
+Chunks are within 2^22 of the centre (67 000 km at 1 m; further digs do nothing). A section is at most 16 MB (nothing but noise makes 2.4), the
+tree at most 256 MB; the file's length is 64 bits. Nothing is held in one array of the file's size, but the sections and edits are all in
+memory. A tree has at most 2^31 chunks with samples (4 TB of memory, so never reached).
 
 ## When
 
 - Only digs whose picture and colliders are in use are saved.
-- Packing is in the background half a second after the last dig, and every 2 s while digging goes on. A save with newer digs
-  packs on the main thread (a known limit: up to 0.2 s with 200 digs seconds before). Which samples are lowered is remembered per
-  chunk, so only new chunks are compared with the rock; the stream itself is always coded anew.
+- Packing is in the background half a second after the last dig, and every 2 s while digging goes on. Only sections that were dug, or
+  touch what was dug, are coded again, on up to 4 threads (8 if a save waits for it). Packing needs no sampling of the rock, except
+  for the check value after loading, for chunks not yet looked at.
 - `OnSave` without new digs only looks whether the file is there (0.1 ms).
 - Missing, damaged or newer file, or a name that isn't one: undug, one warning, the name stays in the save. No exception.
 - While an asteroid with digs isn't ready and craft are near, the game's physics for craft is held back (`HoldVesselUnpack`, at most
@@ -48,6 +61,7 @@ counts and time; none if there are no files. Saves kept elsewhere (or zipped) by
 
 ## Limits
 
+- A huge rock's centre can be further away than the game gives a vessel physics (350 m), so the game doesn't unpack it. Not handled.
 - With a missing, damaged or newer file a craft parked in a tunnel is inside solid rock.
 - A save file copied to another game without the folder loads undug.
 - Digs that overlap into a sponge have much surface, so they are large: 5000 balls of 2 m in an 80 m rock make 859 kB.
@@ -74,18 +88,30 @@ at 0.005 rad/s. Test: 12 cycles of load and save, every second by the space cent
 
 ## Measured
 
-Unit test (80 m rock with 0.5 m voxels; 'big': 2 km radius recipe, 1 m voxels; Release, .NET 8):
+Unit test (80 m rock with 0.5 m voxels; 'big': 2 km radius recipe, 1 m voxels; Release, .NET 8, 24 threads). Before: one stream, full chunks.
 
-| | chunks | bytes | Deflate | target | pack first / again | read | put on rock |
+| | chunks | bytes before | bytes | Deflate | target | memory before | memory |
 |---|---|---|---|---|---|---|---|
-| undug | 0 | no file | | no file | | | |
-| 50 m tunnel, 100 capsules of 3 m | 32 | 7 199 | 12 095 | 15 KB | 22 / 2 ms | 2 ms | 20 ms |
-| room 20 m wide | 36 | 9 740 | 18 587 | | 26 / 3 | 3 | 23 |
-| 200 scattered digs of 3 m | 465 | 148 505 | 343 993 | 150 KB | 364 / 44 | 44 | 308 |
-| 5000 overlapping digs of 2 m | 674 | 858 585 | 1 304 542 | | 576 / 153 | 156 | 422 |
-| 200 m tunnel in a 2 km rock, 4 m | 50 | 8 772 | 15 226 | | 26 / 6 | 6 | 21 |
+| undug | 0 | no file | no file | | no file | 0 | 0 |
+| 50 m tunnel, 100 capsules of 3 m | 32 | 7 199 | 4 917 | 12 095 | 15 KB | 147 KB | 45 KB |
+| room 20 m wide | 36 | 9 740 | 6 921 | 18 587 | | 166 KB | 51 KB |
+| 200 scattered digs of 3 m | 465 | 148 505 | 144 246 | 343 993 | 150 KB | 2.1 MB | 0.74 MB |
+| 5000 overlapping digs of 2 m | 674 | 858 585 | 856 580 | 1 304 542 | | 3.1 MB | 2.0 MB |
+| 200 m tunnel in a 2 km rock, 4 m | 50 | 8 772 | 6 224 | 15 226 | | 230 KB | 62 KB |
 
-Memory: 4 KB per chunk for the dug samples as before, 0.6 KB per chunk for the packer, and the packed bytes.
+A ball dug from the middle of a noisy recipe rock, 1 m voxels:
+
+| ball's radius | chunks with samples | chunks gone | dig | memory | file | pack | read |
+|---|---|---|---|---|---|---|---|
+| 375 m | 11 609 | 48 323 | 0.46 s | 19.7 MB | 1.41 MB | 0.33 s | 0.39 s |
+| 750 m | 45 531 | 408 920 | 1.75 s | 79.3 MB | 5.37 MB | 0.80 s | 0.98 s |
+| 1500 m (rock of 2 km) | 182 198 | 3 361 191 | 7.1 s | 320 MB | 20.8 MB | 2.6 s | 3.6 s |
+
+Before, the last would have been 3.5 million chunks: 14.5 GB of samples and 2.1 GB in the packer (worked out). Twice the radius costs 4.0 times as much.
+The same 2 km rock removed entirely: 3 ms, 112 nodes, 0.3 MB, a file of 75 bytes. 3000 tunnels (80 m, 4 m radius) in a 1 km rock: 2.0 s,
+26 753 chunks, 43 MB, 7.6 MB in the file, read in 1.1 s.
+
+Measured before the format was cut into sections:
 
 In game, class F, identical in stock and Retooled: cave of 35 chunks and 200 digs of 3 m (361 chunks): 129 946 bytes, hash
 1E0810574F6EFC04 in both. Packed first 218 / 207 ms, again 82 / 80, read 79 / 77, put on the rock 135 / 125 (stock / Retooled).
@@ -96,4 +122,4 @@ Single loads. Stock outside wasn't measured (the trace test with the hold off wr
 
 ## Open
 
-- A save in the half second after digs packs on the main thread, above all if many new chunks were dug.
+- A save in the half second after digs packs on the main thread (accepted).
