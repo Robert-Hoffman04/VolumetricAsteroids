@@ -86,6 +86,7 @@ namespace VolumetricAsteroids
         private readonly HashSet<ChunkCoord> _anchors = new HashSet<ChunkCoord>();
         private readonly List<Collider> _stock = new List<Collider>();
         private MassShape _mass;
+        public MassShape Mass { get => _mass; set => _mass = value; }
         private Collider _template;
         private Transform _root;
         private int _layer, _step;
@@ -639,6 +640,21 @@ namespace VolumetricAsteroids
             if (_pose.Tracked) _pose.Shift(new Double3(offset.x, offset.y, offset.z));
         }
 
+        /// <summary>Moves the centre of mass within the rock: nothing of the rock moves, and every point keeps its velocity.</summary>
+        public void MoveCentre(Vector3 to)
+        {
+            Rigidbody a = Asteroid.rb;
+            Double3 by = D(to) - D(a.centerOfMass);
+            Vector3 v = a.velocity + Vector3.Cross(a.angularVelocity, Asteroid.transform.rotation * V(by));
+            a.centerOfMass = to;
+            a.velocity = v;
+            if (!_pose.Tracked) return;
+            _pose.MoveCentre(D(to) - D(_centre));
+            _centre = to;
+            _lastVelocity = v;
+        }
+        private Vector3 _centre;
+
         private Double3 FloatCentre(out Turn turn)
         {
             Transform t = Asteroid.transform;
@@ -678,7 +694,7 @@ namespace VolumetricAsteroids
                 if (Math.Abs(Quaternion.Dot(a.inertiaTensorRotation, axes)) < 0.99999f) a.inertiaTensorRotation = axes;
             }
             Double3 c = FloatCentre(out Turn q);
-            if (a.isKinematic || !_pose.Tracked) { _pose.Reset(c, q); _accel = _spinAccel = Vector3.zero; }
+            if (a.isKinematic || !_pose.Tracked) { _pose.Reset(c, q); _centre = a.centerOfMass; _accel = _spinAccel = Vector3.zero; }
             else _pose.See(c, q);
             ApplyPushes();
             Physics.SyncTransforms(); // the rock's own move, still pending, would undo the shells' and leave walls without velocity

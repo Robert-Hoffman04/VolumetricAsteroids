@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using UnityEngine;
 using VolumetricAsteroids.Core;
 
@@ -18,6 +19,8 @@ namespace VolumetricAsteroids
             public ShapeNode Resolved;
             public double Extent, Ms;
             public MassShape Mass;
+            public DugVolume Volume;
+            public double StartScale = 1;
             public EditTree Edits;         // what was saved, or null
             public DigPacker Packer;
             public DigBytes Bytes;           // the file, if it could be used
@@ -34,6 +37,13 @@ namespace VolumetricAsteroids
         private Material _made;
         private volatile Plan _plan;
         private MassShape _mass;
+        private DugVolume _volume;
+        private double _share = 1;                        // remaining part of the rock that the mass already includes
+        private RockMoments _rest, _restGoal;             // per unit volume; the first follows the second
+        private bool _restSet, _restMoving;
+        private Vector3 _centre, _centreGoal;
+        private bool _hasCentre, _hasGoal;
+        private string _startMass;                        // saved: null not known, pending, done
         private bool _destroyed;
         // saved
         private ConfigNode _saved;
@@ -65,6 +75,10 @@ namespace VolumetricAsteroids
         public double BuildMs { get; private set; }
         public double Extent { get; private set; }
         public Renderer StockRenderer => _stock;
+        public DugVolume Volume => _volume;
+        public double Share => _share;
+        public bool CentreSettled => !_hasGoal || (_centreGoal - part.CoMOffset).sqrMagnitude < 1e-8f;
+        public Vector3 CentreGoal => _centreGoal;
 
         public override void OnLoad(ConfigNode node)
         {
@@ -73,6 +87,14 @@ namespace VolumetricAsteroids
             if (digs != null) { _digs = digs; _folder = HighLogic.SaveFolder; }
             _unreadable = node.GetValue(UnreadableKey) ?? _unreadable;
             Read(node, "voxelSize", ref _voxel);
+            _startMass = node.GetValue("startMass") ?? _startMass;
+            if (node.HasValue("centreOfMass"))
+            {
+                // only full numbers give the same place in every load
+                string[] c = node.GetValue("centreOfMass").Split(',');
+                if (c.Length == 3 && Num(c[0], out _centre.x) && Num(c[1], out _centre.y) && Num(c[2], out _centre.z)) _hasCentre = true;
+                else _centre = Vector3.zero;
+            }
             // a rock that loads within unpacking range would unpack before its first Update
             if (_digs != null && HighLogic.LoadedSceneIsFlight && !NoHold) OrbitPhysicsManager.HoldVesselUnpack(3);
             Read(node, "shapeRadius", ref _radius);
@@ -83,9 +105,15 @@ namespace VolumetricAsteroids
             if (double.TryParse(n.GetValue(key), NumberStyles.Float, CultureInfo.InvariantCulture, out double d) && d > 0) v = d;
         }
 
+        private static bool Num(string s, out float f) =>
+            float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out f) && !float.IsNaN(f) && !float.IsInfinity(f);
+
         public override void OnSave(ConfigNode node)
         {
             try { UpdateDigs(); } catch (Exception e) { Debug.LogWarning("[VolumetricAsteroids] digs couldn't be saved: " + e.Message); }
+            if (_startMass != null) node.AddValue("startMass", _startMass);
+            if (_hasCentre)
+                node.AddValue("centreOfMass", string.Join(",", new[] { _centre.x, _centre.y, _centre.z }.Select(x => x.ToString("G9", CultureInfo.InvariantCulture)).ToArray()));
             if (_digs != null) node.AddValue(DigsKey, _digs);
             if (_unreadable != null) node.AddValue(UnreadableKey, _unreadable);
             if (_saved == null || !(_voxel > 0)) return;
@@ -191,9 +219,12 @@ namespace VolumetricAsteroids
         public override void OnStart(StartState state)
         {
             if (!HighLogic.LoadedSceneIsFlight) return;
+            if (_startMass == null) _startMass = HadMass() ? "done" : "pending";
+            if (_hasCentre) part.CoMOffset = _centre;
             if (TestCentre.HasValue) part.CoMOffset = TestCentre.Value;
             KeepCentre();
             TimingManager.FixedUpdateAdd(TimingManager.TimingStage.ObscenelyEarly, KeepCentre);
+            TimingManager.FixedUpdateAdd(TimingManager.TimingStage.Earlyish, MoveCentre);
             _phase = Phase.WaitForStock;
             _since = Time.realtimeSinceStartup;
             HoldCraft();
@@ -224,6 +255,61 @@ namespace VolumetricAsteroids
                 mass += p.physicsMass;
             }
             if (mass > 0) vessel.localCoM = vessel.vesselTransform.InverseTransformPoint(sum / mass);
+        }
+
+        // A rock from a save made without the mod keeps the mass that is saved there.
+        private bool HadMass()
+        {
+            if (_saved != null) return true;
+            ProtoPartSnapshot p = part.protoPartSnapshot;
+            if (p == null) return false;
+            foreach (ProtoPartModuleSnapshot m in p.modules)
+                if (m.moduleName == "ModuleAsteroidInfo" && double.TryParse(m.moduleValues.GetValue("massThreshold"), NumberStyles.Float, CultureInfo.InvariantCulture, out double t) && t > 0) return true;
+            return false;
+        }
+
+        // The game takes the part's mass from its own module in every frame.
+        private void ScaleMass(double factor)
+        {
+            var info = part.FindModuleImplementing<ModuleAsteroidInfo>();
+            if (info == null || factor == 1) return;
+            info.currentMassVal *= factor;
+            info.massThresholdVal *= factor;
+        }
+
+        private void TakeShare(EditTree edits)
+        {
+            double now = _volume.Remaining(edits);
+            ScaleMass(RockMass.Factor(_share, now));
+            _share = now;
+            AimAt(edits);
+        }
+
+        private void AimAt(EditTree edits)
+        {
+            _restGoal = _volume.Rest(edits).Unit;
+            if (!_restSet) { _rest = _restGoal; _restSet = true; }
+            _centreGoal = AsteroidCollision.V(_restGoal.Centre);
+            _hasGoal = _restMoving = true;
+        }
+
+        // A little in every step and only with physics: see docs/MASS.md.
+        private void MoveCentre()
+        {
+            if (!_hasGoal || vessel == null || vessel.packed || part.rb == null || part.rb.isKinematic || Collision == null || !Collision.Active || _phase != Phase.Shown) return;
+            float dt = Time.fixedDeltaTime;
+            if (part.CoMOffset != _centreGoal)
+            {
+                Vector3 to = AsteroidCollision.V(RockMass.StepCentre(AsteroidCollision.D(part.CoMOffset), AsteroidCollision.D(_centreGoal), dt));
+                Collision.MoveCentre(to);
+                part.CoMOffset = _centre = to;
+                _hasCentre = true;
+            }
+            if (!_restMoving) return;
+            _rest = _rest + (_restGoal - _rest) * Math.Min(1, dt * 0.5);
+            _restMoving = Math.Abs(_rest.XX - _restGoal.XX) + Math.Abs(_rest.YY - _restGoal.YY) + Math.Abs(_rest.ZZ - _restGoal.ZZ) > 1e-6 * (_restGoal.XX + _restGoal.YY + _restGoal.ZZ);
+            if (!_restMoving) _rest = _restGoal;
+            Collision.Mass = MassShape.Of(_rest);
         }
 
         private void Update()
@@ -272,12 +358,13 @@ namespace VolumetricAsteroids
             List<ShapeRecipe> all = Recipes.All;
             string digs = _digs;
             DigFolder folder = digs != null ? Folder(_folder) : null;
+            bool scale = _startMass == "pending";
             _phase = Phase.Building;
-            WorkQueue.Add(() => _plan = Make(digs, folder, saved, () => ShapeRecipe.Select(all, size, type, seed), v, tris, radius, voxel, seed));
+            WorkQueue.Add(() => _plan = Make(digs, folder, saved, () => ShapeRecipe.Select(all, size, type, seed), v, tris, radius, voxel, seed, scale));
         }
 
         // In the background.
-        private static Plan Make(string digs, DigFolder folder, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed)
+        private static Plan Make(string digs, DigFolder folder, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed, bool scale)
         {
             var plan = new Plan();
             try
@@ -322,6 +409,13 @@ namespace VolumetricAsteroids
                 }
                 else ShapeExtent.Heights(shape, plan.Extent, 1000, out s.LowestRadius, out s.HighestRadius);
                 plan.Mass = MassShape.Of(shape, plan.Extent);
+                plan.Volume = new DugVolume(field, plan.Extent);
+                plan.Volume.Removed(field.Edits);
+                if (scale && shape.Resolved.Get("name") != ShapeRecipe.Default.Name)
+                {
+                    Shape plain = ShapeRecipe.Default.Build(new ShapeContext { Radius = radius, Seed = seed, Stock = Stock });
+                    plan.StartScale = plan.Volume.Original.V / RockMoments.Of(plain, ShapeExtent.Outer(plain, radius)).V;
+                }
                 plan.Surface = s;
                 plan.Ms = watch.Elapsed.TotalMilliseconds;
             }
@@ -340,6 +434,9 @@ namespace VolumetricAsteroids
                 Debug.LogWarning("[VolumetricAsteroids] " + vessel.vesselName + " isn't the shape it was when dug; its digs are used as they are");
             if (plan.Edits != null) { _edits = plan.Edits; _bytes = plan.Bytes; _there = _folder; }
             _packer = plan.Packer;
+            // the saved mass already includes these digs
+            _volume = plan.Volume;
+            _share = _volume.Remaining(plan.Surface.Field.Edits);
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
             if (made) _made = m;
@@ -353,13 +450,19 @@ namespace VolumetricAsteroids
                 _voxel = Field.VoxelSize;
                 if (!(_radius > 0)) _radius = Math.Pow(part.GetComponentInChildren<PAsteroid>().volume / 4.1887902047863905, 1.0 / 3);
                 _ready = true;
+                if (_startMass == "pending") { ScaleMass(plan.StartScale); _startMass = "done"; }
             };
+            Surface.Measure = edits => plan.Volume.Removed(edits);
             Surface.Dug = edits =>
             {
+                TakeShare(edits);
                 _edits = edits;
                 _stale = true; _change++; _changed = Time.realtimeSinceStartup;
             };
             _mass = plan.Mass;
+            _restGoal = _rest = _volume.Original.Unit;
+            _restSet = true;
+            if (plan.Edits != null) { _restSet = false; AimAt(plan.Edits); _mass = MassShape.Of(_rest); }
             _phase = Phase.Surfacing;
         }
 
@@ -444,6 +547,7 @@ namespace VolumetricAsteroids
         {
             _destroyed = true;
             TimingManager.FixedUpdateRemove(TimingManager.TimingStage.ObscenelyEarly, KeepCentre);
+            TimingManager.FixedUpdateRemove(TimingManager.TimingStage.Earlyish, MoveCentre);
             if (_made != null) Destroy(_made);
         }
     }

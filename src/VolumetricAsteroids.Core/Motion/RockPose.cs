@@ -69,6 +69,9 @@ namespace VolumetricAsteroids.Core
         /// <summary>The world's origin moved: positions lose the offset.</summary>
         public void Shift(Double3 offset) { Centre -= offset; _seen -= offset; }
 
+        /// <summary>The centre of mass moved within the rock, which stays where it is.</summary>
+        public void MoveCentre(Double3 by) { Centre += Rotation * by; _seen += _seenTurn * by; }
+
         /// <summary>The float pose outside a physics step.</summary>
         public void See(Double3 centre, Turn rotation) { Take(centre, rotation, _seen, _seenTurn); }
 

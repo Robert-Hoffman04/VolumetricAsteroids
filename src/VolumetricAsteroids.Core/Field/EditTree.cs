@@ -20,6 +20,8 @@ namespace VolumetricAsteroids.Core
         private readonly sbyte[] _data;
         /// <summary>Of the original rock's samples; 0 if not known yet.</summary>
         internal ulong Check;
+        /// <summary>What digging took here; set and read by DugVolume alone.</summary>
+        internal RockMoments? Removed;
         public readonly int Leaves, Nodes;
         public readonly double Voids;
 

@@ -73,6 +73,8 @@ namespace VolumetricAsteroids
         public Action First, Swapped;
         /// <summary>Digs are in the picture and the colliders; the chunks they edited.</summary>
         public Action<EditTree> Dug;
+        /// <summary>In the background, before the dig is shown.</summary>
+        public Action<EditTree> Measure;
         public Action<Exception> Failed;
         public bool Ready { get; private set; }
 
@@ -218,6 +220,7 @@ namespace VolumetricAsteroids
                         foreach (IDigShape d in r.Digs) surface.Field.Dig(d, changed);
                         r.After = surface.Field.Edits;
                     }
+                    if (r.After != r.Before) Measure?.Invoke(r.After);
                     // a node also reads samples of those touching it
                     if (!changed.IsEmpty) have.RemoveWhere(k => changed.Touches(k.Level, k.Coord));
                     var wanted = new HashSet<LodKey>(new LodTree(surface.Field, extent, factor, eyes).Select());

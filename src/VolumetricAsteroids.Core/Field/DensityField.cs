@@ -224,7 +224,7 @@ namespace VolumetricAsteroids.Core
             return EditNode.Void;
         }
 
-        private void Original(ChunkCoord c, SampleBlock block, sbyte[] s)
+        internal void Original(ChunkCoord c, SampleBlock block, sbyte[] s)
         {
             block.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize);
             Shape.Evaluate(block);

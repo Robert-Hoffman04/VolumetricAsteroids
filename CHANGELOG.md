@@ -20,3 +20,4 @@
 - Digs are saved in small files of their own in the game's save folder; the save only names them. Unused ones are deleted when a game is loaded from the main menu. Saves move between stock KSP and Retooled if that folder goes with them (`docs/SAVING.md`).
 - A craft in a tunnel stays where it was over loads in KSP Retooled too.
 - Dug-out space costs almost nothing in memory and in files: both follow the dug walls, not the volume. Files of earlier development builds are not read.
+- Dug rock takes its share of mass and ore with it, and the centre of mass follows (`docs/MASS.md`). Recipes other than stock scale the starting mass by their volume.

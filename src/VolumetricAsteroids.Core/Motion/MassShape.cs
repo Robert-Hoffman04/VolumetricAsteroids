@@ -37,6 +37,22 @@ namespace VolumetricAsteroids.Core
             return Principal(a, count * step * step * step);
         }
 
+        /// <summary>About the rock's own centre of mass.</summary>
+        public static MassShape Of(RockMoments r)
+        {
+            RockMoments u = r.Unit;
+            double xx = u.XX - u.X * u.X, yy = u.YY - u.Y * u.Y, zz = u.ZZ - u.Z * u.Z, xy = u.XY - u.X * u.Y, xz = u.XZ - u.X * u.Z, yz = u.YZ - u.Y * u.Z;
+            return Principal(new[,] { { yy + zz, -xy, -xz }, { -xy, xx + zz, -yz }, { -xz, -yz, xx + yy } }, r.V);
+        }
+
+        /// <summary>False for a remainder so small that rounding spoiled it.</summary>
+        public static bool Possible(RockMoments r)
+        {
+            RockMoments u = r.Unit;
+            double xx = u.XX - u.X * u.X, yy = u.YY - u.Y * u.Y, zz = u.ZZ - u.Z * u.Z, xy = u.XY - u.X * u.Y, xz = u.XZ - u.X * u.Z, yz = u.YZ - u.Y * u.Z;
+            return xx > 0 && xx * yy > xy * xy && xx * (yy * zz - yz * yz) - xy * (xy * zz - yz * xz) + xz * (xy * yz - yy * xz) > 0;
+        }
+
         // Jacobi's method; the axes turn along.
         private static MassShape Principal(double[,] a, double volume)
         {
