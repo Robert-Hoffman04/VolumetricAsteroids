@@ -1,0 +1,144 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+
+namespace VolumetricAsteroids.Core
+{
+    /// <summary>
+    /// The asteroid's density: the shape, plus the chunks that digging has changed. Samples are signed bytes of signed distance,
+    /// full scale at 2 voxels, positive in rock. Only edited chunks are stored, so memory follows the dug volume.
+    /// Reading is safe from any thread while one thread digs.
+    /// </summary>
+    public sealed class DensityField
+    {
+        /// <summary>Sample value of a distance of one voxel.</summary>
+        public const double PerVoxel = 63.5;
+
+        // Arrays are never changed once stored; an edit replaces them.
+        private readonly ConcurrentDictionary<ChunkCoord, sbyte[]> _edited = new ConcurrentDictionary<ChunkCoord, sbyte[]>();
+
+        public Shape Shape { get; }
+        /// <summary>Edge of a voxel in metres; fixed for the asteroid's life.</summary>
+        public double VoxelSize { get; }
+        public int EditedChunkCount => _edited.Count;
+        public double ChunkSize => VoxelSize * ChunkCoord.Size;
+
+        public DensityField(Shape shape, double voxelSize)
+        {
+            if (!(voxelSize > 0)) throw new ArgumentOutOfRangeException(nameof(voxelSize));
+            Shape = shape; VoxelSize = voxelSize;
+        }
+
+        public static sbyte Quantise(double distance, double voxel)
+        {
+            double v = Math.Floor(distance / voxel * PerVoxel + 0.5);
+            return v >= 127 ? (sbyte)127 : v <= -127 ? (sbyte)-127 : (sbyte)v;
+        }
+
+        public ChunkCoord ChunkAt(Double3 p)
+        {
+            double s = ChunkSize;
+            return new ChunkCoord((int)Math.Floor(p.X / s), (int)Math.Floor(p.Y / s), (int)Math.Floor(p.Z / s));
+        }
+
+        /// <summary>Fills n x n x n samples starting at a sample index, x fastest.</summary>
+        public void Sample(int ox, int oy, int oz, int n, SampleBlock scratch, sbyte[] result)
+        {
+            scratch.SetGrid(ox, oy, oz, n, VoxelSize);
+            Shape.Evaluate(scratch);
+            int count = n * n * n;
+            for (int i = 0; i < count; i++) result[i] = Quantise(scratch.D[i], VoxelSize);
+            if (_edited.IsEmpty) return;
+            ChunkCoord lo = ChunkCoord.FromCell(ox, oy, oz), hi = ChunkCoord.FromCell(ox + n - 1, oy + n - 1, oz + n - 1);
+            for (int cz = lo.Z; cz <= hi.Z; cz++)
+                for (int cy = lo.Y; cy <= hi.Y; cy++)
+                    for (int cx = lo.X; cx <= hi.X; cx++)
+                    {
+                        if (!_edited.TryGetValue(new ChunkCoord(cx, cy, cz), out sbyte[] e)) continue;
+                        int bx = cx << 4, by = cy << 4, bz = cz << 4;
+                        for (int z = Math.Max(oz, bz); z < Math.Min(oz + n, bz + 16); z++)
+                            for (int y = Math.Max(oy, by); y < Math.Min(oy + n, by + 16); y++)
+                                for (int x = Math.Max(ox, bx); x < Math.Min(ox + n, bx + 16); x++)
+                                    result[((z - oz) * n + y - oy) * n + x - ox] = e[(((z - bz) << 4) + y - by) * 16 + x - bx];
+                    }
+        }
+
+        /// <summary>False if the chunk certainly has no surface. Cheap: nothing is sampled.</summary>
+        public bool MayHaveSurface(ChunkCoord c)
+        {
+            if (!_edited.IsEmpty)
+                for (int z = -1; z <= 1; z++)
+                    for (int y = -1; y <= 1; y++)
+                        for (int x = -1; x <= 1; x++)
+                            if (_edited.ContainsKey(new ChunkCoord(c.X + x, c.Y + y, c.Z + z))) return true;
+            double half = ChunkSize * 0.5, q = VoxelSize / PerVoxel;
+            var center = new Double3(c.X * ChunkSize + half, c.Y * ChunkSize + half, c.Z * ChunkSize + half);
+            // samples from -1 to 16 reach one voxel beyond the cube
+            Interval i = Shape.Bound(center, (half + VoxelSize) * 1.7320508075688772 * 1.000001);
+            return i.Lo <= q && i.Hi >= -q;
+        }
+
+        /// <summary>
+        /// Removes a volume. Returns the chunks whose surface may have changed. Cost follows the dug volume. Digging only lowers
+        /// samples, so the order of digs doesn't matter.
+        /// </summary>
+        public HashSet<ChunkCoord> Dig(IDigShape dig)
+        {
+            var changed = new HashSet<ChunkCoord>();
+            var block = new SampleBlock();
+            dig.Box(out Double3 min, out Double3 max);
+            // a sample is lowered up to 2 voxels outside the volume
+            double pad = 2 * VoxelSize, s = ChunkSize;
+            ChunkCoord lo = ChunkAt(min - new Double3(pad, pad, pad)), hi = ChunkAt(max + new Double3(pad, pad, pad));
+            for (int cz = lo.Z; cz <= hi.Z; cz++)
+                for (int cy = lo.Y; cy <= hi.Y; cy++)
+                    for (int cx = lo.X; cx <= hi.X; cx++)
+                    {
+                        var c = new ChunkCoord(cx, cy, cz);
+                        var center = new Double3((cx + 0.5) * s, (cy + 0.5) * s, (cz + 0.5) * s);
+                        if (dig.UpperBound(center, s * 0.8660254037844387) < -pad) continue;
+                        DigChunk(c, dig, block, changed);
+                    }
+            return changed;
+        }
+
+        private void DigChunk(ChunkCoord c, IDigShape dig, SampleBlock block, HashSet<ChunkCoord> changed)
+        {
+            const int n = ChunkCoord.Size;
+            int ox = c.X * n, oy = c.Y * n, oz = c.Z * n;
+            var samples = new sbyte[n * n * n];
+            Sample(ox, oy, oz, n, block, samples);
+            int x0 = n, y0 = n, z0 = n, x1 = -1, y1 = -1, z1 = -1;
+            for (int z = 0, p = 0; z < n; z++)
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++, p++)
+                    {
+                        sbyte v = Quantise(-dig.Evaluate(new Double3(((double)ox + x) * VoxelSize, ((double)oy + y) * VoxelSize, ((double)oz + z) * VoxelSize)), VoxelSize);
+                        if (v >= samples[p]) continue;
+                        samples[p] = v;
+                        x0 = Math.Min(x0, x); y0 = Math.Min(y0, y); z0 = Math.Min(z0, z);
+                        x1 = Math.Max(x1, x); y1 = Math.Max(y1, y); z1 = Math.Max(z1, z);
+                    }
+            if (x1 < 0) return;
+            _edited[c] = samples;
+            // A chunk reads samples from -1 to 16, so an edit on a face also reaches the neighbour across it.
+            for (int z = z0 == 0 ? -1 : 0; z <= (z1 == n - 1 ? 1 : 0); z++)
+                for (int y = y0 == 0 ? -1 : 0; y <= (y1 == n - 1 ? 1 : 0); y++)
+                    for (int x = x0 == 0 ? -1 : 0; x <= (x1 == n - 1 ? 1 : 0); x++)
+                        changed.Add(new ChunkCoord(c.X + x, c.Y + y, c.Z + z));
+        }
+
+        /// <summary>Density in metres at a point, interpolated from the samples. Clamped to 2 voxels.</summary>
+        public double Evaluate(Double3 p)
+        {
+            double gx = p.X / VoxelSize, gy = p.Y / VoxelSize, gz = p.Z / VoxelSize;
+            int x = (int)Math.Floor(gx), y = (int)Math.Floor(gy), z = (int)Math.Floor(gz);
+            var s = new sbyte[8];
+            Sample(x, y, z, 2, new SampleBlock(), s);
+            double u = gx - x, v = gy - y, w = gz - z, sum = 0;
+            for (int i = 0; i < 8; i++)
+                sum += s[i] * ((i & 1) == 0 ? 1 - u : u) * ((i & 2) == 0 ? 1 - v : v) * ((i & 4) == 0 ? 1 - w : w);
+            return sum / PerVoxel * VoxelSize;
+        }
+    }
+}

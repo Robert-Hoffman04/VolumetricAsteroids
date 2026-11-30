@@ -1,0 +1,126 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+
+namespace VolumetricAsteroids.Core
+{
+    /// <summary>A VOLUMETRIC_ASTEROID_SHAPE: which asteroids it is for, and an ordered list of density operations.</summary>
+    public sealed class ShapeRecipe
+    {
+        public const string NodeName = "VOLUMETRIC_ASTEROID_SHAPE";
+
+        private readonly HashSet<string> _classes, _types; // null = any
+        private readonly List<ShapeNode> _operations;
+
+        public string Name { get; }
+        public double Weight { get; }
+
+        private ShapeRecipe(string name, double weight, HashSet<string> classes, HashSet<string> types, List<ShapeNode> operations)
+        {
+            Name = name; Weight = weight; _classes = classes; _types = types; _operations = operations;
+        }
+
+        /// <summary>The close approximation of the game's own shape, used when no other recipe applies.</summary>
+        public static ShapeRecipe Default { get; } =
+            new ShapeRecipe("stock", 1, null, null, new List<ShapeNode> { new ShapeNode("OP").Add("type", "stock") });
+
+        public static ShapeRecipe Parse(ShapeNode node)
+        {
+            string name = node.Get("name");
+            if (string.IsNullOrEmpty(name)) throw new ShapeException("a shape recipe has no name");
+            string where = "shape '" + name + "'";
+            double weight = 1;
+            foreach (var v in node.Values)
+                switch (v.Key)
+                {
+                    case "name": case "classes": case "types": break;
+                    case "weight":
+                        if (!double.TryParse(v.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out weight) || !(weight >= 0) || double.IsInfinity(weight))
+                            throw new ShapeException(where + ": weight must be 0 or more");
+                        break;
+                    default: throw new ShapeException(where + ": unknown parameter '" + v.Key + "'");
+                }
+            foreach (ShapeNode n in node.Nodes)
+                if (n.Name != "OP") throw new ShapeException(where + ": unknown node '" + n.Name + "'");
+            if (node.Nodes.Count == 0) throw new ShapeException(where + " has no operations");
+            HashSet<string> types = Set(node.Get("types"));
+            if (types != null)
+                foreach (string t in types)
+                    if (t != "primary" && t != "secondary") throw new ShapeException(where + ": unknown type '" + t + "' (primary, secondary)");
+            return new ShapeRecipe(name, weight, Set(node.Get("classes")), types, node.Nodes.ToList());
+        }
+
+        private static HashSet<string> Set(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return null;
+            var set = new HashSet<string>(s.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0));
+            return set.Count == 0 ? null : set;
+        }
+
+        public bool AppliesTo(string sizeClass, string type) =>
+            (_classes == null || _classes.Contains(sizeClass)) && (_types == null || _types.Contains(type));
+
+        /// <summary>
+        /// Picks a recipe by class, type ("primary" or "secondary"), weight and seed. The order of the list doesn't matter.
+        /// </summary>
+        public static ShapeRecipe Select(IEnumerable<ShapeRecipe> recipes, string sizeClass, string type, long seed)
+        {
+            List<ShapeRecipe> fit = recipes.Where(r => r.Weight > 0 && r.AppliesTo(sizeClass, type)).OrderBy(r => r.Name, StringComparer.Ordinal).ToList();
+            double total = fit.Sum(r => r.Weight), pick = Rng.For(seed, -1, "recipe").NextDouble() * total;
+            foreach (ShapeRecipe r in fit) { pick -= r.Weight; if (pick < 0) return r; }
+            return fit.Count > 0 ? fit[fit.Count - 1] : Default;
+        }
+
+        /// <summary>Draws the random values and builds the shape.</summary>
+        public Shape Build(ShapeContext context)
+        {
+            if (!(context.Radius > 0)) throw new ShapeException("shape '" + Name + "': the asteroid has no radius");
+            var ops = new List<DensityOperation>();
+            var resolved = new ShapeNode(NodeName).Add("name", Name);
+            for (int i = 0; i < _operations.Count; i++)
+            {
+                ShapeNode n = _operations[i];
+                string type = n.Get("type"), where = "shape '" + Name + "', operation " + (i + 1) + " (" + (type ?? "no type") + ")";
+                var factory = ShapeOperations.Find(type) ?? throw new ShapeException(where + ": unknown operation type");
+                if (n.Nodes.Count > 0) throw new ShapeException(where + ": unknown node '" + n.Nodes[0].Name + "'");
+                var args = new OperationArgs(n, i, where, context, ops);
+                DensityOperation op = factory(args);
+                args.CheckAllUsed();
+                if (i == 0 && (!(op is SourceOperation) || (n.Get("combine") ?? "union").Trim() != "union"))
+                    throw new ShapeException(where + ": the first operation must be a source that is added");
+                ops.Add(op);
+                resolved.Add(args.Resolved);
+            }
+            return new Shape(ops.ToArray(), resolved);
+        }
+    }
+
+    /// <summary>A built shape: density at any position, computed on demand and never stored.</summary>
+    public sealed class Shape
+    {
+        private readonly DensityOperation[] _ops;
+
+        /// <summary>The recipe with every random value fixed; building it again with the same seed gives the same shape.</summary>
+        public ShapeNode Resolved { get; }
+
+        internal Shape(DensityOperation[] ops, ShapeNode resolved) { _ops = ops; Resolved = resolved; }
+
+        public void Evaluate(SampleBlock block) { foreach (DensityOperation o in _ops) o.Apply(block); }
+
+        public double Evaluate(Double3 p)
+        {
+            var b = new SampleBlock();
+            b.SetPoint(p);
+            Evaluate(b);
+            return b.D[0];
+        }
+
+        public Interval Bound(Double3 center, double radius)
+        {
+            var d = new Interval(DensityOperation.Empty, DensityOperation.Empty);
+            foreach (DensityOperation o in _ops) d = o.Bound(d, center, radius);
+            return d;
+        }
+    }
+}
