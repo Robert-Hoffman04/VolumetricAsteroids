@@ -98,10 +98,10 @@ namespace VolumetricAsteroids.Core
         public static Interval Apply(CombineMode mode, Interval d, Interval s, double blend)
         {
             if (mode == CombineMode.Subtract) s = new Interval(-s.Hi, -s.Lo);
-            double q = blend / 4; // the most a blend can change a value
+            // blends too rise with both values
             return mode == CombineMode.Union
-                ? new Interval(Math.Max(d.Lo, s.Lo), Math.Max(d.Hi, s.Hi) + q)
-                : new Interval(Math.Min(d.Lo, s.Lo) - q, Math.Min(d.Hi, s.Hi));
+                ? new Interval(Max(d.Lo, s.Lo, blend), Max(d.Hi, s.Hi, blend))
+                : new Interval(Min(d.Lo, s.Lo, blend), Min(d.Hi, s.Hi, blend));
         }
     }
 }

@@ -58,6 +58,10 @@ namespace VolumetricAsteroids.Core
             return set.Count == 0 ? null : set;
         }
 
+        /// <summary>Names of the height maps that the recipe uses.</summary>
+        public IEnumerable<string> HeightMaps =>
+            _operations.Where(o => o.Get("type") == "heightmap" && o.Get("map") != null).Select(o => o.Get("map").Trim());
+
         public bool AppliesTo(string sizeClass, string type) =>
             (_classes == null || _classes.Contains(sizeClass)) && (_types == null || _types.Contains(type));
 
@@ -87,7 +91,7 @@ namespace VolumetricAsteroids.Core
                 var args = new OperationArgs(n, i, where, context, ops);
                 DensityOperation op = factory(args);
                 args.CheckAllUsed();
-                if (i == 0 && (!(op is SourceOperation) || (n.Get("combine") ?? "union").Trim() != "union"))
+                if (i == 0 && !(op is SourceOperation first && first.CanBeFirst))
                     throw new ShapeException(where + ": the first operation must be a source that is added");
                 ops.Add(op);
                 resolved.Add(args.Resolved);
@@ -106,7 +110,27 @@ namespace VolumetricAsteroids.Core
 
         internal Shape(DensityOperation[] ops, ShapeNode resolved) { _ops = ops; Resolved = resolved; }
 
-        public void Evaluate(SampleBlock block) { foreach (DensityOperation o in _ops) o.Apply(block); }
+        public void Evaluate(SampleBlock block) => Run(_ops, block);
+
+        internal static void Run(DensityOperation[] ops, SampleBlock block)
+        {
+            for (int i = Start(ops); i < ops.Length; i++) ops[i].Apply(block);
+        }
+
+        internal static Interval Run(DensityOperation[] ops, Double3 center, double radius)
+        {
+            var d = new Interval(DensityOperation.Empty, DensityOperation.Empty);
+            for (int i = Start(ops); i < ops.Length; i++) d = ops[i].Bound(d, center, radius);
+            return d;
+        }
+
+        // the last bend evaluates everything before it by itself
+        private static int Start(DensityOperation[] ops)
+        {
+            int i = ops.Length - 1;
+            while (i > 0 && !(ops[i] is DomainOperation)) i--;
+            return Math.Max(i, 0);
+        }
 
         public double Evaluate(Double3 p)
         {
@@ -116,11 +140,6 @@ namespace VolumetricAsteroids.Core
             return b.D[0];
         }
 
-        public Interval Bound(Double3 center, double radius)
-        {
-            var d = new Interval(DensityOperation.Empty, DensityOperation.Empty);
-            foreach (DensityOperation o in _ops) d = o.Bound(d, center, radius);
-            return d;
-        }
+        public Interval Bound(Double3 center, double radius) => Run(_ops, center, radius);
     }
 }

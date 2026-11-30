@@ -38,6 +38,27 @@ namespace VolumetricAsteroids.Core
             return n > 1 ? 1 : n < -1 ? -1 : n;
         }
 
+        /// <summary>Upper bound of the gradient length of <see cref="Cellular"/>.</summary>
+        public const double CellularSlope = 2;
+
+        /// <summary>Round bumps around scattered points: 1 at a point, -1 a whole cell or more from every point.</summary>
+        public static double Cellular(double x, double y, double z, ulong seed)
+        {
+            double fx = Math.Floor(x), fy = Math.Floor(y), fz = Math.Floor(z);
+            long i = (long)fx, j = (long)fy, k = (long)fz;
+            x -= fx; y -= fy; z -= fz;
+            double best = 1; // a point beyond the 27 cells is at least 1 away, so the limit leaves no steps
+            for (int c = 0; c < 27; c++)
+            {
+                int a = c % 3 - 1, b = c / 3 % 3 - 1, d = c / 9 - 1;
+                ulong h = unchecked(Rng.Mix(Rng.Mix(Rng.Mix(seed ^ (ulong)(i + a)) + (ulong)(j + b)) + (ulong)(k + d)));
+                const double to = 1.0 / (1 << 21);
+                double px = a + (h & 0x1FFFFF) * to - x, py = b + ((h >> 21) & 0x1FFFFF) * to - y, pz = d + ((h >> 42) & 0x1FFFFF) * to - z;
+                best = Math.Min(best, px * px + py * py + pz * pz);
+            }
+            return 1 - 2 * Math.Sqrt(best);
+        }
+
         private static double Corner(long i, long j, long k, double x, double y, double z, ulong seed)
         {
             double t = 0.5 - x * x - y * y - z * z;

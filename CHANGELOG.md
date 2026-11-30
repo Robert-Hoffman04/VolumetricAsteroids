@@ -21,3 +21,4 @@
 - A craft in a tunnel stays where it was over loads in KSP Retooled too.
 - Dug-out space costs almost nothing in memory and in files: both follow the dug walls, not the volume. Files of earlier development builds are not read.
 - Dug rock takes its share of mass and ore with it, and the centre of mass follows (`docs/MASS.md`). Recipes other than stock scale the starting mass by their volume.
+- All shape operations of the plan for recipe writers: capsule and height map sources, cellular noise, warp, terracing, caves, tunnels and voids, and scale, rotation and offset for each (`docs/SHAPES.md`). The default shape is unchanged.

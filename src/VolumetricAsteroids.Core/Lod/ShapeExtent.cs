@@ -15,7 +15,12 @@ namespace VolumetricAsteroids.Core
                 for (int i = 0; i < 8; i++)
                     Visit(shape, new Double3((i & 1) == 0 ? -r : r, (i & 2) == 0 ? -r : r, (i & 4) == 0 ? -r : r), r, hint / 32, ref found);
                 if (found == 0) throw new ShapeException("the shape is empty");
-                if (found < 2 * r) return found;
+                if (found >= 2 * r) continue;
+                // pieces further out, up to 64 times the size; costs little where bounds show there is nothing
+                double all = found, far = r * 32;
+                for (int i = 0; i < 8; i++)
+                    Visit(shape, new Double3((i & 1) == 0 ? -far : far, (i & 2) == 0 ? -far : far, (i & 4) == 0 ? -far : far), far, hint / 32, ref all);
+                return all;
             }
             throw new ShapeException("the shape has no outer surface");
         }

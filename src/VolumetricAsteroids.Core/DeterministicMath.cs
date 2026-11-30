@@ -57,6 +57,22 @@ namespace VolumetricAsteroids.Core
             return sum;
         }
 
+        /// <summary>In radians.</summary>
+        public static double Atan2(double y, double x)
+        {
+            const double pi = 3.14159265358979323846;
+            double ax = Math.Abs(x), ay = Math.Abs(y);
+            if (ax == 0 && ay == 0) return 0;
+            double t = ax > ay ? ay / ax : ax / ay;
+            for (int i = 0; i < 3; i++) t = t / (1 + Math.Sqrt(1 + t * t)); // halves the angle
+            double t2 = t * t, term = t, sum = t;
+            for (int k = 1; k < 12; k++) { term *= -t2; sum += term / (2 * k + 1); }
+            sum *= 8;
+            if (ax <= ay) sum = pi / 2 - sum;
+            if (x < 0) sum = pi - sum;
+            return y < 0 ? -sum : sum;
+        }
+
         public static double Cos(double degrees) => Sin(degrees + 90);
     }
 }

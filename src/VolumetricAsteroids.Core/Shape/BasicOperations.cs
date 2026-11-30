@@ -5,47 +5,52 @@ namespace VolumetricAsteroids.Core
     /// <summary>Base of shapes that are combined with what came before, with their own offset, rotation and scale.</summary>
     public abstract class SourceOperation : DensityOperation
     {
-        private readonly CombineMode _mode;
         private readonly double _blend, _scale;
-        private readonly Double3 _offset, _rx, _ry, _rz; // rows of the inverse rotation
+        private readonly Placement _place;
+        [ThreadStatic] private static double[] _result;
 
-        protected SourceOperation(OperationArgs args)
+        public CombineMode Mode { get; }
+        /// <summary>Whether a recipe can start with this: it adds rock, and has an end.</summary>
+        public virtual bool CanBeFirst => Mode == CombineMode.Union;
+
+        protected SourceOperation(OperationArgs args, CombineMode mode = CombineMode.Union)
         {
-            _mode = args.CombineMode();
+            Mode = args.CombineMode(mode);
             _blend = args.Length("blend", 0);
-            _scale = args.Number("scale", 1);
-            if (!(_scale > 0)) throw args.Error("scale must be greater than 0");
             if (_blend < 0) throw args.Error("blend can't be negative");
-            _offset = args.Lengths("offset", new Double3(0, 0, 0));
-            Double3 e = args.Vector("rotation", new Double3(0, 0, 0));
-            double sx = DeterministicMath.Sin(e.X), cx = DeterministicMath.Cos(e.X), sy = DeterministicMath.Sin(e.Y),
-                cy = DeterministicMath.Cos(e.Y), sz = DeterministicMath.Sin(e.Z), cz = DeterministicMath.Cos(e.Z);
-            // columns of Rz*Ry*Rx are the rows of its inverse
-            _rx = new Double3(cz * cy, sz * cy, -sy);
-            _ry = new Double3(cz * sy * sx - sz * cx, sz * sy * sx + cz * cx, cy * sx);
-            _rz = new Double3(cz * sy * cx + sz * sx, sz * sy * cx - cz * sx, cy * cx);
+            _place = new Placement(args);
+            _scale = _place.Scale;
         }
 
         /// <summary>Density of the unscaled, unrotated shape at a point.</summary>
         protected abstract double Evaluate(Double3 p);
         protected abstract Interval EvaluateBound(Double3 center, double radius);
 
-        private Double3 ToLocal(Double3 p)
+        protected Double3 ToLocal(Double3 p) => _place.ToLocal(p);
+
+        /// <summary>
+        /// Densities of the unscaled, unrotated shape at all of a block's samples, which are in the given sphere of its own space. An
+        /// override may leave out what can't matter there, but must give exactly what <see cref="Evaluate"/> gives.
+        /// </summary>
+        protected virtual void EvaluateBlock(SampleBlock b, Double3 center, double radius, double[] result)
         {
-            p = (p - _offset) * (1 / _scale);
-            return new Double3(Double3.Dot(p, _rx), Double3.Dot(p, _ry), Double3.Dot(p, _rz));
+            for (int i = 0; i < b.Count; i++) result[i] = Evaluate(ToLocal(new Double3(b.X[i], b.Y[i], b.Z[i])));
         }
 
         public override void Apply(SampleBlock b)
         {
-            for (int i = 0; i < b.Count; i++)
-                b.D[i] = Combine.Apply(_mode, b.D[i], Evaluate(ToLocal(new Double3(b.X[i], b.Y[i], b.Z[i]))) * _scale, _blend);
+            // taken while in use, in case an operation evaluates others
+            double[] r = _result != null && _result.Length >= b.Count ? _result : new double[b.Count];
+            _result = null;
+            EvaluateBlock(b, ToLocal(b.Center), b.Radius / _scale, r);
+            for (int i = 0; i < b.Count; i++) b.D[i] = Combine.Apply(Mode, b.D[i], r[i] * _scale, _blend);
+            _result = r;
         }
 
         public override Interval Bound(Interval incoming, Double3 center, double radius)
         {
             Interval s = EvaluateBound(ToLocal(center), radius / _scale);
-            return Combine.Apply(_mode, incoming, new Interval(s.Lo * _scale, s.Hi * _scale), _blend);
+            return Combine.Apply(Mode, incoming, new Interval(s.Lo * _scale, s.Hi * _scale), _blend);
         }
     }
 
@@ -106,61 +111,120 @@ namespace VolumetricAsteroids.Core
         }
     }
 
-    /// <summary>Adds layered noise to the density.</summary>
-    public sealed class NoiseOperation : DensityOperation
+    /// <summary>Straight along Y with round ends.</summary>
+    public sealed class CapsuleOperation : SourceOperation
     {
-        private readonly bool _ridged;
-        private readonly double _amplitude, _frequency, _lacunarity, _gain, _norm, _slope;
-        private readonly int _octaves;
+        private readonly double _radius, _half;
+        public CapsuleOperation(OperationArgs args) : base(args)
+        {
+            _radius = args.Length("radius", 0.5 * args.Radius);
+            double length = args.Length("length", args.Radius);
+            if (!(_radius > 0)) throw args.Error("radius must be greater than 0");
+            if (length < 0) throw args.Error("length can't be negative");
+            _half = length * 0.5;
+        }
+        protected override double Evaluate(Double3 p)
+        {
+            double y = Math.Max(0, Math.Abs(p.Y) - _half);
+            return _radius - Math.Sqrt(p.X * p.X + y * y + p.Z * p.Z);
+        }
+        protected override Interval EvaluateBound(Double3 c, double r) => Interval.Around(Evaluate(c), r);
+    }
+
+    /// <summary>Layers of noise as a recipe describes them.</summary>
+    public sealed class NoiseLayers
+    {
+        private enum Kind { Simplex, Ridged, Cellular }
+        private readonly Kind _kind;
+        private readonly double _lacunarity, _gain, _norm;
         private readonly ulong[] _seeds;
 
-        public NoiseOperation(OperationArgs args)
+        /// <summary>Of the first layer, per metre.</summary>
+        public double Frequency { get; }
+        /// <summary>The most the value changes per metre.</summary>
+        public double Slope { get; }
+
+        /// <summary>Several fields with the same settings, this one first; each has random numbers of its own.</summary>
+        internal NoiseLayers(OperationArgs args, string key, double amplitude, int fields, out NoiseLayers[] all)
         {
             string kind = args.Text("kind", "simplex");
-            if (kind != "simplex" && kind != "ridged") throw args.Error("unknown noise kind '" + kind + "' (simplex, ridged)");
-            _ridged = kind == "ridged";
-            _amplitude = args.Length("amplitude", null);
+            switch (kind)
+            {
+                case "simplex": _kind = Kind.Simplex; break;
+                case "ridged": _kind = Kind.Ridged; break;
+                case "cellular": _kind = Kind.Cellular; break;
+                default: throw args.Error("unknown noise kind '" + kind + "' (simplex, ridged, cellular)");
+            }
             double wavelength = args.Length("wavelength", null);
             if (!(wavelength > 0)) throw args.Error("wavelength must be greater than 0");
-            _octaves = args.Integer("octaves", 1);
-            if (_octaves < 1 || _octaves > 16) throw args.Error("octaves must be 1 to 16");
+            int octaves = args.Integer("octaves", 1);
+            if (octaves < 1 || octaves > 16) throw args.Error("octaves must be 1 to 16");
             _lacunarity = args.Number("lacunarity", 2);
             _gain = args.Number("gain", 0.5);
             if (!(_lacunarity > 0) || !(_gain > 0)) throw args.Error("lacunarity and gain must be greater than 0");
-            _frequency = 1 / wavelength;
-            Rng rng = args.Random("noise");
-            _seeds = new ulong[_octaves];
-            double a = 1, f = _frequency, sum = 0, slope = 0;
-            for (int o = 0; o < _octaves; o++)
+            Frequency = 1 / wavelength;
+            Rng rng = args.Random(key);
+            _seeds = new ulong[octaves];
+            double a = 1, f = Frequency, sum = 0, slope = 0;
+            double per = _kind == Kind.Simplex ? Noise.SimplexSlope : _kind == Kind.Ridged ? Noise.SimplexSlope * 2 : Noise.CellularSlope;
+            for (int o = 0; o < octaves; o++)
             {
                 _seeds[o] = rng.NextUInt64();
-                sum += a; slope += a * f * Noise.SimplexSlope * (_ridged ? 2 : 1);
+                sum += a; slope += a * f * per;
                 a *= _gain; f *= _lacunarity;
             }
-            _norm = _amplitude / sum;
-            _slope = Math.Abs(_norm) * slope;
+            _norm = amplitude / sum;
+            Slope = Math.Abs(_norm) * slope;
+            if (double.IsNaN(Slope) || double.IsInfinity(Slope)) throw args.Error("the noise is too fine");
+            all = new NoiseLayers[fields];
+            all[0] = this;
+            for (int i = 1; i < fields; i++) all[i] = new NoiseLayers(this, rng);
         }
 
-        private double Value(double x, double y, double z)
+        private NoiseLayers(NoiseLayers like, Rng rng)
         {
-            double a = _norm, f = _frequency, n = 0;
-            for (int o = 0; o < _octaves; o++)
+            _kind = like._kind; _lacunarity = like._lacunarity; _gain = like._gain; _norm = like._norm; Frequency = like.Frequency; Slope = like.Slope;
+            _seeds = new ulong[like._seeds.Length];
+            for (int o = 0; o < _seeds.Length; o++) _seeds[o] = rng.NextUInt64();
+        }
+
+        public double Value(Double3 p)
+        {
+            double a = _norm, f = Frequency, n = 0;
+            for (int o = 0; o < _seeds.Length; o++)
             {
-                double v = Noise.Simplex(x * f, y * f, z * f, _seeds[o]);
-                n += a * (_ridged ? 1 - 2 * Math.Abs(v) : v);
+                double v = _kind == Kind.Cellular ? Noise.Cellular(p.X * f, p.Y * f, p.Z * f, _seeds[o]) : Noise.Simplex(p.X * f, p.Y * f, p.Z * f, _seeds[o]);
+                n += a * (_kind == Kind.Ridged ? 1 - 2 * Math.Abs(v) : v);
                 a *= _gain; f *= _lacunarity;
             }
             return n;
         }
+    }
+
+    /// <summary>Adds layered noise to the density.</summary>
+    public sealed class NoiseOperation : DensityOperation
+    {
+        private readonly double _amplitude;
+        private readonly NoiseLayers _noise;
+        private readonly Placement _place;
+
+        public NoiseOperation(OperationArgs args)
+        {
+            _amplitude = args.Length("amplitude", null);
+            _noise = new NoiseLayers(args, "noise", _amplitude, 1, out _);
+            _place = new Placement(args);
+        }
+
+        private double Value(Double3 p) => _noise.Value(_place.IsIdentity ? p : _place.ToLocal(p));
 
         public override void Apply(SampleBlock b)
         {
-            for (int i = 0; i < b.Count; i++) b.D[i] += Value(b.X[i], b.Y[i], b.Z[i]);
+            for (int i = 0; i < b.Count; i++) b.D[i] += Value(new Double3(b.X[i], b.Y[i], b.Z[i]));
         }
 
         public override Interval Bound(Interval d, Double3 c, double r)
         {
-            double n = Value(c.X, c.Y, c.Z), s = _slope * r, m = Math.Abs(_amplitude);
+            double n = Value(c), s = _noise.Slope / _place.Scale * r, m = Math.Abs(_amplitude);
             return new Interval(d.Lo + Math.Max(-m, n - s), d.Hi + Math.Min(m, n + s));
         }
     }
@@ -177,8 +241,7 @@ namespace VolumetricAsteroids.Core
 
         public CraterOperation(OperationArgs args)
         {
-            int count = args.Integer("count", null);
-            if (count < 0) throw args.Error("count can't be negative");
+            int count = args.Count("count", 10000);
             ValueRange radius = args.LengthRange("radius", null);
             double depth = args.Number("depth", 0.4); // of the radius
             if (!(radius.Lo > 0)) throw args.Error("radius must be greater than 0");
@@ -186,14 +249,17 @@ namespace VolumetricAsteroids.Core
             if (args.CombineMode(Core.CombineMode.Subtract) != Core.CombineMode.Subtract) throw args.Error("craters can only subtract");
             _blend = args.Length("blend", 0);
             if (_blend < 0) throw args.Error("blend can't be negative");
+            var place = new Placement(args);
             Rng rng = args.Random("crater");
             _centers = new Double3[count]; _radii = new double[count];
-            _cap = radius.Hi + _blend;
+            _cap = radius.Hi * place.Scale + _blend;
             for (int i = 0; i < count; i++)
             {
-                _radii[i] = rng.Range(radius.Lo, radius.Hi);
+                _radii[i] = rng.Range(radius.Lo, radius.Hi) * place.Scale;
                 Double3 dir = rng.Direction();
+                if (!place.IsIdentity) dir = place.Rotate(dir);
                 _centers[i] = dir * (args.SurfaceDistance(dir) + _radii[i] * (1 - depth));
+                if (!place.IsIdentity) _centers[i] = _centers[i] + place.Offset;
             }
         }
 
