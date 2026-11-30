@@ -20,6 +20,10 @@ namespace VolumetricAsteroids.Core
         public Shape Shape { get; }
         /// <summary>Edge of a voxel in metres; fixed for the asteroid's life.</summary>
         public double VoxelSize { get; }
+        // Level and node of every edited chunk and the nodes above it, for skipping at lower detail.
+        private readonly ConcurrentDictionary<(int, ChunkCoord), byte> _editedNodes = new ConcurrentDictionary<(int, ChunkCoord), byte>();
+        private const int EditedLevels = 24;
+
         public int EditedChunkCount => _edited.Count;
         public double ChunkSize => VoxelSize * ChunkCoord.Size;
 
@@ -121,6 +125,8 @@ namespace VolumetricAsteroids.Core
                     }
             if (x1 < 0) return;
             _edited[c] = samples;
+            for (int l = 0; l < EditedLevels; l++)
+                if (!_editedNodes.TryAdd((l, new ChunkCoord(c.X >> l, c.Y >> l, c.Z >> l)), 0)) break;
             // A chunk reads samples from -1 to 16, so an edit on a face also reaches the neighbour across it.
             for (int z = z0 == 0 ? -1 : 0; z <= (z1 == n - 1 ? 1 : 0); z++)
                 for (int y = y0 == 0 ? -1 : 0; y <= (y1 == n - 1 ? 1 : 0); y++)
@@ -128,17 +134,91 @@ namespace VolumetricAsteroids.Core
                         changed.Add(new ChunkCoord(c.X + x, c.Y + y, c.Z + z));
         }
 
+        /// <summary>
+        /// Like MayHaveSurface, for a node of a detail level: a cube of 16 cells, each 2^level voxels. Level 0 is a chunk.
+        /// </summary>
+        public bool MayHaveSurface(int level, ChunkCoord c)
+        {
+            if (HasEditsNear(level, c)) return true;
+            double size = ChunkSize * (1 << level), half = size * 0.5, q = VoxelSize / PerVoxel;
+            var center = new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half);
+            Interval i = Shape.Bound(center, (half + VoxelSize * (2 << level)) * 1.7320508075688772 * 1.000001);
+            return i.Lo <= q && i.Hi >= -q;
+        }
+
+        /// <summary>Whether the node of a detail level, or one touching it, has edits.</summary>
+        public bool HasEditsNear(int level, ChunkCoord c)
+        {
+            if (_editedNodes.IsEmpty) return false;
+            for (int z = -1; z <= 1; z++)
+                for (int y = -1; y <= 1; y++)
+                    for (int x = -1; x <= 1; x++)
+                        if (_editedNodes.ContainsKey((level, new ChunkCoord(c.X + x, c.Y + y, c.Z + z)))) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// Densities in metres, not rounded, on a grid whose step is 2^level voxels. A value depends only on its position.
+        /// </summary>
+        public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result)
+        {
+            scratch.SetGrid(ox, oy, oz, n, VoxelSize * (1 << level));
+            Shape.Evaluate(scratch);
+            for (int z = 0, p = 0; z < n; z++)
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++, p++)
+                    {
+                        double d = scratch.D[p];
+                        if (edits) d = WithEdits(d, (ox + x) << level, (oy + y) << level, (oz + z) << level);
+                        result[p] = d;
+                    }
+        }
+
+        private double WithEdits(double d, int x, int y, int z)
+        {
+            if (!_edited.TryGetValue(ChunkCoord.FromCell(x, y, z), out sbyte[] e)) return d;
+            int v = e[(((z & 15) << 4) + (y & 15)) * 16 + (x & 15)];
+            double m = v / PerVoxel * VoxelSize;
+            return v == 127 ? Math.Max(d, m) : v == -127 ? Math.Min(d, m) : m;
+        }
+
+        /// <summary>
+        /// Densities at scattered points: the shape's own value away from edits, else interpolated from the samples.
+        /// </summary>
+        public void EvaluatePoints(SampleBlock b, bool edits)
+        {
+            Shape.Evaluate(b);
+            if (!edits) return;
+            SampleBlock corner = null;
+            for (int i = 0; i < b.Count; i++)
+            {
+                double gx = b.X[i] / VoxelSize, gy = b.Y[i] / VoxelSize, gz = b.Z[i] / VoxelSize;
+                int x = (int)Math.Floor(gx), y = (int)Math.Floor(gy), z = (int)Math.Floor(gz);
+                bool near = false;
+                for (int k = 0; k < 8 && !near; k++)
+                    near = _edited.ContainsKey(ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2)));
+                if (!near) continue;
+                if (corner == null) corner = new SampleBlock();
+                b.D[i] = Interpolate(gx - x, gy - y, gz - z, x, y, z, corner);
+            }
+        }
+
+        private double Interpolate(double u, double v, double w, int x, int y, int z, SampleBlock scratch)
+        {
+            var s = new sbyte[8];
+            Sample(x, y, z, 2, scratch, s);
+            double sum = 0;
+            for (int i = 0; i < 8; i++)
+                sum += s[i] * ((i & 1) == 0 ? 1 - u : u) * ((i & 2) == 0 ? 1 - v : v) * ((i & 4) == 0 ? 1 - w : w);
+            return sum / PerVoxel * VoxelSize;
+        }
+
         /// <summary>Density in metres at a point, interpolated from the samples. Clamped to 2 voxels.</summary>
         public double Evaluate(Double3 p)
         {
             double gx = p.X / VoxelSize, gy = p.Y / VoxelSize, gz = p.Z / VoxelSize;
             int x = (int)Math.Floor(gx), y = (int)Math.Floor(gy), z = (int)Math.Floor(gz);
-            var s = new sbyte[8];
-            Sample(x, y, z, 2, new SampleBlock(), s);
-            double u = gx - x, v = gy - y, w = gz - z, sum = 0;
-            for (int i = 0; i < 8; i++)
-                sum += s[i] * ((i & 1) == 0 ? 1 - u : u) * ((i & 2) == 0 ? 1 - v : v) * ((i & 4) == 0 ? 1 - w : w);
-            return sum / PerVoxel * VoxelSize;
+            return Interpolate(gx - x, gy - y, gz - z, x, y, z, new SampleBlock());
         }
     }
 }

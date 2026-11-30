@@ -1,0 +1,304 @@
+using System;
+using System.Collections.Generic;
+
+namespace VolumetricAsteroids.Core
+{
+    /// <summary>A drawn piece of surface. Positions are relative to <see cref="Origin"/>.</summary>
+    public sealed class LodMesh
+    {
+        public LodKey Key;
+        public Double3 Origin;
+        public float[] Positions, Normals;
+        /// <summary>Per vertex: 1 - cosine between normal and direction from the centre, and relative height, as stock's meshes have them.</summary>
+        public float[] Uv;
+        /// <summary>Per vertex: 1 on the original surface, falling with depth below it.</summary>
+        public float[] Open;
+        public int[] Triangles;
+        public int VertexCount => Positions.Length / 3;
+    }
+
+    /// <summary>What the mesher needs besides the field.</summary>
+    public sealed class LodSurface
+    {
+        /// <summary>
+        /// Mesh origins are multiples of this many metres, so that textures placed by a mesh's own coordinates line up across
+        /// meshes, while coordinates stay small enough for floats.
+        /// </summary>
+        public const double OriginStep = 1000;
+
+        public DensityField Field;
+        /// <summary>Distances from the centre that are relative heights 0 and 1.</summary>
+        public double LowestRadius, HighestRadius;
+        /// <summary>Depth in metres below the original surface at which a vertex counts as fully inside.</summary>
+        public double DarkDepth = 4;
+    }
+
+    /// <summary>
+    /// Surface nets for one node of the detail tree. Level 0 is exactly the collision surface. Lower levels are meshed from
+    /// coarser samples, then each vertex is moved onto the true surface, so levels differ only by how far triangles cut
+    /// corners. Touching nodes of different levels share vertices: the finer one connects to its coarser neighbour's, and emits
+    /// all triangles across the border. Reusable, one instance per thread.
+    /// </summary>
+    public sealed class LodMesher
+    {
+        private const int N = ChunkCoord.Size;
+        private double[] _d = new double[0];
+        private readonly SampleBlock _block = new SampleBlock(), _points = new SampleBlock();
+        private readonly Dictionary<int, int> _vertex = new Dictionary<int, int>(); // packed level bit and cell -> index, -1 if none
+        private readonly List<double> _pos = new List<double>(); // asteroid-local metres
+        private readonly List<float> _normal = new List<float>();
+        private readonly List<bool> _moves = new List<bool>(); // lower-detail vertices, still to be moved onto the surface
+        private readonly List<double> _size = new List<double>();
+        private readonly List<int> _tris = new List<int>();
+        private DensityField _field;
+        private LodKey _key;
+        private bool _exact; // the cell's samples are rounded
+        private int _s, _first; // samples per axis, and index of the first relative to the node
+
+        /// <summary>Returns null if the node has no surface.</summary>
+        public LodMesh Build(LodSurface surface, LodKey key)
+        {
+            _field = surface.Field; _key = key;
+            _vertex.Clear(); _pos.Clear(); _normal.Clear(); _moves.Clear(); _size.Clear(); _tris.Clear();
+            bool border = key.Coarser != 0;
+            _s = border ? N + 5 : N + 2;
+            _first = border ? -2 : -1; // even, so that every second sample is one of the coarser neighbour's
+            if (_d.Length < _s * _s * _s) _d = new double[_s * _s * _s];
+            ChunkCoord c = key.Coord;
+            bool edits = _field.HasEditsNear(key.Level, c) || border && _field.HasEditsNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1));
+            _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d);
+            int top = border ? N : N - 1;
+            for (int z = 0; z <= top; z++)
+                for (int y = 0; y <= top; y++)
+                    for (int x = 0; x <= top; x++)
+                    {
+                        bool rock = Rock(x, y, z);
+                        if (x < N && rock != Rock(x + 1, y, z)) Edge(x, y, z, 0, rock);
+                        if (y < N && rock != Rock(x, y + 1, z)) Edge(x, y, z, 1, rock);
+                        if (z < N && rock != Rock(x, y, z + 1)) Edge(x, y, z, 2, rock);
+                    }
+            if (_tris.Count == 0) return null;
+            Project(edits);
+            return Finish(surface);
+        }
+
+        private double At(int x, int y, int z) => _d[((z - _first) * _s + y - _first) * _s + x - _first];
+        private bool Rock(int x, int y, int z) => Rock(At(x, y, z));
+        // at every level the rule that rounded samples follow at full detail
+        private bool Rock(double d) => d / _field.VoxelSize * DensityField.PerVoxel + 0.5 >= 1;
+
+        private static int Side(int i) => i < 0 ? -1 : i >= N ? 1 : 0;
+        private int Bit(int x, int y, int z) => LodKey.Bit(Side(x), Side(y), Side(z));
+
+        // Connects the four cells around an edge that crosses the surface.
+        private void Edge(int x, int y, int z, int axis, bool rock)
+        {
+            int ux = axis == 0 ? 0 : 1, uy = axis == 0 ? 1 : 0; // first perpendicular axis
+            int wy = axis == 2 ? 1 : 0, wz = axis == 2 ? 0 : 1; // second
+            bool owner = false, decided = false;
+            for (int k = 0; k < 4; k++) // from the largest cell down
+            {
+                int a = k & 1, b = k >> 1, cx = x - ux * a, cy = y - uy * a - wy * b, cz = z - wz * b;
+                int bit = Bit(cx, cy, cz);
+                if ((_key.Finer & bit) != 0) return; // the finer neighbour makes these
+                if (decided || (_key.Coarser & bit) != 0) continue;
+                decided = true;
+                owner = Side(cx) == 0 && Side(cy) == 0 && Side(cz) == 0;
+            }
+            if (!owner) return;
+            int p = V(x, y, z), q = V(x - ux, y - uy, z), r = V(x - ux, y - uy - wy, z - wz), s = V(x, y - wy, z - wz);
+            // winding: u then w is right-handed with the axis for x and z, left-handed for y
+            bool flip = axis == 1;
+            if (rock != flip) Quad(r, s, p, q); else Quad(r, q, p, s);
+        }
+
+        private void Quad(int a, int b, int c, int d)
+        {
+            if (Distance(a, c) <= Distance(b, d)) { Tri(a, b, c); Tri(a, c, d); }
+            else { Tri(b, c, d); Tri(b, d, a); }
+        }
+
+        private void Tri(int a, int b, int c) { if (a != b && b != c && a != c) { _tris.Add(a); _tris.Add(b); _tris.Add(c); } }
+
+        private double Distance(int a, int b)
+        {
+            double x = _pos[3 * a] - _pos[3 * b], y = _pos[3 * a + 1] - _pos[3 * b + 1], z = _pos[3 * a + 2] - _pos[3 * b + 2];
+            return x * x + y * y + z * z;
+        }
+
+        private int V(int x, int y, int z)
+        {
+            if ((_key.Coarser & Bit(x, y, z)) != 0)
+            {
+                int c = Cell(x >> 1, y >> 1, z >> 1, 1);
+                if (c >= 0) return c; // none if the crossing is too small for the coarser grid
+            }
+            return Cell(x, y, z, 0);
+        }
+
+        // Vertex of a cell at this level, or (up = 1) of the cell one level up that covers it. Same rules as SurfaceNets.
+        private int Cell(int x, int y, int z, int up)
+        {
+            int id = ((((up << 6) | (x + 8)) << 6) | (y + 8)) << 6 | (z + 8);
+            if (_vertex.TryGetValue(id, out int known)) return known;
+            int s = 1 << up, sx = x << up, sy = y << up, sz = z << up;
+            double a = At(sx, sy, sz), b = At(sx + s, sy, sz), c = At(sx, sy + s, sz), d = At(sx + s, sy + s, sz),
+                e = At(sx, sy, sz + s), f = At(sx + s, sy, sz + s), g = At(sx, sy + s, sz + s), h = At(sx + s, sy + s, sz + s);
+            int level = _key.Level + up;
+            if (level == 0) // full detail is exactly what collision uses
+            {
+                double q = _field.VoxelSize;
+                a = DensityField.Quantise(a, q); b = DensityField.Quantise(b, q); c = DensityField.Quantise(c, q); d = DensityField.Quantise(d, q);
+                e = DensityField.Quantise(e, q); f = DensityField.Quantise(f, q); g = DensityField.Quantise(g, q); h = DensityField.Quantise(h, q);
+                _exact = true;
+            }
+            else _exact = false;
+            double px = 0, py = 0, pz = 0;
+            int n = 0;
+            Cross(a, b, 0, 0, 0, 0, ref px, ref py, ref pz, ref n); Cross(c, d, 0, 0, 1, 0, ref px, ref py, ref pz, ref n);
+            Cross(e, f, 0, 0, 0, 1, ref px, ref py, ref pz, ref n); Cross(g, h, 0, 0, 1, 1, ref px, ref py, ref pz, ref n);
+            Cross(a, c, 1, 0, 0, 0, ref px, ref py, ref pz, ref n); Cross(b, d, 1, 1, 0, 0, ref px, ref py, ref pz, ref n);
+            Cross(e, g, 1, 0, 0, 1, ref px, ref py, ref pz, ref n); Cross(f, h, 1, 1, 0, 1, ref px, ref py, ref pz, ref n);
+            Cross(a, e, 2, 0, 0, 0, ref px, ref py, ref pz, ref n); Cross(b, f, 2, 1, 0, 0, ref px, ref py, ref pz, ref n);
+            Cross(c, g, 2, 0, 1, 0, ref px, ref py, ref pz, ref n); Cross(d, h, 2, 1, 1, 0, ref px, ref py, ref pz, ref n);
+            if (n == 0) { _vertex[id] = -1; return -1; }
+            double u = Step(px / n), v = Step(py / n), w = Step(pz / n);
+            double voxel = _field.VoxelSize * (1 << level);
+            _pos.Add((((double)_key.Coord.X * N + sx) / s + u) * voxel);
+            _pos.Add((((double)_key.Coord.Y * N + sy) / s + v) * voxel);
+            _pos.Add((((double)_key.Coord.Z * N + sz) / s + w) * voxel);
+            double gx = Lerp2(b - a, d - c, f - e, h - g, v, w), gy = Lerp2(c - a, d - b, g - e, h - f, u, w), gz = Lerp2(e - a, f - b, g - c, h - d, u, v);
+            double l = Math.Sqrt(gx * gx + gy * gy + gz * gz);
+            if (l < 1e-12) { gx = 0; gy = -1; gz = 0; l = 1; }
+            _normal.Add((float)(-gx / l)); _normal.Add((float)(-gy / l)); _normal.Add((float)(-gz / l));
+            _moves.Add(level > 0);
+            _size.Add(voxel);
+            return _vertex[id] = _moves.Count - 1;
+        }
+
+        private static double Step(double f)
+        {
+            double i = Math.Floor(f * ChunkMesh.Lattice + 0.5);
+            return (i < 8 ? 8 : i > ChunkMesh.Lattice - 8 ? ChunkMesh.Lattice - 8 : i) / ChunkMesh.Lattice;
+        }
+
+        private static double Lerp2(double a, double b, double c, double d, double u, double v) =>
+            (a + (b - a) * u) * (1 - v) + (c + (d - c) * u) * v;
+
+        private void Cross(double a, double b, int axis, double x, double y, double z, ref double sx, ref double sy, ref double sz, ref int n)
+        {
+            if (_exact ? a > 0 == b > 0 : Rock(a) == Rock(b)) return;
+            double t = a / (a - b);
+            t = t < 0 ? 0 : t > 1 ? 1 : t;
+            n++;
+            if (axis == 0) { sx += t; sy += y; sz += z; }
+            else if (axis == 1) { sx += x; sy += t; sz += z; }
+            else { sx += x; sy += y; sz += t; }
+        }
+
+        // Moves lower-detail vertices onto the surface. Depends only on each vertex's own position, so both sides of a border agree.
+        private void Project(bool edits)
+        {
+            var list = new List<int>();
+            for (int i = 0; i < _moves.Count; i++) if (_moves[i]) list.Add(i);
+            if (list.Count == 0) return;
+            double h = _field.VoxelSize * 0.5;
+            var start = new double[list.Count * 3];
+            for (int k = 0; k < list.Count; k++) for (int j = 0; j < 3; j++) start[3 * k + j] = _pos[3 * list[k] + j];
+            for (int pass = 0; pass < 3; pass++)
+            {
+                Gather(list, h);
+                _field.EvaluatePoints(_points, edits);
+                double[] d = _points.D;
+                for (int k = 0, p = 0; k < list.Count; k++, p += 7)
+                {
+                    int i = list[k];
+                    double gx = (d[p + 1] - d[p + 2]) / (2 * h), gy = (d[p + 3] - d[p + 4]) / (2 * h), gz = (d[p + 5] - d[p + 6]) / (2 * h);
+                    double l2 = gx * gx + gy * gy + gz * gz;
+                    if (!(l2 > 0.04) || l2 > 1e6) continue;
+                    if (pass > 0)
+                    {
+                        double l = Math.Sqrt(l2);
+                        _normal[3 * i] = (float)(-gx / l); _normal[3 * i + 1] = (float)(-gy / l); _normal[3 * i + 2] = (float)(-gz / l);
+                    }
+                    if (pass == 2) continue;
+                    double t = -d[p] / l2, max = _size[i] * 0.5;
+                    Move(3 * i, start[3 * k], t * gx, max); Move(3 * i + 1, start[3 * k + 1], t * gy, max); Move(3 * i + 2, start[3 * k + 2], t * gz, max);
+                }
+            }
+        }
+
+        private void Move(int i, double from, double by, double max)
+        {
+            double p = _pos[i] + by;
+            _pos[i] = p < from - max ? from - max : p > from + max ? from + max : p;
+        }
+
+        private void Gather(List<int> list, double h)
+        {
+            Sphere(list, out Double3 center, out double radius);
+            _points.SetPoints(list.Count * 7, center, radius + h * 1.01);
+            for (int k = 0, p = 0; k < list.Count; k++)
+                for (int j = 0; j < 7; j++, p++)
+                {
+                    int i = 3 * list[k];
+                    _points.X[p] = _pos[i] + (j == 1 ? h : j == 2 ? -h : 0);
+                    _points.Y[p] = _pos[i + 1] + (j == 3 ? h : j == 4 ? -h : 0);
+                    _points.Z[p] = _pos[i + 2] + (j == 5 ? h : j == 6 ? -h : 0);
+                }
+        }
+
+        private void Sphere(List<int> list, out Double3 center, out double radius)
+        {
+            double x0 = 1e300, y0 = 1e300, z0 = 1e300, x1 = -1e300, y1 = -1e300, z1 = -1e300;
+            foreach (int i in list)
+            {
+                x0 = Math.Min(x0, _pos[3 * i]); x1 = Math.Max(x1, _pos[3 * i]);
+                y0 = Math.Min(y0, _pos[3 * i + 1]); y1 = Math.Max(y1, _pos[3 * i + 1]);
+                z0 = Math.Min(z0, _pos[3 * i + 2]); z1 = Math.Max(z1, _pos[3 * i + 2]);
+            }
+            center = new Double3((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2);
+            radius = new Double3(x1 - x0, y1 - y0, z1 - z0).Length / 2 * 1.000001;
+        }
+
+        private LodMesh Finish(LodSurface surface)
+        {
+            int n = _moves.Count;
+            var used = new int[n];
+            foreach (int t in _tris) used[t] = -1;
+            int count = 0;
+            for (int i = 0; i < n; i++) if (used[i] < 0) used[i] = ++count;
+            double size = _field.ChunkSize * (1 << _key.Level), o = LodSurface.OriginStep;
+            var m = new LodMesh
+            {
+                Key = _key, Positions = new float[3 * count], Normals = new float[3 * count], Uv = new float[2 * count], Open = new float[count],
+                Triangles = new int[_tris.Count],
+                Origin = new Double3(Math.Floor((_key.Coord.X + 0.5) * size / o + 0.5) * o, Math.Floor((_key.Coord.Y + 0.5) * size / o + 0.5) * o, Math.Floor((_key.Coord.Z + 0.5) * size / o + 0.5) * o)
+            };
+            // Depth below the original surface: the shape without edits.
+            var all = new List<int>();
+            for (int i = 0; i < n; i++) if (used[i] > 0) all.Add(i);
+            Sphere(all, out Double3 center, out double radius);
+            _points.SetPoints(count, center, radius);
+            for (int k = 0; k < count; k++) { _points.X[k] = _pos[3 * all[k]]; _points.Y[k] = _pos[3 * all[k] + 1]; _points.Z[k] = _pos[3 * all[k] + 2]; }
+            _field.Shape.Evaluate(_points);
+            double span = Math.Max(1e-6, surface.HighestRadius - surface.LowestRadius);
+            for (int k = 0; k < count; k++)
+            {
+                int i = all[k];
+                var p = new Double3(_pos[3 * i], _pos[3 * i + 1], _pos[3 * i + 2]);
+                m.Positions[3 * k] = (float)(p.X - m.Origin.X); m.Positions[3 * k + 1] = (float)(p.Y - m.Origin.Y); m.Positions[3 * k + 2] = (float)(p.Z - m.Origin.Z);
+                for (int j = 0; j < 3; j++) m.Normals[3 * k + j] = _normal[3 * i + j];
+                double l = p.Length, dot = l > 0 ? (p.X * _normal[3 * i] + p.Y * _normal[3 * i + 1] + p.Z * _normal[3 * i + 2]) / l : 1;
+                double open = 1 - Clamp((_points.D[k] - _field.VoxelSize) / surface.DarkDepth);
+                m.Uv[2 * k] = (float)Clamp(1 - dot);
+                m.Uv[2 * k + 1] = (float)Clamp((l - surface.LowestRadius) / span);
+                m.Open[k] = (float)open;
+            }
+            for (int i = 0; i < m.Triangles.Length; i++) m.Triangles[i] = used[_tris[i]] - 1;
+            return m;
+        }
+
+        private static double Clamp(double v) => v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+}

@@ -20,6 +20,7 @@ namespace VolumetricAsteroidsDev
             var go = new GameObject("VolumetricAsteroids test");
             DontDestroyOnLoad(go);
             if (words[0] == "survey") go.AddComponent<AsteroidSurvey>();
+            else if (words[0] == "shaders") go.AddComponent<ShaderProbe>();
             else if (words[0] == "spike")
             {
                 var t = go.AddComponent<PhysicsSpike>();

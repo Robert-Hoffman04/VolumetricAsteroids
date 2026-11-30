@@ -38,6 +38,14 @@ namespace VolumetricAsteroids.Core
             Radius = half * voxel * 1.7320508075688772 * 1.000001;
         }
 
+        /// <summary>Makes room for positions that the caller then writes to X, Y and Z, all within a sphere.</summary>
+        public void SetPoints(int count, Double3 center, double radius)
+        {
+            Reserve(count);
+            for (int i = 0; i < count; i++) D[i] = DensityOperation.Empty;
+            Center = center; Radius = radius;
+        }
+
         public void SetPoint(Double3 p)
         {
             Reserve(1);

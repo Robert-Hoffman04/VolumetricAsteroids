@@ -1,0 +1,109 @@
+using System;
+using System.Collections.Generic;
+
+namespace VolumetricAsteroids.Core
+{
+    /// <summary>
+    /// A cube of 16 x 16 x 16 cells at a detail level, and which of its 26 neighbours have twice or half its detail. The mesh
+    /// depends on nothing else, so it can be reused wherever the same key comes up.
+    /// </summary>
+    public readonly struct LodKey : IEquatable<LodKey>
+    {
+        public readonly int Level;
+        public readonly ChunkCoord Coord;
+        /// <summary>Bit (z+1)*9 + (y+1)*3 + x+1 per neighbour.</summary>
+        public readonly int Coarser, Finer;
+
+        public LodKey(int level, ChunkCoord coord, int coarser, int finer) { Level = level; Coord = coord; Coarser = coarser; Finer = finer; }
+
+        public static int Bit(int x, int y, int z) => 1 << ((z + 1) * 9 + (y + 1) * 3 + x + 1);
+
+        public bool Equals(LodKey o) => Level == o.Level && Coord.Equals(o.Coord) && Coarser == o.Coarser && Finer == o.Finer;
+        public override bool Equals(object obj) => obj is LodKey k && Equals(k);
+        public override int GetHashCode() => unchecked(((Coord.GetHashCode() * 31 + Level) * 31 + Coarser) * 31 + Finer);
+    }
+
+    /// <summary>
+    /// Chooses which nodes to draw for some viewpoints. A node is split while a viewpoint is nearer than a multiple of its size,
+    /// which keeps touching nodes within one level of each other. Only nodes that may have a surface are visited, so cost
+    /// follows the surface nearby plus the logarithm of the asteroid's size.
+    /// </summary>
+    public sealed class LodTree
+    {
+        private readonly DensityField _field;
+        private readonly double _factor;
+        private readonly double _extent;
+        private readonly Double3[] _eyes;
+
+        public int MaxLevel { get; }
+
+        /// <param name="extent">Distance from the centre that the rock stays within.</param>
+        /// <param name="factor">A node is split nearer than this many times its own size. At least 2.</param>
+        public LodTree(DensityField field, double extent, double factor, Double3[] eyes)
+        {
+            if (!(factor >= 2)) throw new ArgumentOutOfRangeException(nameof(factor));
+            _field = field; _extent = extent; _factor = factor; _eyes = eyes;
+            MaxLevel = TopLevel(extent, field.VoxelSize);
+        }
+
+        /// <summary>The coarsest level still has 24 cells from the centre to the edge, so the whole rock keeps its outline.</summary>
+        public static int TopLevel(double extent, double voxel)
+        {
+            int l = 0;
+            while (l < 20 && voxel * (2 << l) <= extent / 24) l++;
+            return l;
+        }
+
+        private double Size(int level) => _field.ChunkSize * (1 << level);
+
+        /// <summary>Whether the node's half-size children are drawn instead, if it is reached at all.</summary>
+        public bool Splits(int level, ChunkCoord c)
+        {
+            if (level == 0) return false;
+            if (level > MaxLevel) return true;
+            double s = Size(level), reach = s * _factor;
+            foreach (Double3 e in _eyes)
+            {
+                double x = Away(e.X, c.X * s, s), y = Away(e.Y, c.Y * s, s), z = Away(e.Z, c.Z * s, s);
+                if (x * x + y * y + z * z < reach * reach) return true;
+            }
+            return false;
+        }
+
+        private static double Away(double p, double lo, double size) => p < lo ? lo - p : p > lo + size ? p - lo - size : 0;
+
+        private static ChunkCoord Parent(ChunkCoord c) => new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1);
+
+        public List<LodKey> Select()
+        {
+            var result = new List<LodKey>();
+            int r = (int)Math.Floor((_extent + 2 * _field.VoxelSize) / Size(MaxLevel));
+            for (int z = -r - 1; z <= r; z++)
+                for (int y = -r - 1; y <= r; y++)
+                    for (int x = -r - 1; x <= r; x++) Visit(MaxLevel, new ChunkCoord(x, y, z), result);
+            return result;
+        }
+
+        private void Visit(int level, ChunkCoord c, List<LodKey> result)
+        {
+            if (!_field.MayHaveSurface(level, c)) return;
+            if (Splits(level, c))
+            {
+                for (int i = 0; i < 8; i++)
+                    Visit(level - 1, new ChunkCoord(c.X * 2 + (i & 1), c.Y * 2 + (i >> 1 & 1), c.Z * 2 + (i >> 2)), result);
+                return;
+            }
+            int coarser = 0, finer = 0;
+            for (int z = -1; z <= 1; z++)
+                for (int y = -1; y <= 1; y++)
+                    for (int x = -1; x <= 1; x++)
+                    {
+                        if (x == 0 && y == 0 && z == 0) continue;
+                        var n = new ChunkCoord(c.X + x, c.Y + y, c.Z + z);
+                        if (level < MaxLevel && !Splits(level + 1, Parent(n))) coarser |= LodKey.Bit(x, y, z);
+                        else if (Splits(level, n)) finer |= LodKey.Bit(x, y, z);
+                    }
+            result.Add(new LodKey(level, c, coarser, finer));
+        }
+    }
+}
