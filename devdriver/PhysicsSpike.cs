@@ -997,7 +997,7 @@ namespace VolumetricAsteroidsDev
             FloatingOrigin.SetOffset(_craft.transform.position + new Vector3(300, -200, 100));
             float moved = (_craft.rootPart.transform.position - shiftFrom).magnitude;
             yield return Steps(150);
-            Data("origin shift", "shell resyncs " + (_col.Resyncs - resyncs) + " in 150 steps, " + resyncs + " before; shell " + (_col.Shell == null ? "none" : F((_col.Shell.transform.position - _rock.transform.position).magnitude, "F5") + " m off, velocity against the rock " + F((_col.Shell.velocity - _rock.rb.velocity).magnitude, "F5") + " m/s") + ", rock velocity " + F(_rock.rb.velocity.magnitude, "F4") + ", spin " + F(_rock.rb.angularVelocity.magnitude, "F5"));
+            Data("origin shift", "shell resyncs " + (_col.Resyncs - resyncs) + " in 150 steps, " + resyncs + " before; shell " + (_col.Shell == null ? "none" : F((_col.Shell.transform.position - _rock.transform.TransformPoint(_col.Shell.transform.localPosition)).magnitude, "F5") + " m off, velocity against the rock " + F((_col.Shell.velocity - _rock.rb.velocity).magnitude, "F5") + " m/s") + ", rock velocity " + F(_rock.rb.velocity.magnitude, "F4") + ", spin " + F(_rock.rb.angularVelocity.magnitude, "F5"));
             Check(calm(150) && moved > 300, _tag + " floating origin shifted by " + F(moved, "F0") + " m: " + t.Sum);
 
             yield return Rest(t, "rebuild");

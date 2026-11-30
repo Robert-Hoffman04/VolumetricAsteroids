@@ -82,6 +82,7 @@ namespace VolumetricAsteroidsDev
             _root.SetParent(asteroid.transform, false);
             root.layer = _layer;
             if (convex) return;
+            GameEvents.onFloatingOriginShift.Add(OnShift);
             Shell = root.AddComponent<Rigidbody>();
             Shell.isKinematic = true;
             Shell.useGravity = false;
@@ -177,7 +178,7 @@ namespace VolumetricAsteroidsDev
             go.layer = _layer;
             go.SetActive(false);
             go.transform.SetParent(_root, false);
-            go.transform.localPosition = Corner(c);
+            go.transform.localPosition = Corner(c) - _anchor;
             foreach (Mesh m in e.Meshes)
             {
                 MeshCollider mc = go.AddComponent<MeshCollider>();
@@ -405,25 +406,73 @@ namespace VolumetricAsteroidsDev
         {
             Rigidbody a = Asteroid.rb;
             Transform t = Asteroid.transform;
-            if ((_root.position - t.position).sqrMagnitude > 1e-6f || Quaternion.Angle(_root.rotation, t.rotation) > 0.02f)
+            if (a.isKinematic) { _tracked = false; }
+            if (Moved()) Reanchor();
+            Vector3 ideal = t.TransformPoint(_anchor);
+            Vector3 left = _tracked ? _pos - _shift : ideal, right = _tracked ? _pos + _shift : ideal;
+            _pos = (left - ideal).sqrMagnitude <= (right - ideal).sqrMagnitude ? left : right; // which way the game counts its shifts
+            _shift = Vector3.zero;
+            // Far from the rock's centre its own pose is coarse (0.1 mm at 2 km, and it moves in those steps), which as a wall
+            // velocity would be centimetres per second. So the shell keeps its own pose near the craft, moves by the rock's
+            // velocity, and is only drawn slowly to where the rock says it is.
+            float angle = Angle(_turn, t.rotation);
+            if (!_tracked || (_pos - ideal).sqrMagnitude > 1e-4f || angle * 50 > 0.02f)
             {
-                Resyncs++;
-                _root.SetPositionAndRotation(t.position, t.rotation);
-                Shell.position = t.position;
-                Shell.rotation = t.rotation;
+                if (_tracked) Resyncs++;
+                _pos = ideal; _turn = t.rotation; _tracked = true;
             }
+            if (SyncFirst) Physics.SyncTransforms(); // the rock's own move, still pending, would undo the shell's and leave a wall without velocity
+            Shell.position = _pos;
+            Shell.rotation = _turn;
             if (a.isKinematic) return;
-            if (SyncFirst) Physics.SyncTransforms();
+            if (ExactPose) { Shell.MovePosition(t.position); Shell.MoveRotation(t.rotation); _tracked = false; return; }
             Shell.mass = a.mass;
             float dt = Time.fixedDeltaTime;
-            if (ExactPose) { Shell.MovePosition(t.position); Shell.MoveRotation(t.rotation); return; }
             Vector3 w = a.angularVelocity;
-            float angle = w.magnitude * dt;
-            Quaternion turn = angle > 1e-9f ? Quaternion.AngleAxis(angle * Mathf.Rad2Deg, w.normalized) : Quaternion.identity;
-            Vector3 com = t.TransformPoint(a.centerOfMass);
-            Shell.MovePosition(com + a.velocity * dt + turn * (t.position - com));
-            Shell.MoveRotation(turn * t.rotation);
+            float turned = w.magnitude * dt;
+            Quaternion turn = turned > 1e-9f ? Small(w * dt) : Quaternion.identity;
+            Vector3 com = t.TransformPoint(a.centerOfMass), arm = _pos - com;
+            Vector3 chord = Vector3.Cross(w, arm) * dt + Vector3.Cross(w * dt, Vector3.Cross(w * dt, arm)) * 0.5f;
+            _pos += a.velocity * dt + chord + (ideal - _pos) * 0.02f;
+            _turn = Quaternion.Slerp(Norm(turn * _turn), Norm(turn * t.rotation), 0.02f);
+            Shell.MovePosition(_pos);
+            Shell.MoveRotation(_turn);
         }
+
+        // Quaternion.Angle is zero under 0.16 degrees and AngleAxis loses small angles.
+        private static float Angle(Quaternion a, Quaternion b) { Quaternion d = Quaternion.Inverse(a) * b; return 2 * new Vector3(d.x, d.y, d.z).magnitude; }
+        private static Quaternion Small(Vector3 r) => Norm(new Quaternion(r.x / 2, r.y / 2, r.z / 2, 1 - r.sqrMagnitude / 8));
+        private static Quaternion Norm(Quaternion q) { float m = Mathf.Sqrt(q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w); return new Quaternion(q.x / m, q.y / m, q.z / m, q.w / m); }
+
+        private Vector3 _anchor, _pos, _shift;
+        private Quaternion _turn;
+        private bool _tracked;
+        private void OnShift(Vector3d offset, Vector3d nonFrame) { _shift += (Vector3)offset; }
+        private void OnDestroy() { GameEvents.onFloatingOriginShift.Remove(OnShift); }
+
+        /// <summary>The vessel nearest a wall has gone far from where the shell's origin is. One shell for all is enough for the spike.</summary>
+        private bool Moved()
+        {
+            double best = double.MinValue;
+            foreach (Vessel v in FlightGlobals.VesselsLoaded)
+            {
+                if (v == Asteroid.vessel || v.rootPart == null) continue;
+                Vector3 p = Asteroid.transform.InverseTransformPoint(v.rootPart.transform.position);
+                double f = Field.Evaluate(D(p));
+                if (f > best) { best = f; _want = p; }
+            }
+            return best > double.MinValue && (_want - _anchor).sqrMagnitude > 64 * 64;
+        }
+        private Vector3 _want;
+
+        private void Reanchor()
+        {
+            Reanchors++;
+            _anchor = new Vector3(Mathf.Round(_want.x / 8) * 8, Mathf.Round(_want.y / 8) * 8, Mathf.Round(_want.z / 8) * 8);
+            foreach (var k in _entries) if (k.Value.Object != null) k.Value.Object.transform.localPosition = Corner(k.Key) - _anchor;
+            _tracked = false;
+        }
+        public int Reanchors;
 
         private sealed class Push { public object Key; public Vector3 Impulse, Point; public float Weight, Mass, Speed; public Vessel Vessel; public Rigidbody Body; }
         private readonly Dictionary<object, Push> _pushes = new Dictionary<object, Push>();
