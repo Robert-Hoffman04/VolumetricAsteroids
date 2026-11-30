@@ -51,7 +51,21 @@ namespace VolumetricAsteroidsDev
             Destroy(_view);
             FlightDriver.StartAndFocusVessel(g, at);
             yield return null;
+            Coroutine watch = StartCoroutine(Spikes(name));
             yield return Found();
+            StopCoroutine(watch);
+            Data("frames on loading " + name, "shown: " + string.Join(" ", _spikes.OrderByDescending(x => x.Value).Take(4).Select(x => F(x.Value, "F0") + " ms at " + F(x.Key, "F2") + " s").ToArray()) + "; build " + F(_m.BuildMs, "F0") + " ms in the background, worst upload " + F(_m.Surface == null ? 0 : _m.Surface.WorstUploadMs, "F1") + " ms");
+        }
+
+        private readonly List<KeyValuePair<float, float>> _spikes = new List<KeyValuePair<float, float>>();
+        // Frames from the first one in which the game flies and our module exists.
+        private IEnumerator Spikes(string name)
+        {
+            _spikes.Clear();
+            while (!(HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && FlightGlobals.ActiveVessel != null)) yield return null;
+            yield return null;
+            float t0 = Time.realtimeSinceStartup;
+            for (;;) { yield return null; _spikes.Add(new KeyValuePair<float, float>(Time.realtimeSinceStartup - t0, Time.unscaledDeltaTime * 1000)); }
         }
 
         private IEnumerator Found(bool rockOnly = false)
@@ -94,11 +108,24 @@ namespace VolumetricAsteroidsDev
 
         private IEnumerator Saving()
         {
+            if (Only.Contains("bare")) { yield return Guarded(BareFrames(), "bare"); yield break; }
+            if (Only.Contains("lumpy")) Lumpy();
             yield return StartState();
+            if (Only.Contains("frames"))
+            {
+                MakeOutside(); yield return Steps(20); SaveAs("m4out");
+                Place(_craft, _chamber, Vector3.right, Vector3.zero); yield return Steps(20);
+                yield return Guarded(LoadFrames(), "frames"); yield break;
+            }
             if (Only.Contains("import")) yield return Guarded(Import(), "cross-game");
             if (Only.Contains("import")) yield break;
             SaveAs("m4a");
             if (Want("quick")) yield return Guarded(Quick(), "quick");
+            if (Want("config")) yield return Guarded(Config(), "config");
+            if (Want("far")) yield return Guarded(FarAway(), "far");
+            if (Want("dock")) yield return Guarded(Docking(), "dock");
+            if (Want("failing")) yield return Guarded(FailingSave(), "failing");
+            if (Want("rate")) yield return Guarded(Rate(), "rate");
             if (Want("scenes")) yield return Guarded(Scenes(), "scenes");
             if (Want("unload")) yield return Guarded(Unloading(), "unload");
             if (Want("corrupt")) yield return Guarded(Corrupt(), "corrupt");
@@ -153,10 +180,10 @@ namespace VolumetricAsteroidsDev
             yield return LoadBack("m4a"); yield return Settled();
             Check(Hashes() == h1, _tag + " reverted to the older save: " + Hashes());
             // for the other game
-            string from = KSPUtil.ApplicationRootPath + "saves/" + Save + "/m4c.sfs", to = KSPUtil.ApplicationRootPath + "saves/cross-" + Mine;
+            string from = KSPUtil.ApplicationRootPath + "saves/" + Save + "/m4a.sfs", to = KSPUtil.ApplicationRootPath + "saves/cross-" + Mine;
             Directory.CreateDirectory(to);
             File.Copy(from, to + "/persistent.sfs", true);
-            File.WriteAllText(to + "/hash.txt", after + "|" + _craftId + "|" + _observerId + "|" + string.Join("|", new[] { _chamber.x, _chamber.y, _chamber.z }.Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)).ToArray()));
+            File.WriteAllText(to + "/hash.txt", h1 + "|" + _craftId + "|" + _observerId + "|" + string.Join("|", new[] { _chamber.x, _chamber.y, _chamber.z }.Select(v => v.ToString("R", System.Globalization.CultureInfo.InvariantCulture)).ToArray()));
         }
 
         private IEnumerator Import()
@@ -369,6 +396,135 @@ namespace VolumetricAsteroidsDev
             yield return LoadBack("m4m");
             yield return Settled();
             Check(Hashes() == h && _craft.parts.Count == parts - 1, _tag + " saved after the release: " + Hashes() + ", ship of " + _craft.parts.Count + " parts");
+        }
+
+        private static void Lumpy()
+        {
+            ConfigNode n = GameDatabase.Instance.GetConfigNodes(ShapeRecipe.NodeName).First(c => c.GetValue("name") == "devLumpy").CreateCopy();
+            n.name = ShapeRecipe.NodeName;
+            n.SetValue("classes", "F");
+            Recipes.All.Clear();
+            Recipes.All.Add(ShapeRecipe.Parse(ConfigNodeAdapter.ToShapeNode(n)));
+        }
+
+        // The configs say something else after saving.
+        private IEnumerator Config()
+        {
+            yield return Back();
+            string h = Hashes(), recipe = _m.RecipeName;
+            bool lumpy = Only.Contains("lumpy");
+            if (lumpy) Recipes.Reload(); else Lumpy();
+            yield return LoadBack("m4a"); yield return Settled();
+            Check(Hashes() == h && _m.RecipeName == recipe && (recipe == "devLumpy") == lumpy, _tag + " recipes changed after saving, still " + _m.RecipeName + ": " + h + " -> " + Hashes());
+            if (lumpy) Lumpy(); else Recipes.Reload();
+        }
+
+        // The craft stays in the tunnel while both unload, and is there when the player comes back.
+        private IEnumerator FarAway()
+        {
+            yield return Back();
+            string h = Hashes(); Vector3 at = InRock(_craft);
+            Vessel craft = _craft, ast = _ast, obs = _observer;
+            Place(obs, _outward * (_mouth.magnitude + 150), Vector3.up, Vector3.zero);
+            yield return Steps(10);
+            FlightGlobals.ForceSetActiveVessel(obs);
+            foreach (Vessel v in FlightGlobals.VesselsLoaded.ToList()) if (v != craft && v != ast && v != obs) v.Die();
+            _impactor = null;
+            yield return Steps(20);
+            foreach (Vessel v in new[] { craft, ast }) { v.vesselRanges.orbit.load = 2000; v.vesselRanges.orbit.unload = 2500; v.vesselRanges.orbit.pack = 350; v.vesselRanges.orbit.unpack = 300; }
+            _col = null; _field = null;
+            obs.SetPosition(obs.transform.position + WorldDir(_outward) * 3000);
+            yield return Until(() => !ast.loaded && !craft.loaded, 30, "both to unload");
+            yield return Steps(100);
+            Vector3d to = ast.GetWorldPos3D() - obs.GetWorldPos3D();
+            Check(FlightGlobals.ActiveVessel == obs && to.magnitude > 2500, _tag + " rock and the craft in its tunnel unloaded at " + F(to.magnitude, "F0") + " m");
+            obs.SetPosition(obs.transform.position + (Vector3)(to.normalized * (to.magnitude - 250)));
+            yield return Until(() => ast.loaded && ast.rootPart != null && craft.loaded && craft.rootPart != null, 60, "both to load");
+            _craft = craft;
+            yield return Found(true);
+            yield return Settled();
+            Check(Hashes() == h && craft.parts.Count == 4 && (InRock(craft) - at).magnitude < 0.2f && Fullest(craft) < 0, _tag + " craft in the tunnel while the rock was unloaded: " + h + " -> " + Hashes() + ", " + craft.parts.Count + " parts, moved " + F((InRock(craft) - at).magnitude) + " m, field " + F(Fullest(craft), "F2"));
+            Same("after both unloaded", _chamber);
+        }
+
+        private IEnumerator Docking()
+        {
+            yield return Back();
+            string h = Hashes();
+            Vessel a = null, b = null;
+            yield return Spawn("dock a", VesselType.Probe, -60, Stack("probeCoreHex_v2", "up:dockingPort2"), v => a = v);
+            yield return Spawn("dock b", VesselType.Probe, -80, Stack("probeCoreHex_v2", "up:dockingPort2"), v => b = v);
+            Vector3 side = Vector3.Cross(_outward, Vector3.up).normalized, place = _outward * (_mouth.magnitude + 15);
+            Func<Vessel, ModuleDockingNode> port = v => v.FindPartModuleImplementing<ModuleDockingNode>();
+            Place(a, place, side, Vector3.zero);
+            Place(b, place + side * 6, -side, Vector3.zero);
+            yield return Steps(5);
+            float gap = Vector3.Dot(port(b).nodeTransform.position - port(a).nodeTransform.position, WorldDir(side));
+            Place(a, place, side, Vector3.zero);
+            Place(b, place + side * (6 - gap + 0.2f), -side, -side * 0.15f);
+            Vessel va = a, vb = b;
+            yield return Until(() => va == null || vb == null || va.parts.Count == 4 || vb.parts.Count == 4, 30, "the ships to dock (gap " + F(gap) + ", " + port(a).state + ")");
+            yield return Steps(100);
+            Vessel ship = va != null && va.parts.Count == 4 ? va : vb;
+            uint id = ship.rootPart.flightID;
+            Vector3 at = InRock(ship);
+            Check(ship.parts.Count == 4 && Hashes() == h, _tag + " two ships docked at the rock: " + ship.parts.Count + " parts, " + Hashes());
+            SaveAs("m4n");
+            _craftId = ship.id;
+            yield return LoadBack("m4n"); yield return Settled();
+            Check(_craft.parts.Count == 4 && _craft.rootPart.flightID == id && Hashes() == h && (InRock(_craft) - at).magnitude < 0.5f, _tag + " saved docked: " + _craft.parts.Count + " parts, moved " + F((InRock(_craft) - at).magnitude) + " m, " + Hashes());
+            ModuleDockingNode d = _craft.parts.SelectMany(p => p.FindModulesImplementing<ModuleDockingNode>()).First(x => x.state.StartsWith("Docked"));
+            string was = d.state;
+            d.Undock();
+            yield return Steps(150);
+            Check(_craft.parts.Count == 2 && Hashes() == h, _tag + " undocked (was " + was + "): " + _craft.parts.Count + " parts, " + Hashes());
+            SaveAs("m4o");
+            yield return LoadBack("m4o"); yield return Settled();
+            Check(_craft.parts.Count == 2 && Hashes() == h, _tag + " saved undocked: " + _craft.parts.Count + " parts, " + Hashes());
+        }
+
+        // The surface has failed, the colliders stay for the craft in the tunnel.
+        private IEnumerator FailingSave()
+        {
+            yield return Back();
+            string h = Hashes().Split(' ')[0];
+            _m.Surface.Failed(new Exception("made by the test"));
+            yield return Steps(50);
+            Check(!_m.HasFailed && !_m.Shown && _m.Error == "made by the test", _tag + " failing, craft in the tunnel: " + _m.Error);
+            SaveAs("m4p");
+            yield return LoadBack("m4p"); yield return Settled();
+            Check(Hashes().Split(' ')[0] == h && _m.Shown, _tag + " saved while failing: " + h + " -> " + Hashes());
+            Check(_craft.parts.Count == 4 && Fullest(_craft) < 0, _tag + " and the craft in its tunnel: " + _craft.parts.Count + " parts, field " + F(Fullest(_craft), "F2"));
+        }
+
+        // What a save costs the main thread while digging goes on.
+        private IEnumerator Rate()
+        {
+            yield return Back();
+            var rng = new System.Random(4);
+            var cost = new List<double>();
+            int sync = _m.SyncEncodes;
+            for (int i = 0; i < 240; i++)
+            {
+                Double3 d = new Double3(rng.NextDouble() - 0.5, rng.NextDouble() - 0.5, rng.NextDouble() - 0.5).Normalized;
+                double far = _m.Extent;
+                while (far > 5 && _m.Field.Shape.Evaluate(d * far) < 0) far -= 0.5;
+                _m.DigSphere(d * (far - 3), 3);
+                yield return Steps(5);
+                if (i < 20 || i % 10 != 9) continue;
+                var w = System.Diagnostics.Stopwatch.StartNew();
+                _m.OnSave(new ConfigNode("MODULE"));
+                cost.Add(w.Elapsed.TotalMilliseconds);
+            }
+            AsteroidSave now = _m.Current;
+            Check(_m.SyncEncodes > sync && cost.Count > 10, _tag + " " + (_m.SyncEncodes - sync) + " saves while digging, " + now.Chunks.Count + " chunks, " + _m.SavedLength + " characters");
+            Data("saving while digging", "ms: " + string.Join(" ", cost.Select(c => F(c, "F1")).ToArray()));
+            ulong wasHash = now.Hash();
+            var all = System.Diagnostics.Stopwatch.StartNew(); string t = now.ToText(); Data("the same without the cache", F(all.Elapsed.TotalMilliseconds, "F1") + " ms");
+            _m.OnSave(new ConfigNode("MODULE"));
+            yield return Settled();
+            Check(AsteroidSave.FromText(t).Hash() == wasHash, _tag + " text reads back");
+            yield return LoadBack("m4a");
         }
     }
 }

@@ -82,6 +82,49 @@ public class SaveTests
         Assert.True(Assert.Throws<SaveException>(() => AsteroidSave.FromText(newer)).Newer);
     }
 
+    [Fact]
+    public void Cache_gives_the_same_text_and_packs_only_what_changed()
+    {
+        (DensityField f, AsteroidSave s) = Dug(20);
+        s.Heights = Make.Bumpy;
+        var cache = new AsteroidSave.PackCache();
+        string first = s.ToText(cache);
+        Assert.Equal(s.ToText(), first);
+        Assert.Equal(s.Chunks.Count, cache.Packed);
+        Assert.Equal(first, s.ToText(cache));
+        Assert.Equal(s.Chunks.Count, cache.Packed);
+        int n = 0;
+        foreach (var c in f.Dig(new DigCapsule(new Double3(0, 0, 30), new Double3(0, 0, 30), 3))) if (f.Edited(c) is sbyte[] e && (!s.Chunks.TryGetValue(c, out var was) || was != e)) { s.Chunks[c] = e; n++; }
+        int before = cache.Packed;
+        string second = s.ToText(cache);
+        Assert.NotEqual(first, second);
+        Assert.Equal(s.ToText(), second);
+        Assert.Equal(before + n, cache.Packed);
+        // a loaded one starts with its packed chunks
+        var loaded = new AsteroidSave.PackCache();
+        Assert.Equal(second, AsteroidSave.FromText(second, loaded).ToText(loaded));
+        Assert.Equal(0, loaded.Packed);
+        // samples in another array are packed again
+        var key = s.Chunks.Keys.First();
+        s.Chunks[key] = (sbyte[])s.Chunks[key].Clone();
+        s.Chunks[key][0] ^= 1;
+        Assert.Equal(s.ToText(), s.ToText(loaded));
+    }
+
+    [Fact]
+    public void Format_1_still_loads()
+    {
+        (_, AsteroidSave s) = Dug(5);
+        s.Heights = Make.Bumpy;
+        var content = (byte[])typeof(AsteroidSave).GetMethod("Content", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Invoke(s, null);
+        uint crc = (uint)typeof(AsteroidSave).GetMethod("Crc", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static).Invoke(null, new object[] { content, 0 });
+        var m = new System.IO.MemoryStream();
+        m.Write(new byte[] { (byte)'V', (byte)'A', 1 }); m.Write(BitConverter.GetBytes(crc));
+        using (var d = new System.IO.Compression.DeflateStream(m, System.IO.Compression.CompressionMode.Compress, true)) d.Write(content);
+        string text = Convert.ToBase64String(m.ToArray()).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        Assert.Equal(s.Hash(), AsteroidSave.FromText(text).Hash());
+    }
+
     [Theory]
     [InlineData(1, 3, 12000)]
     [InlineData(50, 3, 300000)]
@@ -94,6 +137,10 @@ public class SaveTests
         var w = Stopwatch.StartNew();
         string t = s.ToText();
         double enc = w.Elapsed.TotalMilliseconds;
+        var cache = new AsteroidSave.PackCache();
+        s.ToText(cache);
+        w.Restart(); s.ToText(cache);
+        Console.WriteLine($"cached {w.Elapsed.TotalMilliseconds:F1} ms");
         w.Restart(); AsteroidSave.FromText(t);
         Console.WriteLine($"SIZE {digs} digs of {radius} m: {s.Chunks.Count} chunks, {t.Length} characters, write {enc:F1} ms, read {w.Elapsed.TotalMilliseconds:F1} ms");
         Assert.True(t.Length < limit, t.Length.ToString());

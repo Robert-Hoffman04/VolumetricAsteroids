@@ -20,6 +20,7 @@ namespace VolumetricAsteroids
             public MassShape Mass;
             public AsteroidSave Save;      // what was saved, or null
             public HeightField Heights;
+            public readonly AsteroidSave.PackCache Packs = new AsteroidSave.PackCache();
             public string Unreadable;      // why what was saved can't be used
             public Exception Error;
         }
@@ -44,9 +45,12 @@ namespace VolumetricAsteroids
         private int _change;                              // counts changes of _edits
         private volatile Tuple<int, string, double> _encoded; // made in the background, for a change
         private bool _encoding;
+        private AsteroidSave.PackCache _packs = new AsteroidSave.PackCache();
         private float _changed;
         private float _holdSince = -1;
         private bool _warned;
+        /// <summary>For testing.</summary>
+        public static bool NoHold;
         public const string DataKey = "asteroidData", UnreadableKey = "unreadableData";
 
         public AsteroidSurface Surface { get; private set; }
@@ -102,12 +106,13 @@ namespace VolumetricAsteroids
             AsteroidSave now = Current;
             now.Chunks = new Dictionary<ChunkCoord, sbyte[]>(_edits); // the arrays never change
             int change = _change;
+            AsteroidSave.PackCache packs = _packs;
             _encoding = true;
             WorkQueue.Add(() =>
             {
                 string text = null;
                 var w = System.Diagnostics.Stopwatch.StartNew();
-                try { text = now.ToText(); } catch (Exception) { } // the save itself tries again and reports
+                try { text = now.ToText(packs); } catch (Exception) { } // the save itself tries again and reports
                 _encoded = Tuple.Create(change, text, w.Elapsed.TotalMilliseconds);
             });
         }
@@ -129,7 +134,7 @@ namespace VolumetricAsteroids
             if (!_stale) { return; }
             SyncEncodes++;
             var w = System.Diagnostics.Stopwatch.StartNew();
-            _data = Current.ToText();
+            _data = Current.ToText(_packs);
             _stale = false;
             EncodeMs = w.Elapsed.TotalMilliseconds;
             Warn();
@@ -147,7 +152,7 @@ namespace VolumetricAsteroids
         // Craft may be in a tunnel, which the game's closed colliders don't have, so nothing near gets physics before ours are in use.
         private void HoldCraft()
         {
-            if (!Opening || !NearOpening()) { _holdSince = -1; return; }
+            if (NoHold || !Opening || !NearOpening()) { _holdSince = -1; return; }
             if (_holdSince < 0) _holdSince = Time.realtimeSinceStartup;
             if (Time.realtimeSinceStartup - _holdSince < 60) OrbitPhysicsManager.HoldVesselUnpack(3);
         }
@@ -163,8 +168,21 @@ namespace VolumetricAsteroids
         public override void OnStart(StartState state)
         {
             if (!HighLogic.LoadedSceneIsFlight) return;
+            KeepCentre();
             _phase = Phase.WaitForStock;
             _since = Time.realtimeSinceStartup;
+        }
+
+        // Stock KSP (1.12) takes a packed asteroid's centre from its collider, 11.6 m off in a class F, and puts the rock there for it. After
+        // unpacking it is CoMOffset again, as it was when the orbit was saved. So use that all the time, or craft aren't where they were.
+        private void KeepCentre()
+        {
+            if (vessel != null && vessel.packed && part.rb != null && (part.rb.centerOfMass - part.CoMOffset).sqrMagnitude > 1e-8f) part.rb.centerOfMass = part.CoMOffset;
+        }
+
+        private void FixedUpdate()
+        {
+            if (_phase != Phase.Off && _phase != Phase.Failed) KeepCentre();
         }
 
         private void Update()
@@ -226,7 +244,7 @@ namespace VolumetricAsteroids
                 HeightField heights = null;
                 Shape BuildSaved()
                 {
-                    AsteroidSave read = AsteroidSave.FromText(data);
+                    AsteroidSave read = AsteroidSave.FromText(data, plan.Packs);
                     heights = read.Heights;
                     Shape built = ShapeRecipe.Parse(read.Recipe).Build(new ShapeContext { Radius = read.Radius, Seed = seed, Stock = Stock });
                     radius = read.Radius; voxel = read.VoxelSize;
@@ -285,6 +303,7 @@ namespace VolumetricAsteroids
                 _unreadable = _data; _data = null;
             }
             if (plan.Save != null) foreach (var c in plan.Save.Chunks) _edits[c.Key] = c.Value;
+            _packs = plan.Packs;
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
             if (made) _made = m;
@@ -302,9 +321,18 @@ namespace VolumetricAsteroids
                 _ready = true;
                 if (_data == null) _stale = true;
             };
+            AsteroidSave.PackCache packs = _packs;
             Surface.Dug = chunks =>
             {
-                foreach (ChunkCoord c in chunks) { sbyte[] e = Field.Edited(c); if (e != null) _edits[c] = e; }
+                foreach (ChunkCoord c in chunks) 
+                {
+                    sbyte[] e = Field.Edited(c);
+                    if (e == null) continue;
+                    _edits[c] = e;
+                    ChunkCoord at = c;
+                    // packed ahead, so that a save while digging is quick
+                    WorkQueue.Add(() => { try { packs.Chunk(at, e); } catch (Exception) { } });
+                }
                 _stale = true; _change++; _changed = Time.realtimeSinceStartup;
             };
             _mass = plan.Mass;
