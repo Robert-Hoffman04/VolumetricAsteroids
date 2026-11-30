@@ -945,6 +945,7 @@ namespace VolumetricAsteroidsDev
             Check(t.Real(steps) && t.MaxMove < 0.1 && t.MaxSpeed < 0.1 && t.ContactSteps > t.Steps * 0.95 && t.PartCount == _craft.parts.Count && Thrust() > 1,
                 _tag + " " + name + ": held by thrust for " + F(t.Steps * 0.02, "F0") + " s: " + t.Sum);
             Vector3 vel = _ast.rootPart.rb.velocity;
+            Data(name + " shell", "shifts over 0.5 m followed " + _col.ShiftsProved + ", not followed " + _col.ShiftsWrong + ", resyncs " + _col.Resyncs + ", anchor moved " + _col.Reanchors + ", limited " + _col.Limited);
             if (!events) { yield return HoldControls(t, name, baseStep, baseDv); Destroy(t.gameObject); yield break; }
 
             if (steps < 15000) { _rock.rb.angularVelocity = WorldDir(Vector3.forward) * 0.0018f; yield return Steps(200); } // the spin 300 s of thrust gives it
@@ -997,7 +998,7 @@ namespace VolumetricAsteroidsDev
             FloatingOrigin.SetOffset(_craft.transform.position + new Vector3(300, -200, 100));
             float moved = (_craft.rootPart.transform.position - shiftFrom).magnitude;
             yield return Steps(150);
-            Data("origin shift", "shell resyncs " + (_col.Resyncs - resyncs) + " in 150 steps, " + resyncs + " before; shell " + (_col.Shell == null ? "none" : F((_col.Shell.transform.position - _rock.transform.TransformPoint(_col.Shell.transform.localPosition)).magnitude, "F5") + " m off, velocity against the rock " + F((_col.Shell.velocity - _rock.rb.velocity).magnitude, "F5") + " m/s") + ", rock velocity " + F(_rock.rb.velocity.magnitude, "F4") + ", spin " + F(_rock.rb.angularVelocity.magnitude, "F5"));
+            Data("origin shift", "shifts over 0.5 m followed " + _col.ShiftsProved + ", not followed " + _col.ShiftsWrong + "; shell resyncs " + (_col.Resyncs - resyncs) + " in 150 steps, " + resyncs + " before; shell " + (_col.Shell == null ? "none" : F((_col.Shell.transform.position - _rock.transform.TransformPoint(_col.Shell.transform.localPosition)).magnitude, "F5") + " m off, velocity against the rock " + F((_col.Shell.velocity - _rock.rb.velocity).magnitude, "F5") + " m/s") + ", rock velocity " + F(_rock.rb.velocity.magnitude, "F4") + ", spin " + F(_rock.rb.angularVelocity.magnitude, "F5"));
             Check(calm(150) && moved > 300, _tag + " floating origin shifted by " + F(moved, "F0") + " m: " + t.Sum);
 
             yield return Rest(t, "rebuild");
@@ -1571,6 +1572,7 @@ namespace VolumetricAsteroidsDev
             Place(_craft, _chamber, Vector3.right, Vector3.zero);
             yield return Guarded(Costs(field), "large costs");
             Check(ready(), _tag + " everything is unpacked");
+            Data("shell", "shifts over 0.5 m followed " + _col.ShiftsProved + ", not followed " + _col.ShiftsWrong + ", resyncs " + _col.Resyncs + ", anchor moved " + _col.Reanchors);
             Data("inertia in use", _rock.rb.inertiaTensor.ToString("E2"));
             Data("distance", F((_rock.transform.position - _craft.transform.position).magnitude, "F0") + " m from the asteroid's centre");
             RayCheck(_tag + ": ");

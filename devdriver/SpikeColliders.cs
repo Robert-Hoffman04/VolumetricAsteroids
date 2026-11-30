@@ -409,8 +409,13 @@ namespace VolumetricAsteroidsDev
             if (a.isKinematic) { _tracked = false; }
             if (Moved()) Reanchor();
             Vector3 ideal = t.TransformPoint(_anchor);
-            Vector3 left = _tracked ? _pos - _shift : ideal, right = _tracked ? _pos + _shift : ideal;
-            _pos = (left - ideal).sqrMagnitude <= (right - ideal).sqrMagnitude ? left : right; // which way the game counts its shifts
+            if (_tracked)
+            {
+                // Positions lose the offset. Only shifts well above the rock's own coarseness can prove it.
+                if (_shift.sqrMagnitude > 0.25f) { Vector3 off = _pos - _shift - ideal; if (off.magnitude < 0.02f) ShiftsProved++; else ShiftsWrong++; }
+                _pos -= _shift;
+            }
+            else _pos = ideal;
             _shift = Vector3.zero;
             // Far from the rock's centre its own pose is coarse (0.1 mm at 2 km, and it moves in those steps), which as a wall
             // velocity would be centimetres per second. So the shell keeps its own pose near the craft, moves by the rock's
@@ -472,7 +477,7 @@ namespace VolumetricAsteroidsDev
             foreach (var k in _entries) if (k.Value.Object != null) k.Value.Object.transform.localPosition = Corner(k.Key) - _anchor;
             _tracked = false;
         }
-        public int Reanchors;
+        public int Reanchors, ShiftsProved, ShiftsWrong;
 
         private sealed class Push { public object Key; public Vector3 Impulse, Point; public float Weight, Mass, Speed; public Vessel Vessel; public Rigidbody Body; }
         private readonly Dictionary<object, Push> _pushes = new Dictionary<object, Push>();
