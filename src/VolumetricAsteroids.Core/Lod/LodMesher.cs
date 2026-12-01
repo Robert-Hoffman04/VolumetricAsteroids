@@ -68,6 +68,7 @@ namespace VolumetricAsteroids.Core
             bool edits = _field.HasEditsNear(key.Level, c) || border && _field.HasEditsNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1));
             if (!edits && !Possible(key)) return null;
             _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d);
+            if (key.Coarser != 0) AsCoarse();
             int top = border ? N : N - 1;
             for (int z = 0; z <= top; z++)
                 for (int y = 0; y <= top; y++)
@@ -96,6 +97,41 @@ namespace VolumetricAsteroids.Core
                         Interval i = _field.Shape.Bound(c, (part * 0.5 + voxel) * 1.7320508075688772 * 1.000001);
                         if (i.Lo <= q && i.Hi >= -q) return true;
                     }
+            return false;
+        }
+
+        /// <summary>
+        /// Where a coarser neighbour touches, its grid decides what is rock: samples between its own are blended from them. Else a
+        /// bump smaller than its cells shows on this side only, and the surface over it ends at the border with nothing to meet.
+        /// A blend of samples all on one side of the surface stays on that side, so every crossing seen here has a coarse cell
+        /// to connect to. The coarser neighbour's own samples are kept, and both sides of the border blend them the same way.
+        /// </summary>
+        private void AsCoarse()
+        {
+            int end = _first + _s;
+            for (int z = _first; z < end; z++)
+                for (int y = _first; y < end; y++)
+                    for (int x = _first; x < end; x++)
+                    {
+                        if (((x | y | z) & 1) == 0 || !TouchesCoarser(x, y, z)) continue;
+                        // _first is even, so these are the coarser grid's samples, all within the block
+                        int x0 = x & ~1, y0 = y & ~1, z0 = z & ~1, x1 = x0 + (x & 1) * 2, y1 = y0 + (y & 1) * 2, z1 = z0 + (z & 1) * 2;
+                        double sum = 0; int n = 0;
+                        for (int k = 0; k < 8; k++)
+                        {
+                            int sx = (k & 1) != 0 ? x1 : x0, sy = (k & 2) != 0 ? y1 : y0, sz = (k & 4) != 0 ? z1 : z0;
+                            if ((k & 1) != 0 && x1 == x0 || (k & 2) != 0 && y1 == y0 || (k & 4) != 0 && z1 == z0) continue;
+                            sum += At(sx, sy, sz); n++;
+                        }
+                        _d[((z - _first) * _s + y - _first) * _s + x - _first] = sum / n;
+                    }
+        }
+
+        // Any of the eight cells around the sample is in a coarser neighbour.
+        private bool TouchesCoarser(int x, int y, int z)
+        {
+            for (int k = 0; k < 8; k++)
+                if ((_key.Coarser & Bit(x - (k & 1), y - (k >> 1 & 1), z - (k >> 2))) != 0) return true;
             return false;
         }
 

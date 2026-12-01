@@ -93,6 +93,12 @@ namespace VolumetricAsteroids
         /// <summary>The next set is complete and hidden.</summary>
         public bool SwapPending { get; private set; }
 
+        /// <summary>For tests: the shown set's keys, meshes and mesh origins in the rock's frame.</summary>
+        public IEnumerable<(LodKey Key, Mesh Mesh, Vector3 Origin)> ShownMeshes()
+        {
+            foreach (var kv in _shown) if (kv.Value != null) yield return (kv.Key, kv.Value.Mesh, kv.Value.Go.transform.localPosition);
+        }
+
         public static AsteroidSurface Create(Transform parent, LodSurface surface, double extent, Renderer stock, Material material, Part part)
         {
             var go = new GameObject("VolumetricSurface") { layer = stock.gameObject.layer };

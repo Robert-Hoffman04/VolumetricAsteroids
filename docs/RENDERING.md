@@ -13,8 +13,10 @@ Pictures only. Nothing here makes or changes a collider; stock's colliders stay 
   then differ by one level at most (proved for 2 or more, tested). The coarsest level has at least 24 cells from centre to
   edge. Cost follows the surface nearby and the logarithm of the size.
 - **No seams.** The finer of two touching nodes connects to its coarser neighbour's vertices and makes all triangles on the
-  border (dual octree stitching, no skirts). The unit test finds 0 open edges on mixed levels of a stock-like shape. A feature smaller
-  than a coarse cell can leave a hole on a border: under 0.2 % of edges on a rough test rock.
+  border (dual octree stitching, no skirts). Where a coarser neighbour touches, the finer node blends the samples between the
+  coarser grid's from them, so both sides see the same rock there. Without that, a bump smaller than a coarse cell showed on the
+  fine side only and left a hole that came and went with the camera (in game: 1 of 66 sets on class E, 6 of 78 on a 600 m rock;
+  now 0, `render seams`). Unit tests find 0 open edges on rough and stock-like rocks from many viewpoints.
 - **Little popping.** Coarse vertices are moved onto the true surface, with normals measured there, so levels differ only by how
   triangles cut corners. Each new set is uploaded hidden, then swapped in one frame.
 - **Threads.** Up to 8 background threads (half of the processors); meshes are uploaded within 2 ms per frame for all asteroids

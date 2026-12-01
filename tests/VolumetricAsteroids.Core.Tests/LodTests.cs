@@ -71,15 +71,36 @@ public class LodTests
         Assert.Equal(0, open);
     }
 
-    [Fact]
-    public void RoughRockWithATunnelHasFewOpenEdges()
+    [Theory]
+    [InlineData(2, 58, 5, 3)]
+    [InlineData(3, 58, 5, 3)]
+    [InlineData(3, 40, -30, 20)]
+    [InlineData(3, -20, 50, -35)]
+    public void RoughRockWithATunnelIsWatertight(double factor, double x, double y, double z)
     {
         DensityField f = Rock(60, 0.25);
         f.Dig(new DigCapsule(new Double3(80, 5, 3), new Double3(30, 5, 3), 4));
-        List<LodMesh> m = Meshes(f, 90, 2, new Double3(58, 5, 3));
+        List<LodMesh> m = Meshes(f, 90, factor, new Double3(x, y, z));
         (int open, int total) = Edges(m);
-        // a feature smaller than a coarse cell can leave a gap on a border
-        Assert.True(open < total * 0.002, open + " of " + total);
+        // a feature smaller than a coarse cell used to leave a gap where the finer side saw it and the coarser didn't
+        Assert.True(open == 0, open + " of " + total);
+    }
+
+    [Fact]
+    public void StockShapedRocksAreWatertightFromManyPlaces()
+    {
+        int open = 0, total = 0;
+        foreach (long seed in new long[] { 3, 11, 20014 })
+        {
+            DensityField f = new DensityField(Make.Shape(35, seed, "stock"), 0.5);
+            for (int i = 0; i < 12; i++)
+            {
+                double a = i * 0.9, h = 36 + i * 4;
+                (int o, int t) = Edges(Meshes(f, 45, 3, new Double3(Math.Cos(a) * h, Math.Sin(i * 1.7) * 10, Math.Sin(a) * h)));
+                open += o; total += t;
+            }
+        }
+        Assert.True(open == 0, open + " of " + total);
     }
 
     [Fact]

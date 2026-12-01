@@ -44,6 +44,7 @@ namespace VolumetricAsteroidsDev
             foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "patches", "pop", "fallback", "save" })
                 if (Only.Contains(t) || Only.Length == 0 && !t.StartsWith("material")) yield return Guarded(Test(t), t);
             if (Only.Contains("cost")) yield return Guarded(Cost(), "cost");
+            if (Only.Contains("seams")) yield return Guarded(Seams(), "seams");
             _done = true;
         }
 
