@@ -128,6 +128,53 @@ namespace VolumetricAsteroidsDev
             if (d != null) d.Die();
         }
 
+        // Like a player: a 5 m drill (TweakScale) on a craft pushed by a steady force into a rock with 1 m voxels. Candidate K.
+        // Every second: where the rock's colliders are along the drill's axis and at its rim, against where the density field says rock starts.
+        private IEnumerator PushedDrill()
+        {
+            yield return Adopt(true);
+            ConfigNode[] parts = Stack("probeCoreOcto2_v2", "batteryBank", "batteryBank", "batteryBank", "batteryBank", "VADrill");
+            ConfigNode ts = parts[5].AddNode("MODULE");
+            ts.AddValue("name", "TweakScale"); ts.AddValue("isEnabled", "True"); ts.AddValue("currentScale", "5"); ts.AddValue("defaultScale", "1.25");
+            Vessel d = null;
+            yield return Spawn("big cutter", VesselType.Probe, -60, parts, v => d = v);
+            yield return Steps(25);
+            Part dp = d.parts.First(p => p.partInfo.name == "VADrill");
+            var drill = dp.FindModuleImplementing<ModuleAsteroidDigger>();
+            Transform head = dp.FindModelTransform("DrillHead");
+            float tipBelowRoot = Vector3.Dot(d.rootPart.transform.position - head.position, d.rootPart.transform.up);
+            Place(d, _mouth + _outward * (tipBelowRoot + 6f), _outward, Vector3.zero, 0.3);
+            yield return Steps(25);
+            drill.StartCutting();
+            float deepest = -9, started = Time.time, next = 0;
+            while (Time.time - started < 90 && d != null)
+            {
+                // 0.3 m/s², like an engine, throttled off above 0.3 m/s
+                if (Vector3.Dot(d.rootPart.rb.velocity - _rock.rb.velocity, WorldDir(-_outward)) < 0.3f)
+                    foreach (Part p in d.parts) if (p.rb != null) p.rb.AddForce(WorldDir(-_outward) * 0.3f * p.rb.mass, ForceMode.Force);
+                yield return Steps(1);
+                deepest = Mathf.Max(deepest, Vector3.Dot(_rock.transform.InverseTransformPoint(head.position) - _mouth, -_outward));
+                if (Time.time - started < next) continue;
+                next += 1;
+                Vector3 ahead = -dp.transform.up, side = Vector3.Cross(ahead, Mathf.Abs(Vector3.Dot(ahead, Vector3.up)) < 0.9f ? Vector3.up : Vector3.right).normalized;
+                string line = "  K t " + F(Time.time - started, "F0") + " tip " + F(deepest, "F2") + " m in, status " + drill.status + ", digs " + drill.Digs + ", rel speed " + F(Vector3.Dot(d.rootPart.rb.velocity - _rock.rb.velocity, ahead), "F3");
+                foreach (float r in new[] { 0f, 1.25f, 2.4f })
+                {
+                    Vector3 from = head.position + side * r - ahead * (r == 0 ? 0.5f : 4.5f);
+                    float col = -1;
+                    foreach (RaycastHit h in Physics.RaycastAll(from, ahead, 12).OrderBy(h => h.distance))
+                        if (h.collider.attachedRigidbody == null || !d.parts.Any(p => p.rb == h.collider.attachedRigidbody)) { col = h.distance; break; }
+                    float fld = -1;
+                    for (float x = 0; x < 12; x += 0.02f) if (_m.Field.Evaluate(P(_rock.transform.InverseTransformPoint(from + ahead * x))) > 0) { fld = x; break; }
+                    line += "; r " + F(r, "F1") + ": collider at " + F(col, "F2") + ", field rock at " + F(fld, "F2");
+                }
+                Trace(line);
+            }
+            Check(deepest > 4, "K pushed 5 m drill reached " + F(deepest, "F2") + " m in");
+            yield return Shot("pushed-drill", d);
+            if (d != null) d.Die();
+        }
+
         // The drill in the VAB: the scene opens, the part comes from the part list and attaches under a probe core, no errors logged.
         private IEnumerator EditorCheck()
         {

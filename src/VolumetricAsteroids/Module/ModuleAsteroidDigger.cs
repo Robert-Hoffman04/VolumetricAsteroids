@@ -16,6 +16,8 @@ namespace VolumetricAsteroids
         [KSPField] public float digSpeed = 0.2f;  // metres of advance per second
         [KSPField] public float ecRate = 6f;      // per second while cutting
         [KSPField] public float reach = 0.4f;     // metres beyond the tip
+        [KSPField] public float bodyRadius = 0.625f; // metres: the widest part of the drill that must fit through what it cuts
+        [KSPField] public float bitLength = 0.7f;    // metres from the tip back to where the bit is that wide
 
         [KSPField(isPersistant = true)] public bool running;
 
@@ -24,6 +26,9 @@ namespace VolumetricAsteroids
         private const float Interval = 0.25f; // seconds between digs
         private Transform _head;
         private float _owed;
+        // where the last cut reached on the axis, in the rock's own coordinates: the field shows a cut only after the rock has been rebuilt
+        private ModuleVolumetricAsteroid _lastRock;
+        private Vector3 _lastReach;
         private readonly List<ModuleVolumetricAsteroid> _rocks = new List<ModuleVolumetricAsteroid>();
 
         /// <summary>The last state, for tests: true when the last tick cut rock.</summary>
@@ -68,14 +73,20 @@ namespace VolumetricAsteroids
             ModuleVolumetricAsteroid rock = null; float depth = 0;
             foreach (ModuleVolumetricAsteroid m in Rocks(tip))
                 if (FirstRock(m, tip, ahead, out depth)) { rock = m; break; }
-            if (rock == null) { status = Localizer.Format("#VolAst_Drill_noRock"); return; }
+            float body = Mathf.Min(bodyRadius, digRadius * 0.95f);
+            // a ball's front curves back off the axis: put it far enough ahead that it takes the rock across the drill's whole width
+            float lag = digRadius - Mathf.Sqrt(digRadius * digRadius - body * body);
+            if (rock == null) { status = Localizer.Format("#VolAst_Drill_noRock"); _lastRock = null; return; }
             double want = ecRate * dt, got = part.RequestResource(PartResourceLibrary.ElectricityHashcode, want);
             if (got < want * 0.99) { status = Localizer.Format("#VolAst_Drill_noPower"); return; }
-            // The capsule's front reaches depth + advance beyond the tip; its back sits inside the tunnel already cut.
-            Vector3 back = tip + ahead * (depth - digRadius), front = tip + ahead * (depth + digSpeed * dt - digRadius);
+            // Everything within the drill's width up to depth + advance goes; on the axis the cut reaches a little further.
             Transform t = rock.part.transform;
+            float adv = digSpeed * dt, x = depth + adv + lag;
+            if (rock == _lastRock) x = Mathf.Max(x, Mathf.Min(Vector3.Dot(t.TransformPoint(_lastReach) - tip, ahead) + adv, reach + lag + adv));
+            Vector3 front = tip + ahead * (x - digRadius), back = front - ahead * adv;
             if (!rock.DigCapsule(AsteroidCollision.D(t.InverseTransformPoint(back)), AsteroidCollision.D(t.InverseTransformPoint(front)), digRadius))
             { status = Localizer.Format("#VolAst_Drill_notReady"); return; }
+            _lastRock = rock; _lastReach = t.InverseTransformPoint(tip + ahead * x);
             Cutting = true; Digs++;
             status = Localizer.Format("#VolAst_Drill_cutting");
         }
@@ -98,22 +109,29 @@ namespace VolumetricAsteroids
             return _rocks;
         }
 
-        /// <summary>Distance along the axis from the tip to the first rock within reach, also across the cutter's width.</summary>
+        /// <summary>
+        /// How far ahead of the tip the nearest rock is anywhere across the drill's width (negative: beside the bit, behind the tip).
+        /// Each line starts at the bit's surface: further back the further it is from the axis.
+        /// </summary>
         private bool FirstRock(ModuleVolumetricAsteroid m, Vector3 tip, Vector3 ahead, out float depth)
         {
             Transform t = m.part.transform;
             Vector3 side = Vector3.Cross(ahead, Mathf.Abs(Vector3.Dot(ahead, Vector3.up)) < 0.9f ? Vector3.up : Vector3.right).normalized;
             Vector3 side2 = Vector3.Cross(ahead, side);
-            const float step = 0.05f;
-            for (depth = -0.1f; depth <= reach; depth += step)
+            float body = Mathf.Min(bodyRadius, digRadius * 0.95f), step = Mathf.Max(0.02f, body * 0.06f);
+            depth = float.MaxValue;
+            foreach (float k in new[] { 0f, 0.35f, 0.7f, 1f })
             {
-                Vector3 c = tip + ahead * depth;
-                if (Rock(m, t, c)) return true;
-                // the rim of the cutter: half its radius out, four ways, rock there counts too once past the tip
-                float r = digRadius * 0.5f;
-                if (Rock(m, t, c + side * r) || Rock(m, t, c - side * r) || Rock(m, t, c + side2 * r) || Rock(m, t, c - side2 * r)) return true;
+                int ways = k == 0 ? 1 : 8;
+                for (int w = 0; w < ways; w++)
+                {
+                    float a = w * Mathf.PI * 2 / ways;
+                    Vector3 off = (side * Mathf.Cos(a) + side2 * Mathf.Sin(a)) * (body * k);
+                    for (float x = -bitLength * k - step; x <= reach && x < depth; x += step)
+                        if (Rock(m, t, tip + off + ahead * x)) { depth = x; break; }
+                }
             }
-            return false;
+            return depth != float.MaxValue;
         }
 
         private static bool Rock(ModuleVolumetricAsteroid m, Transform t, Vector3 world) => m.Field.Evaluate(AsteroidCollision.D(t.InverseTransformPoint(world))) > 0;
