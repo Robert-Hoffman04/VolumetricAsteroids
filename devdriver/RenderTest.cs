@@ -43,6 +43,7 @@ namespace VolumetricAsteroidsDev
             _read = new Texture2D(W, H, TextureFormat.RGB24, false);
             foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "patches", "pop", "fallback", "save" })
                 if (Only.Contains(t) || Only.Length == 0 && !t.StartsWith("material")) yield return Guarded(Test(t), t);
+            if (Only.Contains("cost")) yield return Guarded(Cost(), "cost");
             _done = true;
         }
 
@@ -469,7 +470,7 @@ namespace VolumetricAsteroidsDev
         {
             var l = new List<float>();
             for (int i = 0; i < 200; i++) { yield return null; l.Add(Time.unscaledDeltaTime * 1000); }
-            l.Sort(); _median = l[100];
+            l.Sort(); _median = l[100]; _p95 = l[190];
         }
 
         private IEnumerator Fallback()
