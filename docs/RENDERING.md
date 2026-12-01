@@ -38,7 +38,11 @@ So, until shader bundles exist:
 
 - Outside: the asteroid's own stock material (also the glowing one, with its seeded colour). Mesh origins are the centre, so far-off
   vertices have float precision (0.1 mm at 2 km). Rocks over 100 m get a copy with the tilings scaled to their size.
-- Dug surfaces: a second submesh with `KSP/Bumped`, where digging changed the density. Texture coordinates by each triangle's
+- Dug surfaces (again since the outside material stretched along tunnels): a second submesh with `KSP/Bumped`, where digging changed the density.
+  Its picture is the outside's own rock texture; its colour per relative height is measured once per material by drawing a row of
+  patches off-screen with both materials under one light, and goes in the vertex colours. Not brightened for lamps any more, so
+  walls under the game's lamps read 16 to 19 (the old limit of 20 was set for the brightened grey). Where the projection axis
+  changes, straight texture seams show. Texture coordinates by each triangle's
   dominant axis (from its vertex normals), split vertices, 8 m per repeat, so they are the same in every chunk and level. The
   picture is made once from stock's texture, whose channels are masks, and is brighter than the outside so that the game's
   weak lamps show it. No darkening by depth: these shaders multiply lamps by it too. Shadows are the game's own.
