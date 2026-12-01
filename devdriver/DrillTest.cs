@@ -85,6 +85,49 @@ namespace VolumetricAsteroidsDev
         }
     
 
+        // TweakScale (candidate W): the drill at 5 m instead of 1.25 m cuts a tunnel four times as wide and draws sixteen times the power.
+        private IEnumerator ScaledDrill()
+        {
+            yield return Adopt(false);
+            Check(AssemblyLoader.loadedAssemblies.Any(a => a.name == "Scale"), "W TweakScale loaded");
+            ConfigNode[] parts = Stack("probeCoreOcto2_v2", "batteryBank", "batteryBank", "batteryBank", "batteryBank", "VADrill");
+            ConfigNode ts = parts[5].AddNode("MODULE");
+            ts.AddValue("name", "TweakScale"); ts.AddValue("isEnabled", "True"); ts.AddValue("currentScale", "5"); ts.AddValue("defaultScale", "1.25");
+            Vessel d = null;
+            yield return Spawn("big cutter", VesselType.Probe, -60, parts, v => d = v);
+            yield return Steps(25);
+            Part dp = d.parts.First(p => p.partInfo.name == "VADrill");
+            var drill = dp.FindModuleImplementing<ModuleAsteroidDigger>();
+            var prefab = dp.partInfo.partPrefab.FindModuleImplementing<ModuleAsteroidDigger>();
+            Transform head = dp.FindModelTransform("DrillHead");
+            float headOut = Vector3.Dot(head.position - dp.transform.position, -dp.transform.up), prefabOut = Vector3.Dot(dp.partInfo.partPrefab.FindModelTransform("DrillHead").position - dp.partInfo.partPrefab.transform.position, -dp.partInfo.partPrefab.transform.up);
+            Check(Mathf.Abs(drill.digRadius - 4 * prefab.digRadius) < 0.01f && Mathf.Abs(drill.reach - 4 * prefab.reach) < 0.01f && Mathf.Abs(drill.ecRate - 16 * prefab.ecRate) < 0.2f,
+                "W scaled module: radius " + F(drill.digRadius, "F2") + " (1.25 m: " + F(prefab.digRadius, "F2") + "), reach " + F(drill.reach, "F2") + ", EC/s " + F(drill.ecRate, "F2") + ", digSpeed " + F(drill.digSpeed, "F2"));
+            Check(Mathf.Abs(Mathf.Abs(headOut) - 4 * Mathf.Abs(prefabOut)) < 0.1f, "W model scaled: head " + F(headOut, "F2") + " m from the part, 1.25 m: " + F(prefabOut, "F2"));
+            float tipBelowRoot = Vector3.Dot(d.rootPart.transform.position - head.position, d.rootPart.transform.up);
+            Place(d, _mouth + _outward * (tipBelowRoot + 3.5f), _outward, Vector3.zero, 0.3);
+            yield return Steps(25);
+            double share = _m.Share;
+            drill.StartCutting();
+            float started = Time.time, deepest = 0;
+            while (Time.time - started < 90 && deepest < 6 && d != null)
+            {
+                foreach (Part p in d.parts) if (p.rb != null) p.rb.velocity = _rock.rb.velocity + WorldDir(-_outward) * 0.17f;
+                yield return Steps(1);
+                deepest = Mathf.Max(deepest, Vector3.Dot(_rock.transform.InverseTransformPoint(head.position) - _mouth, -_outward));
+            }
+            drill.StopCutting();
+            Check(deepest > 3 && drill.Digs > 10 && _m.Share < share && !_m.HasFailed, "W cut " + F(deepest, "F1") + " m with " + drill.Digs + " digs, status " + drill.status);
+            // 3 m in from the mouth: 3 m off the axis is open; a 1.25 m drill's tunnel (radius 1) would leave rock there
+            Vector3 side = Vector3.Cross(_outward, Vector3.right).normalized, other = Vector3.Cross(_outward, side).normalized, at = _mouth - _outward * 3;
+            double[] f = { _m.Field.Evaluate(P(at + side * 3f)), _m.Field.Evaluate(P(at - side * 3f)), _m.Field.Evaluate(P(at + other * 3f)), _m.Field.Evaluate(P(at - other * 3f)), _m.Field.Evaluate(P(at + side * 5f)) };
+            Check(f.Take(4).All(x => x < 0), "W tunnel 3 m off the axis is open all round: " + string.Join(", ", f.Take(4).Select(x => F(x, "F2")).ToArray()) + "; 5 m off: " + F(f[4], "F2"));
+            yield return Steps(30);
+            yield return Shot("scaled-drill", d);
+            yield return Shot("scaled-mouth", d, 8);
+            if (d != null) d.Die();
+        }
+
         // The drill in the VAB: the scene opens, the part comes from the part list and attaches under a probe core, no errors logged.
         private IEnumerator EditorCheck()
         {

@@ -576,7 +576,7 @@ namespace VolumetricAsteroidsDev
             {
                 _tag = c.ToString();
                 _keepModule = false;
-                yield return Guarded(c == 'D' ? Digging() : c == 'T' || c == 'U' ? Tunnel(c == 'U') : c == 'E' ? Edges() : c == 'X' ? Failure() : c == 'C' ? ClawDigs() : c == 'S' ? Saving() : c == 'M' ? MassTest() : c == 'R' ? ShapeOps() : c == 'G' ? DrillTunnel() : c == 'V' ? EditorCheck() : Candidate(false), "candidate " + c);
+                yield return Guarded(c == 'D' ? Digging() : c == 'T' || c == 'U' ? Tunnel(c == 'U') : c == 'E' ? Edges() : c == 'X' ? Failure() : c == 'C' ? ClawDigs() : c == 'S' ? Saving() : c == 'M' ? MassTest() : c == 'R' ? ShapeOps() : c == 'G' ? DrillTunnel() : c == 'W' ? ScaledDrill(): c == 'V' ? EditorCheck() : Candidate(false), "candidate " + c);
                 _deadline = float.MaxValue;
                 _throttle = 0;
                 Time.timeScale = 1;

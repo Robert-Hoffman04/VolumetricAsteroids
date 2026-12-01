@@ -29,3 +29,19 @@ readonly = true
 source = "${INSTANCE}/../../deploy/GameData/VolumetricAsteroidsDev"
 target = "GameData/VolumetricAsteroidsDev"
 readonly = true
+
+# TweakScale, from the launcher's mod store, read-only (the drill's TweakScale patch is tested with it)
+[[mappings]]
+source = "${MOD}/TweakScaleRescaled/3.3.2.1/content/GameData/TweakScale"
+target = "GameData/TweakScale"
+readonly = true
+
+[[mappings]]
+source = "${MOD}/TweakScaleRescaled-Redist/3.3.2.1/content/GameData/999_Scale_Redist.dll"
+target = "GameData/999_Scale_Redist.dll"
+readonly = true
+
+[[mappings]]
+source = "${MOD}/Harmony2/2.2.1.0/content/GameData/000_Harmony"
+target = "GameData/000_Harmony"
+readonly = true
