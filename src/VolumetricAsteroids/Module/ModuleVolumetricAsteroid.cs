@@ -60,6 +60,7 @@ namespace VolumetricAsteroids
         private bool _encoding;
         private float _changed, _packed;
         private float _holdSince = -1;
+        private string _size;
         /// <summary>For testing.</summary>
         public static bool NoHold;
         public const string DigsKey = "digs", UnreadableKey = "unreadableDigs";
@@ -353,14 +354,16 @@ namespace VolumetricAsteroids
             double radius = _radius > 0 ? _radius : Math.Pow(pa.volume / 4.1887902047863905, 1.0 / 3), voxel = _voxel;
             string url = stock.prefabBaseURL ?? "", type = stock.currentState == 2 ? "secondary" : "primary";
             string size = url.LastIndexOf('_') is int u && u >= 0 ? url.Substring(u + 1) : "";
+            _size = size;
             long seed = stock.seed;
+            string group = AsteroidSpawn.GroupOf(vessel), body = AsteroidSpawn.BodyOf(vessel);
             ShapeNode saved = _saved != null ? ConfigNodeAdapter.ToShapeNode(_saved) : null;
             List<ShapeRecipe> all = Recipes.All;
             string digs = _digs;
             DigFolder folder = digs != null ? Folder(_folder) : null;
             bool scale = _startMass == "pending";
             _phase = Phase.Building;
-            WorkQueue.Add(() => _plan = Make(digs, folder, saved, () => ShapeRecipe.Select(all, size, type, seed), v, tris, radius, voxel, seed, scale));
+            WorkQueue.Add(() => _plan = Make(digs, folder, saved, () => ShapeRecipe.Select(all, size, type, seed, group, body), v, tris, radius, voxel, seed, scale));
         }
 
         // In the background.
@@ -427,6 +430,9 @@ namespace VolumetricAsteroids
             if (plan.Error != null) throw plan.Error;
             if (_stock == null) throw new InvalidOperationException("stock's asteroid is gone");
             RecipeName = plan.Resolved.Get("name");
+            if (_saved == null)
+                Debug.Log("[VolumetricAsteroids] " + vessel.vesselName + " (class " + _size + ", group " + (AsteroidSpawn.GroupOf(vessel) ?? "none")
+                    + ", body " + AsteroidSpawn.BodyOf(vessel) + ") takes shape recipe " + RecipeName);
             if (plan.Unreadable != null)
                 Debug.LogWarning("[VolumetricAsteroids] " + vessel.vesselName + " has saved digs that can't be used (" + _digs + ": " + plan.Unreadable + "); it starts undug, and the save keeps naming them");
             else if (plan.Edits != null && !plan.Same)

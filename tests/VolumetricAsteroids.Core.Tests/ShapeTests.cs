@@ -136,6 +136,26 @@ public class ShapeTests
         Assert.Equal("stock", ShapeRecipe.Select(new ShapeRecipe[0], "C", "primary", 1).Name);
     }
 
+    [Fact]
+    public void SpawnGroupsAndBodiesChooseTheirOwnRecipes()
+    {
+        ShapeRecipe R(string name, params string[] extra) =>
+            ShapeRecipe.Parse(Make.Node(new[] { "name = " + name }.Concat(extra).Concat(new[] { "OP", "type = sphere" }).ToArray()));
+        var list = new List<ShapeRecipe> { R("belt", "groups = Kuiper, Inner Belt"), R("dres", "bodies = Dres"), R("bigDres", "bodies = dres, Jool", "classes = E") };
+        // a recipe that names groups or bodies is only for them; nothing else fits, so the rest stay stock
+        Assert.Equal("stock", ShapeRecipe.Select(list, "C", "primary", 1).Name);
+        Assert.Equal("stock", ShapeRecipe.Select(list, "C", "primary", 1, null, "Sun").Name);
+        Assert.All(Enumerable.Range(0, 50), s => Assert.Equal("belt", ShapeRecipe.Select(list, "C", "primary", s, "Inner Belt", "Sun").Name));
+        Assert.All(Enumerable.Range(0, 50), s => Assert.Equal("belt", ShapeRecipe.Select(list, "C", "primary", s, "kuiper", "Sun").Name));
+        Assert.All(Enumerable.Range(0, 50), s => Assert.Equal("dres", ShapeRecipe.Select(list, "C", "primary", s, null, "Dres").Name));
+        Assert.Contains(Enumerable.Range(0, 100), s => ShapeRecipe.Select(list, "E", "primary", s, null, "Dres").Name == "bigDres");
+        Assert.All(Enumerable.Range(0, 50), s => Assert.Equal("bigDres", ShapeRecipe.Select(list, "E", "primary", s, null, "Jool").Name));
+        // a recipe for everywhere still fits rocks in a group or at a body, by weight
+        list.Add(R("anywhere", "weight = 1"));
+        Assert.Contains(Enumerable.Range(0, 100), s => ShapeRecipe.Select(list, "C", "primary", s, null, "Dres").Name == "anywhere");
+        Assert.Equal("anywhere", ShapeRecipe.Select(list, "C", "primary", 1, "Other", "Eve").Name);
+    }
+
     private sealed class Cube : DensityOperation
     {
         public readonly double Half;

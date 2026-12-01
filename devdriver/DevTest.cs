@@ -116,7 +116,7 @@ namespace VolumetricAsteroidsDev
         protected static uint NewPartId() => ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState);
 
         /// <summary>An asteroid, as the game makes them, ahead of the active vessel on its orbit.</summary>
-        protected static Vessel SpawnAsteroid(string name, UntrackedObjectClass c, int seed, double ahead, int state = 1)
+        protected static Vessel SpawnAsteroid(string name, UntrackedObjectClass c, int seed, double ahead, int state = 1, Action<ConfigNode> edit = null)
         {
             ConfigNode pn = ProtoVessel.CreatePartNode("PotatoRoid", NewPartId());
             ConfigNode module = pn.AddNode("MODULE");
@@ -125,8 +125,9 @@ namespace VolumetricAsteroidsDev
             module.AddValue("seed", seed);
             module.AddValue("currentState", state); // 1 = primary, 2 = secondary
             ConfigNode discovery = ProtoVessel.CreateDiscoveryNode(DiscoveryLevels.Owned, c, 1e9, 1e9);
-            return HighLogic.CurrentGame.AddVessel(ProtoVessel.CreateVesselNode(name, VesselType.SpaceObject, Ahead(ahead), 0,
-                new[] { pn }, new ConfigNode("ACTIONGROUPS"), discovery)).vesselRef;
+            ConfigNode vn = ProtoVessel.CreateVesselNode(name, VesselType.SpaceObject, Ahead(ahead), 0, new[] { pn }, new ConfigNode("ACTIONGROUPS"), discovery);
+            edit?.Invoke(vn);
+            return HighLogic.CurrentGame.AddVessel(vn).vesselRef;
         }
 
         protected static Orbit Ahead(double metres)

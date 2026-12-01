@@ -23,3 +23,4 @@
 - Dug rock takes its share of mass and ore with it, and the centre of mass follows (`docs/MASS.md`). Recipes other than stock scale the starting mass by their volume.
 - All shape operations of the plan for recipe writers: capsule and height map sources, cellular noise, warp, terracing, caves, tunnels and voids, and scale, rotation and offset for each (`docs/SHAPES.md`). The default shape is unchanged.
 - The RC-125 Rock Cutter: a 1.25 m part that cuts a 2 m tunnel into asteroids at 0.2 m/s for 6 electric charge a second. It collects nothing; the cut rock and the ore in it are gone. Stock drills are unchanged (`docs/DRILL.md`).
+- Shape recipes can be for spawn areas: `groups` (Kopernicus asteroid groups) and `bodies` (the body a rock appeared at).

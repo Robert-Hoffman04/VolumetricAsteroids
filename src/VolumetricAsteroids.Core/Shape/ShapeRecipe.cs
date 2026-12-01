@@ -10,20 +10,21 @@ namespace VolumetricAsteroids.Core
     {
         public const string NodeName = "VOLUMETRIC_ASTEROID_SHAPE";
 
-        private readonly HashSet<string> _classes, _types; // null = any
+        private readonly HashSet<string> _classes, _types, _groups, _bodies; // null = any
         private readonly List<ShapeNode> _operations;
 
         public string Name { get; }
         public double Weight { get; }
 
-        private ShapeRecipe(string name, double weight, HashSet<string> classes, HashSet<string> types, List<ShapeNode> operations)
+        private ShapeRecipe(string name, double weight, HashSet<string> classes, HashSet<string> types, HashSet<string> groups, HashSet<string> bodies,
+            List<ShapeNode> operations)
         {
-            Name = name; Weight = weight; _classes = classes; _types = types; _operations = operations;
+            Name = name; Weight = weight; _classes = classes; _types = types; _groups = groups; _bodies = bodies; _operations = operations;
         }
 
         /// <summary>The close approximation of the game's own shape, used when no other recipe applies.</summary>
         public static ShapeRecipe Default { get; } =
-            new ShapeRecipe("stock", 1, null, null, new List<ShapeNode> { new ShapeNode("OP").Add("type", "stock") });
+            new ShapeRecipe("stock", 1, null, null, null, null, new List<ShapeNode> { new ShapeNode("OP").Add("type", "stock") });
 
         public static ShapeRecipe Parse(ShapeNode node)
         {
@@ -34,7 +35,7 @@ namespace VolumetricAsteroids.Core
             foreach (var v in node.Values)
                 switch (v.Key)
                 {
-                    case "name": case "classes": case "types": break;
+                    case "name": case "classes": case "types": case "groups": case "bodies": break;
                     case "weight":
                         if (!double.TryParse(v.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out weight) || !(weight >= 0) || double.IsInfinity(weight))
                             throw new ShapeException(where + ": weight must be 0 or more");
@@ -48,13 +49,13 @@ namespace VolumetricAsteroids.Core
             if (types != null)
                 foreach (string t in types)
                     if (t != "primary" && t != "secondary") throw new ShapeException(where + ": unknown type '" + t + "' (primary, secondary)");
-            return new ShapeRecipe(name, weight, Set(node.Get("classes")), types, node.Nodes.ToList());
+            return new ShapeRecipe(name, weight, Set(node.Get("classes")), types, Set(node.Get("groups"), true), Set(node.Get("bodies"), true), node.Nodes.ToList());
         }
 
-        private static HashSet<string> Set(string s)
+        private static HashSet<string> Set(string s, bool anyCase = false)
         {
             if (string.IsNullOrEmpty(s)) return null;
-            var set = new HashSet<string>(s.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0));
+            var set = new HashSet<string>(s.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0), anyCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             return set.Count == 0 ? null : set;
         }
 
@@ -62,15 +63,20 @@ namespace VolumetricAsteroids.Core
         public IEnumerable<string> HeightMaps =>
             _operations.Where(o => o.Get("type") == "heightmap" && o.Get("map") != null).Select(o => o.Get("map").Trim());
 
-        public bool AppliesTo(string sizeClass, string type) =>
-            (_classes == null || _classes.Contains(sizeClass)) && (_types == null || _types.Contains(type));
+        /// <summary>
+        /// Whether the recipe is for this asteroid. <paramref name="group"/> is the spawn group that made it (Kopernicus's asteroid groups), null
+        /// for none; <paramref name="body"/> the body it orbited when it appeared. A recipe that names groups or bodies is only for those.
+        /// </summary>
+        public bool AppliesTo(string sizeClass, string type, string group = null, string body = null) =>
+            (_classes == null || _classes.Contains(sizeClass)) && (_types == null || _types.Contains(type))
+            && (_groups == null || group != null && _groups.Contains(group)) && (_bodies == null || body != null && _bodies.Contains(body));
 
         /// <summary>
-        /// Picks a recipe by class, type ("primary" or "secondary"), weight and seed. The order of the list doesn't matter.
+        /// Picks a recipe by class, type ("primary" or "secondary"), spawn group, body, weight and seed. The order of the list doesn't matter.
         /// </summary>
-        public static ShapeRecipe Select(IEnumerable<ShapeRecipe> recipes, string sizeClass, string type, long seed)
+        public static ShapeRecipe Select(IEnumerable<ShapeRecipe> recipes, string sizeClass, string type, long seed, string group = null, string body = null)
         {
-            List<ShapeRecipe> fit = recipes.Where(r => r.Weight > 0 && r.AppliesTo(sizeClass, type)).OrderBy(r => r.Name, StringComparer.Ordinal).ToList();
+            List<ShapeRecipe> fit = recipes.Where(r => r.Weight > 0 && r.AppliesTo(sizeClass, type, group, body)).OrderBy(r => r.Name, StringComparer.Ordinal).ToList();
             double total = fit.Sum(r => r.Weight), pick = Rng.For(seed, -1, "recipe").NextDouble() * total;
             foreach (ShapeRecipe r in fit) { pick -= r.Weight; if (pick < 0) return r; }
             return fit.Count > 0 ? fit[fit.Count - 1] : Default;

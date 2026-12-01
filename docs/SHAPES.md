@@ -11,7 +11,33 @@ which is the game's own shape. The mod ships no other recipe.
 | `name` | Required, unique. |
 | `classes` | Size classes it is for, such as `A,B,C`. Empty means all. |
 | `types` | `primary`, `secondary` or both. Empty means both. |
+| `groups` | Spawn groups it is for: Kopernicus asteroid groups (`Asteroids { Asteroid { name = ... } }`), by name. Empty means any rock, from a group or not. |
+| `bodies` | Bodies it is for: the body the rock orbited when it appeared, such as `Dres` or `Sun`. Empty means all. |
 | `weight` | Chance against the other fitting recipes (default 1; 0 turns it off). |
+
+A recipe that names groups or bodies fits only those rocks; one that names neither fits rocks everywhere, so it shares them by weight.
+Names are matched without regard to case. The body is recorded with the vessel when the rock appears, so a rock that later drifts into
+another body's sphere of influence keeps it; a rock already in a save before this mod records the body it orbits when the game first
+loads it. Stock spawns its asteroids on Sun orbits that pass Kerbin, around Dres, and on Sun orbits between planets for Sentinel
+contracts; none of them has a group. The game's log names each new rock's class, group, body and recipe.
+
+```
+VOLUMETRIC_ASTEROID_SHAPE           // long, thin rocks in the Dres belt
+{
+    name = dresSplinter
+    bodies = Dres
+    OP { type = ellipsoid  size = 1.6-2.2, 0.5-0.7, 0.5-0.8 }
+    OP { type = noise  kind = ridged  amplitude = 0.05-0.1  wavelength = 0.4 }
+}
+VOLUMETRIC_ASTEROID_SHAPE           // for a planet pack's asteroid group named "Kuiper Belt"
+{
+    name = kuiperIce
+    groups = Kuiper Belt
+    classes = D,E,F
+    OP { type = sphere }
+    OP { type = crater  count = 4-10  radius = 0.1-0.3 }
+}
+```
 
 The asteroid's seed decides between fitting recipes. The order of the configs doesn't matter, so ModuleManager patches
 can add, change or remove recipes freely.
