@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.0.1 (unreleased)
+## 0.0.1-alpha (2026-12-01)
+
+First public alpha.
+
 
 - Project set up: plan, folder structure, build for stock KSP and compile check for KSP Retooled.
 - Test instances, deploy and launch-test scripts, and an in-game test driver for both games.
@@ -26,3 +29,5 @@
 - Shape recipes can be for spawn areas: `groups` (Kopernicus asteroid groups) and `bodies` (the body a rock appeared at).
 - Fixed small gaps that came and went where pieces of different detail meet.
 - Dug rock no longer stretches its texture along tunnels: flat texture placement with the outside's own texture and measured colours.
+- Small rocks, every stock size among them, are drawn at full detail everywhere: no detail zones, nothing changes as the camera moves (`fullDetailTriangles`).
+- The game's part highlighter no longer gives every surface piece its own copy of the rock's material.

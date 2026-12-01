@@ -3,6 +3,51 @@
 A Kerbal Space Program mod that replaces the stock asteroids with volumetric ones you can dig into: tunnels, caverns
 and mined-out hollows that stay where you made them.
 
-**Not playable yet.** The mod is in early development and there is no release.
+**Public alpha.** It's playable, but expect rough edges. Please report problems on the
+[issue tracker](https://github.com/Robert-Hoffman04/VolumetricAsteroids/issues), with your KSP.log if you can.
 
-Planned support: stock KSP 1.12 and KSP Retooled 1.13. Requires ModuleManager.
+## What it does
+
+- **Solid rock:** asteroids become solid rock that keeps the stock shape and look. Craft and parts collide with
+  the surface you see, including inside tunnels.
+- **Digging:** the **RC-125 Rock Cutter** (Utility; Advanced Science Tech) cuts a 2 m tunnel at 0.2 m/s for 6
+  electric charge a second. Rock it cuts is gone. Ore stays stock: the rock you remove takes its share of the
+  asteroid's mass and ore with it, and the centre of mass follows. Stock drills work as before.
+- **Saving:** digs are saved with your game, in small files in the save's folder.
+- **Shape recipes:** other mods and players can give asteroids other shapes, per size class, per Kopernicus
+  asteroid group or per body. See [docs/SHAPES.md](docs/SHAPES.md).
+
+## Install
+
+1. Install ModuleManager (required; on CKAN or the KSP forum).
+2. Copy the `GameData/VolumetricAsteroids` folder from the release zip into your KSP `GameData` folder.
+
+The mod is built for KSP 1.12. TweakScale is supported for the Rock Cutter but not required.
+
+KSP Retooled: earlier alpha builds were tested in it too, but this release was only tested in stock KSP 1.12.
+
+## Settings
+
+Edit `GameData/VolumetricAsteroids/Settings.cfg`:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `detailDistance` | 3 | Detail on big rocks: higher is sharper and slower (2 to 20). |
+| `fullDetailTriangles` | 300000 | Rocks up to this size are drawn at full detail everywhere. That covers every stock-sized rock. |
+| `detailAroundAllCraft` | False | Full detail around every loaded craft, not only the camera. Can cost a lot of performance. |
+| `uploadBudget` | 2 | Milliseconds per frame spent on new surface pieces. |
+| `workers` | 0 | Background threads (0 = automatic). |
+
+Collision is always at full detail, whatever these settings are.
+
+## Known issues
+
+- **Holes:** holes have been reported in the surface of some rocks while the camera moves. They haven't been
+  reproduced in testing yet ([notes](docs/HOLES_INVESTIGATION.md)).
+- **Texture patches:** some patches of the surface can look lower resolution than the rest.
+- **Lamps:** dug tunnel walls are somewhat dim under the game's lamps.
+- **Seams:** dug walls can show straight seams where the texture direction changes.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
