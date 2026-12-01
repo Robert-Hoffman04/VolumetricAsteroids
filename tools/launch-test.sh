@@ -22,6 +22,28 @@ ours() { host sh -c 'for p in $(pgrep -f "[K]SP_x64.exe"); do tr "\0" "\n" </pro
 [ -z "$(ours)" ] || { echo "$NAME already running" >&2; exit 1; }
 mkdir -p "$RUN" "$U" "$I/prefix"
 cp "$REPO/tools/instances/$NAME.toml" "$I/instance.toml"
+# FULLMODS=1: also every mod the with-mod instance enables, for this run only (not what this instance already maps)
+rm -f "$I/mods.lock.json"
+if [ -n "${FULLMODS:-}" ]; then
+  python3 - "$PROJECTS/KSPLauncher/graphical-launcher-test-v2/data/instances/with-mod/mods.lock.json" "$I/instance.toml" "$I/mods.lock.json" <<'EOF'
+import json, re, sys
+lock = json.load(open(sys.argv[1]))
+have = set(re.findall(r'target = "([^"]+)"', open(sys.argv[2]).read()))
+lock["mods"] = [m for m in lock["mods"] if m.get("enabled") and not any(x["target"] in have for x in m["mappings"])]
+json.dump(lock, open(sys.argv[3], "w"), indent=1)
+print("full mod set:", len(lock["mods"]), "mods")
+EOF
+  # and with-mod's on-demand part textures, which keeps that many parts' textures within video memory
+  printf '\n[[mappings]]\nsource = "%s"\ntarget = "GameData/OnDemandPartTextures"\nreadonly = true\n' "$PROJECTS/KSPOnDemandTextures/deploy/GameData/OnDemandPartTextures" >>"$I/instance.toml"
+fi
+# EXTRA="Deferred Scatterer": also map those mods from the launcher's mod store, read-only, for this run only
+STORE="$PROJECTS/KSPLauncher/graphical-launcher-test-v2/data/mod"
+for mod in ${EXTRA:-}; do
+  ver=$(ls "$STORE/$mod" | sort -V | tail -1)
+  for d in "$STORE/$mod/$ver/content/GameData/"*; do
+    printf '\n[[mappings]]\nsource = "%s"\ntarget = "GameData/%s"\nreadonly = true\n' "\${MOD}/$mod/$ver/content/GameData/$(basename "$d")" "$(basename "$d")" >>"$I/instance.toml"
+  done
+done
 [ -f "$U/settings.cfg" ] || cp "$REPO/tools/instances/settings.cfg" "$U/"
 rm -f "$L" "$T" "$U"/volasteroids-*.png
 echo "${*:2}" | sed 's/^$/survey/' >"$U/volasteroids-test.txt"
@@ -37,7 +59,7 @@ while :; do
   grep -aq "Assembly 'VolumetricAsteroids.*missing" "$L" 2>/dev/null && { why="PLUGIN DID NOT LOAD"; break; }
   size=$(cat "$L" "$T" 2>/dev/null | wc -c)
   [ "$size" = "$last" ] || { last=$size; grow=$now; }
-  [ $((now - grow)) -ge 120 ] && { why="STALLED: log quiet for 120 s"; break; } # Proton's first start is quiet for long
+  [ $((now - grow)) -ge "${QUIET:-120}" ] && { why="STALLED: log quiet for ${QUIET:-120} s"; break; } # Proton's first start is quiet for long
   [ $((now - start)) -ge "$LIMIT" ] && { why="TIME LIMIT $LIMIT s"; break; }
   [ $((now - start)) -ge 90 ] && [ -z "$(ours)" ] && { why="KSP died"; break; }
   sleep 3

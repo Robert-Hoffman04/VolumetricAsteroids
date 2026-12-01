@@ -45,6 +45,7 @@ namespace VolumetricAsteroidsDev
                 if (Only.Contains(t) || Only.Length == 0 && !t.StartsWith("material")) yield return Guarded(Test(t), t);
             if (Only.Contains("cost")) yield return Guarded(Cost(), "cost");
             if (Only.Contains("seams")) yield return Guarded(Seams(), "seams");
+            if (Only.Contains("holes")) yield return Guarded(Holes(), "holes");
             _done = true;
         }
 

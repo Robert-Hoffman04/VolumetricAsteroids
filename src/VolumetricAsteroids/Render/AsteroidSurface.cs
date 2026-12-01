@@ -56,6 +56,7 @@ namespace VolumetricAsteroids
 
         private LodSurface _surface;
         private double _extent;
+        private bool _full; // all at full detail: small enough that detail levels save nothing worth having
         private Material[] _outside, _both;
         private RockMaterial.Cut _cut;
         private MaterialPropertyBlock _block;
@@ -95,6 +96,9 @@ namespace VolumetricAsteroids
         /// <summary>The next set is complete and hidden.</summary>
         public bool SwapPending { get; private set; }
 
+        /// <summary>For tests: the viewpoints of the last set asked for, in the rock's frame.</summary>
+        public Double3[] LastEyes => _eyes;
+
         /// <summary>For tests: the shown set's keys, meshes and mesh origins in the rock's frame.</summary>
         public IEnumerable<(LodKey Key, Mesh Mesh, Vector3 Origin)> ShownMeshes()
         {
@@ -107,6 +111,7 @@ namespace VolumetricAsteroids
             go.transform.SetParent(parent, false);
             var s = go.AddComponent<AsteroidSurface>();
             s._surface = surface; s._extent = extent; s._outside = new[] { material }; s._layer = go.layer; s._part = part;
+            s._full = FullDetailTriangles(extent, surface.Field.VoxelSize) <= Settings.FullDetailTriangles;
             // carries the secondary asteroids' seeded glow colour
             s._block = new MaterialPropertyBlock();
             stock.GetPropertyBlock(s._block);
@@ -114,6 +119,12 @@ namespace VolumetricAsteroids
             s._both = new[] { material, s._cut.Material };
             return s;
         }
+
+        /// <summary>About how many triangles the whole surface has at full detail: two per voxel face of a sphere that wide.</summary>
+        public static double FullDetailTriangles(double extent, double voxel) => 8 * Math.PI * extent * extent / (voxel * voxel);
+
+        /// <summary>Drawn at full detail everywhere, so the camera's place doesn't matter.</summary>
+        public bool Full => _full;
 
         /// <summary>Removes rock. The field is dug in the background, then picture and colliders change together.</summary>
         public void Dig(IDigShape dig) { _digs.Add(dig); }
@@ -151,7 +162,7 @@ namespace VolumetricAsteroids
             if (_request == null)
             {
                 Double3[] eyes = Eyes();
-                if (eyes.Length > 0 && (_digs.Count > 0 || Moved(eyes))) Begin(eyes);
+                if (eyes.Length > 0 && (_digs.Count > 0 || (_full ? _eyes == null : Moved(eyes)))) Begin(eyes);
             }
             Request r = _request;
             if (r == null) return;
@@ -214,7 +225,7 @@ namespace VolumetricAsteroids
             _digs.Clear();
             _request = r; _eyes = eyes;
             LodSurface surface = _surface;
-            double extent = _extent, factor = Settings.DetailDistance;
+            double extent = _extent, factor = _full ? double.PositiveInfinity : Settings.DetailDistance;
             RockMaterial.Cut cut = _cut;
             var have = new HashSet<LodKey>(_shown.Keys);
             WorkQueue.Add(() =>
@@ -405,11 +416,31 @@ namespace VolumetricAsteroids
             if (r.After != r.Before) Dug?.Invoke(r.After);
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
-            if (changed && _part != null) _part.RefreshHighlighter(); // its outline covers whichever renderers exist
+            if (changed && _part != null)
+            {
+                _part.RefreshHighlighter(); // its outline covers whichever renderers exist
+                Unshare();
+            }
             LastBuildMs = r.Age.Elapsed.TotalMilliseconds;
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
             if (r.Digs.Length > 0) { Digs += r.Digs.Length; LastDigMs = LastBuildMs; WorstDigSwapMs = Math.Max(WorstDigSwapMs, LastSwapMs); }
             Swapped?.Invoke();
+        }
+
+        // The game's highlighter reads renderer.material while it collects renderers, which gives every piece its own copy of the
+        // rock's material, a new one each time the piece's materials were set again. The pieces get the shared ones back.
+        private void Unshare()
+        {
+            foreach (Piece p in _shown.Values) if (p != null) Unshare(p);
+            foreach (Piece p in _pool) Unshare(p);
+        }
+
+        private void Unshare(Piece p)
+        {
+            Material now = p.Renderer.sharedMaterial;
+            if (p.Materials == null || now == p.Materials[0]) return;
+            p.Renderer.sharedMaterials = p.Materials;
+            if (now != null && now != _outside[0] && (_cut == null || now != _cut.Material)) Destroy(now);
         }
 
         private void Recycle(Piece p)

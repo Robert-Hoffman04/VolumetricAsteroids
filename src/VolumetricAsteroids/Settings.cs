@@ -9,6 +9,8 @@ namespace VolumetricAsteroids
         public static bool DetailAroundAllCraft;
         /// <summary>A piece of surface is refined nearer than this many times its size. Higher is sharper and slower.</summary>
         public static double DetailDistance = 3;
+        /// <summary>Rocks with no more triangles than this at full detail are drawn at full detail everywhere, without detail levels.</summary>
+        public static double FullDetailTriangles = 300000;
         /// <summary>Main-thread milliseconds per frame for uploading meshes.</summary>
         public static double UploadBudget = 2;
         /// <summary>Background threads; 0 chooses by processor.</summary>
@@ -31,6 +33,7 @@ namespace VolumetricAsteroids
             {
                 if (bool.TryParse(n.GetValue("detailAroundAllCraft"), out bool b)) DetailAroundAllCraft = b;
                 DetailDistance = Number(n, "detailDistance", DetailDistance, 2, 20);
+                FullDetailTriangles = Number(n, "fullDetailTriangles", FullDetailTriangles, 0, 1e8);
                 UploadBudget = Number(n, "uploadBudget", UploadBudget, 0.1, 100);
                 if (bool.TryParse(n.GetValue("debugDig"), out bool dig)) DebugDig = dig;
                 if (System.Enum.TryParse(n.GetValue("debugDigKey"), true, out UnityEngine.KeyCode key)) DebugDigKey = key;
