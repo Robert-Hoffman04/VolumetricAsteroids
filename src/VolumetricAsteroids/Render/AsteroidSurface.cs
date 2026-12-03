@@ -17,7 +17,7 @@ namespace VolumetricAsteroids
     /// </summary>
     public sealed class AsteroidSurface : MonoBehaviour
     {
-        private sealed class Piece { public GameObject Go; public Mesh Mesh; public MeshRenderer Renderer; public Material[] Materials; }
+        private sealed class Piece { public GameObject Go; public Mesh Mesh; public MeshRenderer Renderer; public Material[] Materials; public int Fills; }
 
         // A mesh ready for Unity; made in the background.
         private sealed class Made
@@ -60,6 +60,7 @@ namespace VolumetricAsteroids
         private Material[] _outside, _both;
         private RockMaterial.Cut _cut;
         private MaterialPropertyBlock _block;
+        private bool _ownCut; // a glowing rock's dug material is its own
         private int _layer;
         private Part _part;
         // Every key of the current set; null for nodes without a surface.
@@ -105,6 +106,258 @@ namespace VolumetricAsteroids
             foreach (var kv in _shown) if (kv.Value != null) yield return (kv.Key, kv.Value.Mesh, kv.Value.Go.transform.localPosition);
         }
 
+        /// <summary>
+        /// For the report key: every shown piece's state as drawn, against a fresh build of what should be shown. Returns lines.
+        /// </summary>
+        public List<string> Report(Camera eye)
+        {
+            var lines = new List<string>();
+            Vector3 cam = eye != null ? transform.InverseTransformPoint(eye.transform.position) : Vector3.zero;
+            double inRock = eye != null ? _surface.Field.Evaluate(new Double3(cam.x, cam.y, cam.z)) : double.NaN;
+            lines.Add("surface: full detail " + _full + ", extent " + _extent.ToString("F1") + " m, voxel " + _surface.Field.VoxelSize + ", shown keys " + _shown.Count
+                + ", pieces " + Pieces + ", busy " + Busy + ", swaps " + Swaps + ", pool " + _pool.Count + ", enabled " + enabled
+                + "; transform scale " + transform.lossyScale.ToString("F3") + ", layer " + gameObject.layer
+                + "; camera " + (eye != null ? eye.name + " at " + cam.magnitude.ToString("F1") + " m from the centre, rock field there " + inRock.ToString("F2")
+                    + (inRock > 0 ? " (INSIDE ROCK)" : " (open)") + ", near " + eye.nearClipPlane + ", far " + eye.farClipPlane + ", culling mask has layer " + ((eye.cullingMask >> gameObject.layer & 1) == 1) : "none"));
+            // what should be shown, built again now
+            int missing = 0, stale = 0, extra = 0;
+            if (_request == null)
+            {
+                double factor = _full ? double.PositiveInfinity : Settings.DetailDistance;
+                var wanted = new LodTree(_surface.Field, _extent, factor, _eyes ?? new Double3[0]).Select();
+                var mesher = new LodMesher();
+                var want = new HashSet<LodKey>();
+                foreach (LodKey k in wanted)
+                {
+                    want.Add(k);
+                    LodMesh m = mesher.Build(_surface, k);
+                    _shown.TryGetValue(k, out Piece p);
+                    if (m == null) { if (p != null) { extra++; lines.Add("  extra piece " + Name(k)); } continue; }
+                    if (p == null) { missing++; lines.Add("  MISSING " + Name(k) + ": " + m.Triangles.Length / 3 + " triangles"); continue; }
+                    long t = 0;
+                    for (int i = 0; i < p.Mesh.subMeshCount; i++) t += p.Mesh.GetIndexCount(i) / 3;
+                    if (t != m.Triangles.Length / 3) { stale++; lines.Add("  STALE " + Name(k) + ": " + t + " triangles, should be " + m.Triangles.Length / 3); }
+                }
+                foreach (LodKey k in _shown.Keys) if (!want.Contains(k)) { extra++; lines.Add("  shown but not wanted " + Name(k)); }
+            }
+            else lines.Add("  (a new set is being made; no comparison)");
+            int off = 0, unseen = 0, noMaterial = 0, block = 0, n = 0, reused = 0, cut = 0, renewed = 0;
+            var meshes = new HashSet<Mesh>();
+            foreach (var kv in _shown)
+            {
+                Piece p = kv.Value;
+                if (p == null) continue;
+                n++;
+                if (p.Fills > 1) reused++;
+                if (p.Fills < 0) renewed++;
+                if (p.Mesh != null && p.Mesh.subMeshCount > 1) cut++;
+                Renderer r = p.Renderer;
+                Mesh mesh = p.Mesh;
+                bool inView = eye != null && r != null && InView(eye, r.bounds);
+                var mpb = new MaterialPropertyBlock();
+                if (r != null) r.GetPropertyBlock(mpb);
+                Material[] mats = r != null ? r.sharedMaterials : null;
+                bool badMat = mats == null || mats.Length == 0 || Array.IndexOf(mats, null) >= 0 || mesh != null && mats.Length < mesh.subMeshCount;
+                bool isOff = r == null || !r.enabled || !r.gameObject.activeInHierarchy || r.forceRenderingOff || mesh == null || mesh.vertexCount == 0 || !meshes.Add(mesh);
+                if (isOff) off++;
+                if (badMat) noMaterial++;
+                if (!mpb.isEmpty) block++;
+                // in the camera's view, switched on, but Unity drew it nowhere last frame
+                bool notDrawn = inView && !isOff && !r.isVisible;
+                if (notDrawn) unseen++;
+                if (isOff || badMat || notDrawn)
+                    lines.Add("  piece " + Name(kv.Key) + ": " + (isOff ? "OFF " : "") + (badMat ? "BAD MATERIAL " : "") + (notDrawn ? "IN VIEW BUT NOT DRAWN " : "")
+                        + "renderer " + (r != null && r.enabled) + ", active " + (r != null && r.gameObject.activeInHierarchy) + ", visible " + (r != null && r.isVisible)
+                        + ", vertices " + (mesh != null ? mesh.vertexCount : -1) + ", submeshes " + (mesh != null ? mesh.subMeshCount : -1)
+                        + ", materials " + (mats == null ? "none" : string.Join("/", Array.ConvertAll(mats, x => x == null ? "NULL" : x.name + ":" + x.shader.name)))
+                        + ", property block " + (mpb.isEmpty ? "empty" : "set, _Opacity " + mpb.GetFloat("_Opacity"))
+                        + ", bounds " + (r != null ? r.bounds.center.ToString("F1") + " size " + r.bounds.size.ToString("F1") : "?")
+                        + ", mesh bounds " + (mesh != null ? mesh.bounds.center.ToString("F1") + " size " + mesh.bounds.size.ToString("F1") : "?")
+                        + ", layer " + (r != null ? r.gameObject.layer : -1));
+            }
+            lines.Insert(1, "pieces: " + n + " shown, " + missing + " missing, " + stale + " stale, " + extra + " extra, " + off + " switched off or empty, " + noMaterial
+                + " with a bad material, " + unseen + " in view but not drawn, " + block + " with a property block; " + reused + " reused from the pool, "
+                + cut + " with dug rock, " + renewed + " renewed by hand");
+            return lines;
+        }
+
+        /// <summary>For the report: every shown piece gets a brand-new mesh with the same contents, the old one is destroyed.</summary>
+        public int Renew()
+        {
+            int n = 0;
+            foreach (Piece p in _shown.Values) if (p != null && p.Mesh != null) { RenewPiece(p); n++; }
+            return n;
+        }
+
+        private static void RenewPiece(Piece p)
+        {
+            {
+                Mesh old = p.Mesh;
+                var m = new Mesh { name = old.name };
+                m.vertices = old.vertices; m.normals = old.normals; m.uv = old.uv; m.colors32 = old.colors32;
+                if (old.subMeshCount > 1) m.tangents = old.tangents;
+                m.subMeshCount = old.subMeshCount;
+                for (int i = 0; i < old.subMeshCount; i++) m.SetTriangles(old.GetTriangles(i), i, false);
+                m.bounds = old.bounds;
+                m.UploadMeshData(false);
+                p.Go.GetComponent<MeshFilter>().sharedMesh = m;
+                p.Mesh = m;
+                p.Fills = -1;
+                Destroy(old);
+            }
+        }
+
+        /// <summary>
+        /// For the report: every shown piece in the camera's view is drawn alone off-screen, both sides, nothing in front, and its
+        /// pixels counted. A piece that gives none has nothing usable on the graphics card. Those get a brand-new mesh with the
+        /// same contents and are drawn again.
+        /// </summary>
+        /// <summary>For tests: the draw check treats the first piece it draws as having drawn nothing.</summary>
+        public static bool TestFailFirst;
+
+        public List<string> DrawCheck(Camera eye)
+        {
+            var lines = new List<string>();
+            Shader sh = Shader.Find("Hidden/Internal-Colored");
+            if (sh == null) { lines.Add("draw check: no probe shader"); return lines; }
+            var probe = new Material(sh) { color = Color.white };
+            probe.SetInt("_Cull", (int)CullMode.Off); probe.SetInt("_ZTest", (int)CompareFunction.Always); probe.SetInt("_ZWrite", 0);
+            int w = 320, h = 200;
+            var rt = new RenderTexture(w, h, 16);
+            var read = new Texture2D(w, h, TextureFormat.RGB24, false);
+            var cb = new CommandBuffer { name = "VolumetricAsteroids draw check" };
+            Matrix4x4 view = eye.worldToCameraMatrix, proj = GL.GetGPUProjectionMatrix(eye.projectionMatrix, true);
+            int Pixels(Piece p) => Draw(p.Mesh, p.Renderer.localToWorldMatrix, view);
+            int Draw(Mesh mesh, Matrix4x4 model, Matrix4x4 v) => DrawWith(mesh, model, v, proj);
+            int DrawWith(Mesh mesh, Matrix4x4 model, Matrix4x4 v, Matrix4x4 proj)
+            {
+                cb.Clear();
+                cb.SetRenderTarget(rt);
+                cb.ClearRenderTarget(true, true, Color.black);
+                cb.SetViewProjectionMatrices(v, proj);
+                for (int i = 0; i < mesh.subMeshCount; i++) cb.DrawMesh(mesh, model, probe, i);
+                Graphics.ExecuteCommandBuffer(cb);
+                RenderTexture.active = rt;
+                read.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                RenderTexture.active = null;
+                int n = 0;
+                // the probe shader multiplies by vertex colour, which dug pieces have (dark where deep), so any colour counts
+                foreach (Color32 c in read.GetPixels32()) if (c.r > 0 || c.g > 0 || c.b > 0) n++;
+                return n;
+            }
+            int tested = 0, empty = 0, emptyReused = 0, fixedByNew = 0, reusedTested = 0;
+            var notes = new List<string>();
+            try
+            {
+                foreach (var kv in _shown)
+                {
+                    Piece p = kv.Value;
+                    if (p == null || p.Mesh == null || p.Renderer == null || !p.Renderer.enabled || !InView(eye, p.Renderer.bounds)) continue;
+                    // too small on screen to be sure of a pixel
+                    Vector3 a = eye.WorldToViewportPoint(p.Renderer.bounds.min), b = eye.WorldToViewportPoint(p.Renderer.bounds.max);
+                    if (Mathf.Abs(a.x - b.x) * w < 3 && Mathf.Abs(a.y - b.y) * h < 3) continue;
+                    tested++;
+                    bool reused = p.Fills > 1;
+                    if (reused) reusedTested++;
+                    int px = Pixels(p);
+                    if (TestFailFirst && empty == 0) px = 0;
+                    else if (px > 0 || Area(eye, p, w, h) < 20) continue; // slivers can miss every pixel centre
+                    empty++;
+                    if (reused) emptyReused++;
+                    int fills = p.Fills, verts = p.Mesh.vertexCount, subs = p.Mesh.subMeshCount;
+                    // what is in it, and does it draw from farther away, or rebuilt from the rock
+                    Vector3[] vs = p.Mesh.vertices;
+                    int bad = 0; Vector3 lo = Vector3.positiveInfinity, hi = Vector3.negativeInfinity;
+                    foreach (Vector3 q in vs) { if (float.IsNaN(q.x + q.y + q.z) || float.IsInfinity(q.x + q.y + q.z)) bad++; else { lo = Vector3.Min(lo, q); hi = Vector3.Max(hi, q); } }
+                    double area = Area(eye, p, w, h);
+                    Vector3 back = eye.transform.forward * Vector3.Distance(eye.transform.position, p.Renderer.bounds.center) * 2;
+                    int far = Draw(p.Mesh, p.Renderer.localToWorldMatrix, view * Matrix4x4.Translate(back));
+                    LodMesh fresh = new LodMesher().Build(_surface, kv.Key);
+                    int rebuilt = -1;
+                    string differs = "";
+                    if (fresh != null)
+                    {
+                        Made made = Convert(fresh, _cut);
+                        var fm = new Mesh();
+                        fm.vertices = made.Positions;
+                        fm.subMeshCount = made.Cut != null ? 2 : 1;
+                        fm.SetTriangles(made.Triangles, 0);
+                        if (made.Cut != null) fm.SetTriangles(made.Cut, 1);
+                        rebuilt = Draw(fm, transform.localToWorldMatrix * Matrix4x4.Translate(made.Origin), view);
+                        int diff = 0;
+                        for (int i = 0; i < Math.Min(vs.Length, made.Positions.Length); i++) if ((vs[i] - made.Positions[i]).sqrMagnitude > 1e-6f) diff++;
+                        differs = ", " + diff + " of its vertices differ from a rebuild (" + vs.Length + " against " + made.Positions.Length + ")";
+                        Destroy(fm);
+                    }
+                    Matrix4x4 near1000 = GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(eye.fieldOfView, eye.aspect, eye.nearClipPlane, 1000), true);
+                    Matrix4x4 plain = GL.GetGPUProjectionMatrix(Matrix4x4.Perspective(eye.fieldOfView, eye.aspect, eye.nearClipPlane, eye.farClipPlane), true);
+                    int with1000 = DrawWith(p.Mesh, p.Renderer.localToWorldMatrix, view, near1000);
+                    int withPlain = DrawWith(p.Mesh, p.Renderer.localToWorldMatrix, view, plain);
+                    int sideways = Draw(p.Mesh, p.Renderer.localToWorldMatrix, view * Matrix4x4.Translate(eye.transform.right * 3));
+                    // nearest and farthest vertex from the camera, along its view
+                    float zmin = float.MaxValue, zmax = float.MinValue, x0 = 9, x1 = -9, y0 = 9, y1 = -9;
+                    Matrix4x4 mv = view * p.Renderer.localToWorldMatrix;
+                    foreach (Vector3 q in vs)
+                    {
+                        float z = -mv.MultiplyPoint3x4(q).z; zmin = Math.Min(zmin, z); zmax = Math.Max(zmax, z);
+                        Vector3 sp = eye.WorldToViewportPoint(p.Renderer.localToWorldMatrix.MultiplyPoint3x4(q));
+                        x0 = Math.Min(x0, sp.x); x1 = Math.Max(x1, sp.x); y0 = Math.Min(y0, sp.y); y1 = Math.Max(y1, sp.y);
+                    }
+                    string where = "on screen x " + x0.ToString("F2") + " to " + x1.ToString("F2") + ", y " + y0.ToString("F2") + " to " + y1.ToString("F2") + ", depth " + zmin.ToString("F1") + " to " + zmax.ToString("F1") + " m, far plane 1000 m " + with1000 + " px, plain projection " + withPlain + " px, 3 m sideways " + sideways + " px, area " + area.ToString("F0") + " px, " + bad + " bad vertices, local " + lo.ToString("F1") + " to " + hi.ToString("F1")
+                        + ", origin " + p.Go.transform.localPosition.ToString("F1") + ", drawn from twice as far " + far + " px, rebuilt from the rock " + rebuilt + " px" + differs;
+                    RenewPiece(p);
+                    int again = Pixels(p);
+                    if (again > 0) fixedByNew++;
+                    if (notes.Count < 12) notes.Add("  draws nothing: " + Name(kv.Key) + ", filled " + fills + " times, " + verts + " vertices, " + subs + " submeshes; with a new mesh " + again + " px; " + where);
+                }
+            }
+            finally { Destroy(probe); Destroy(rt); Destroy(read); cb.Release(); }
+            lines.Add("draw check: " + tested + " pieces in view drawn alone (" + reusedTested + " of them reused from the pool); " + empty + " drew nothing (" + emptyReused
+                + " reused); " + fixedByNew + " of those drew once given a new mesh");
+            lines.AddRange(notes);
+            return lines;
+        }
+
+        // Screen area in pixels of the piece's triangles in front of the camera, from its data in memory.
+        private static double Area(Camera eye, Piece p, int w, int h)
+        {
+            Vector3[] v = p.Mesh.vertices;
+            Matrix4x4 m = p.Renderer.localToWorldMatrix;
+            var s = new Vector3[v.Length];
+            for (int i = 0; i < v.Length; i++) { Vector3 q = eye.WorldToViewportPoint(m.MultiplyPoint3x4(v[i])); s[i] = new Vector3(q.x * w, q.y * h, q.z); }
+            double area = 0;
+            for (int k = 0; k < p.Mesh.subMeshCount; k++)
+            {
+                int[] t = p.Mesh.GetTriangles(k);
+                for (int i = 0; i + 2 < t.Length; i += 3)
+                {
+                    Vector3 a = s[t[i]], b = s[t[i + 1]], c = s[t[i + 2]];
+                    if (a.z <= 0 || b.z <= 0 || c.z <= 0) continue;
+                    // only triangles whose middle is on screen
+                    float mx = (a.x + b.x + c.x) / 3, my = (a.y + b.y + c.y) / 3;
+                    if (mx < 0 || mx > w || my < 0 || my > h) continue;
+                    area += Math.Abs((b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y)) * 0.5;
+                }
+            }
+            return area;
+        }
+
+        // Some corner or the centre of the box is on screen in front of the camera.
+        private static bool InView(Camera eye, Bounds b)
+        {
+            for (int i = 0; i < 9; i++)
+            {
+                Vector3 p = i == 8 ? b.center : b.center + Vector3.Scale(b.extents, new Vector3((i & 1) * 2 - 1, (i >> 1 & 1) * 2 - 1, (i >> 2) * 2 - 1));
+                Vector3 v = eye.WorldToViewportPoint(p);
+                if (v.z > 0 && v.x >= 0 && v.x <= 1 && v.y >= 0 && v.y <= 1) return true;
+            }
+            return false;
+        }
+
+        private static string Name(LodKey k) => "L" + k.Level + " " + k.Coord.X + "," + k.Coord.Y + "," + k.Coord.Z;
+
+        private static readonly int NoBatch = Shader.PropertyToID("_VolumetricAsteroidPiece");
+
         public static AsteroidSurface Create(Transform parent, LodSurface surface, double extent, Renderer stock, Material material, Part part)
         {
             var go = new GameObject("VolumetricSurface") { layer = stock.gameObject.layer };
@@ -115,7 +368,12 @@ namespace VolumetricAsteroids
             // carries the secondary asteroids' seeded glow colour
             s._block = new MaterialPropertyBlock();
             stock.GetPropertyBlock(s._block);
+            // Never dynamically batched: a batch is drawn in world space, and stock's shader places its texture by direction from
+            // the mesh's origin, so with deferred shading (the Deferred mod) small pieces lost their texture or were drawn wrongly.
+            // A property block keeps Unity from batching a renderer.
+            s._ownCut = !s._block.isEmpty;
             s._cut = RockMaterial.For(material, s._block, go.layer);
+            s._block.SetFloat(NoBatch, 1);
             s._both = new[] { material, s._cut.Material };
             return s;
         }
@@ -356,6 +614,7 @@ namespace VolumetricAsteroids
         private Piece Fill(Made m)
         {
             Piece p = _pool.Count > 0 ? _pool.Pop() : NewPiece();
+            p.Fills++;
             Mesh mesh = p.Mesh;
             // Not Clear(): it keeps the channels, and a reused mesh's left-over tangents, all zero, make stock's shader draw black.
             mesh.Clear(false);
@@ -461,7 +720,7 @@ namespace VolumetricAsteroids
             foreach (Piece p in _shown.Values) if (p != null) Destroy(p.Mesh);
             foreach (Piece p in _pool) Destroy(p.Mesh);
             // a glowing rock's dug material is its own; the others share theirs
-            if (_cut != null && _block != null && !_block.isEmpty) Destroy(_cut.Material);
+            if (_cut != null && _ownCut) Destroy(_cut.Material);
         }
     }
 }

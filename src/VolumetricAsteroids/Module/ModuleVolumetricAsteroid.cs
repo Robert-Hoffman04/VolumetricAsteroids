@@ -354,8 +354,24 @@ namespace VolumetricAsteroids
             double radius = _radius > 0 ? _radius : Math.Pow(pa.volume / 4.1887902047863905, 1.0 / 3), voxel = _voxel;
             string url = stock.prefabBaseURL ?? "", type = stock.currentState == 2 ? "secondary" : "primary";
             string size = url.LastIndexOf('_') is int u && u >= 0 ? url.Substring(u + 1) : "";
-            _size = size;
             long seed = stock.seed;
+            // A class beyond stock's (DresGiants) is a stock prefab underneath; its size and mass come from the class here.
+            string giant = AsteroidSpawn.ClassOf(vessel);
+            double giantRadius = GiantClasses.Radius(giant), stockVolume = 0;
+            if (giantRadius > 0)
+            {
+                size = giant;
+                stockVolume = pa.volume;
+                if (!(_radius > 0))
+                {
+                    UnityEngine.Random.State was = UnityEngine.Random.state;
+                    UnityEngine.Random.InitState(unchecked((int)stock.seed));
+                    _radius = giantRadius * UnityEngine.Random.Range(stock.minRadiusMultiplier, stock.maxRadiusMultiplier); // as ModuleAsteroid does
+                    UnityEngine.Random.state = was;
+                }
+                radius = _radius;
+            }
+            _size = size;
             string group = AsteroidSpawn.GroupOf(vessel), body = AsteroidSpawn.BodyOf(vessel);
             ShapeNode saved = _saved != null ? ConfigNodeAdapter.ToShapeNode(_saved) : null;
             List<ShapeRecipe> all = Recipes.All;
@@ -363,11 +379,11 @@ namespace VolumetricAsteroids
             DigFolder folder = digs != null ? Folder(_folder) : null;
             bool scale = _startMass == "pending";
             _phase = Phase.Building;
-            WorkQueue.Add(() => _plan = Make(digs, folder, saved, () => ShapeRecipe.Select(all, size, type, seed, group, body), v, tris, radius, voxel, seed, scale));
+            WorkQueue.Add(() => _plan = Make(digs, folder, saved, () => ShapeRecipe.Select(all, size, type, seed, group, body), v, tris, radius, voxel, seed, scale, stockVolume));
         }
 
         // In the background.
-        private static Plan Make(string digs, DigFolder folder, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed, bool scale)
+        private static Plan Make(string digs, DigFolder folder, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed, bool scale, double stockVolume = 0)
         {
             var plan = new Plan();
             try
@@ -413,7 +429,9 @@ namespace VolumetricAsteroids
                 else ShapeExtent.Heights(shape, plan.Extent, 1000, out s.LowestRadius, out s.HighestRadius);
                 plan.Volume = new DugVolume(field, plan.Extent);
                 plan.Volume.Removed(field.Edits);
-                if (scale && shape.Resolved.Get("name") != ShapeRecipe.Default.Name)
+                // a giant class: stock's rule, volume x 0.03, for the rock as built; the game made the prefab's mass
+                if (scale && stockVolume > 0) plan.StartScale = plan.Volume.Original.V / stockVolume;
+                else if (scale && shape.Resolved.Get("name") != ShapeRecipe.Default.Name)
                 {
                     Shape plain = ShapeRecipe.Default.Build(new ShapeContext { Radius = radius, Seed = seed, Stock = Stock });
                     plan.StartScale = plan.Volume.Original.V / RockMoments.Of(plain, ShapeExtent.Outer(plain, radius)).V;

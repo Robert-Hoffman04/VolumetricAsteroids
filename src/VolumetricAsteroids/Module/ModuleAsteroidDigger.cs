@@ -19,6 +19,14 @@ namespace VolumetricAsteroids
         [KSPField] public float bodyRadius = 0.625f; // metres: the widest part of the drill that must fit through what it cuts
         [KSPField] public float bitLength = 0.7f;    // metres from the tip back to where the bit is that wide
 
+        // A cutting head that turns while the drill runs (optional): this transform turns about the part's axis, and its children named
+        // rollerPrefix... roll on their own x axis (their axle) as they would against the rock while it cuts, without skidding.
+        [KSPField] public string spinTransform = "";
+        [KSPField] public string rollerPrefix = "";
+        [KSPField] public float spinRpm = 8f;       // turns a minute at full speed
+        [KSPField] public float spinUpTime = 3f;    // seconds from still to full speed
+        [KSPField] public float restStep = 0f;      // degrees: when it stops, it stops on a multiple of this (its edges line up again)
+
         [KSPField(isPersistant = true)] public bool running;
 
         [KSPField(guiActive = true, guiName = "#VolAst_Drill_status")] public string status = "";
@@ -35,6 +43,21 @@ namespace VolumetricAsteroids
         public bool Cutting { get; private set; }
         public int Digs { get; private set; }
 
+        // the turning head and its rollers
+        private Transform _spin;
+        private Quaternion _spinRest;
+        private Vector3 _spinAxis;                  // in the spin transform's parent
+        private bool _driven;                       // running, and not out of power at the last check
+        private Transform[] _rollers = new Transform[0];
+        private Quaternion[] _rollerRest;
+        private float[] _rollRatio, _rollAngle, _rollRate;
+        /// <summary>For tests: the head's angle (degrees, 0 to 360) and speed (degrees a second), the rollers and their speeds.</summary>
+        public float SpinAngle { get; private set; }
+        public float SpinRate { get; private set; }
+        public Transform SpinTransform => _spin;
+        public Transform[] Rollers => _rollers;
+        public float RollRate(int i) => _rollRate[i];
+
         public override void OnStart(StartState state)
         {
             _head = part.FindModelTransform(headTransform);
@@ -43,6 +66,64 @@ namespace VolumetricAsteroids
             Events["StopCutting"].guiName = Localizer.Format("#VolAst_Drill_stop");
             Actions["ToggleAction"].guiName = Localizer.Format("#VolAst_Drill_toggle");
             UpdateEvents();
+            if (!string.IsNullOrEmpty(spinTransform)) SetUpSpin();
+        }
+
+        private void SetUpSpin()
+        {
+            _spin = part.FindModelTransform(spinTransform);
+            if (_spin == null) { Debug.LogWarning("[VolumetricAsteroids] digging drill " + part.partInfo?.name + " has no transform " + spinTransform); return; }
+            _spinRest = _spin.localRotation;
+            _spinAxis = _spin.parent != null ? _spin.parent.InverseTransformDirection(part.transform.up) : part.transform.up;
+            var list = new List<Transform>();
+            if (!string.IsNullOrEmpty(rollerPrefix))
+                foreach (Transform t in _spin.GetComponentsInChildren<Transform>(true))
+                    if (t != _spin && t.name.StartsWith(rollerPrefix)) list.Add(t);
+            _rollers = list.ToArray();
+            int n = _rollers.Length;
+            _rollerRest = new Quaternion[n]; _rollRatio = new float[n]; _rollAngle = new float[n]; _rollRate = new float[n];
+            // Rolling without skidding: where a roller touches the rock (its radius out along its own y, which points at the rock), the
+            // head's turning moves that point by axis x p; the roller's own turning about its axle x must move it back by as much.
+            Vector3 axis = part.transform.up, o = _spin.position;
+            for (int i = 0; i < n; i++)
+            {
+                Transform r = _rollers[i];
+                _rollerRest[i] = r.localRotation;
+                MeshFilter mf = r.GetComponent<MeshFilter>();
+                float radius = mf != null && mf.sharedMesh != null ? Mathf.Max(mf.sharedMesh.bounds.extents.y, mf.sharedMesh.bounds.extents.z) * r.lossyScale.y : 0;
+                Vector3 x = r.right, toward = r.up, touch = r.position + toward * radius - o;
+                _rollRatio[i] = radius > 0 ? -Vector3.Dot(Vector3.Cross(axis, touch), Vector3.Cross(x, toward)) / radius : 0;
+            }
+        }
+
+        public void Update()
+        {
+            if (_spin == null || !HighLogic.LoadedSceneIsFlight || vessel == null || vessel.packed) return;
+            float dt = Time.deltaTime, full = spinRpm * 6f, accel = full / Mathf.Max(0.1f, spinUpTime);
+            float rate = SpinRate;
+            if (_driven) rate = Mathf.MoveTowards(rate, full, accel * dt);
+            else if (rate > 0)
+            {
+                // slow down to a crawl, then stop on the next multiple of restStep
+                float crawl = full * 0.08f;
+                if (restStep <= 0) rate = Mathf.MoveTowards(rate, 0, accel * dt);
+                else if (rate > crawl) rate = Mathf.MoveTowards(rate, crawl, accel * dt);
+                else
+                {
+                    float next = Mathf.Ceil(SpinAngle / restStep - 1e-4f) * restStep;
+                    if (SpinAngle + rate * dt >= next) { rate = 0; SpinAngle = next % 360f; }
+                }
+            }
+            SpinAngle = (SpinAngle + rate * dt) % 360f;
+            SpinRate = rate;
+            _spin.localRotation = Quaternion.AngleAxis(SpinAngle, _spinAxis) * _spinRest;
+            for (int i = 0; i < _rollers.Length; i++)
+            {
+                // against the rock it rolls with the head; clear of it, it runs down by itself
+                _rollRate[i] = Cutting && _driven ? _rollRatio[i] * rate : _rollRate[i] * Mathf.Exp(-dt / 1.5f);
+                _rollAngle[i] = (_rollAngle[i] + _rollRate[i] * dt) % 360f;
+                _rollers[i].localRotation = _rollerRest[i] * Quaternion.AngleAxis(_rollAngle[i], Vector3.right);
+            }
         }
 
         [KSPEvent(guiActive = true, guiActiveUnfocused = true, unfocusedRange = 5, guiName = "#VolAst_Drill_start")]
@@ -63,6 +144,7 @@ namespace VolumetricAsteroids
 
         public void FixedUpdate()
         {
+            if (!running) _driven = false;
             if (!HighLogic.LoadedSceneIsFlight || !running || _head == null || vessel == null || vessel.packed) return;
             _owed += TimeWarp.fixedDeltaTime;
             if (_owed < Interval) return;
@@ -76,9 +158,10 @@ namespace VolumetricAsteroids
             float body = Mathf.Min(bodyRadius, digRadius * 0.95f);
             // a ball's front curves back off the axis: put it far enough ahead that it takes the rock across the drill's whole width
             float lag = digRadius - Mathf.Sqrt(digRadius * digRadius - body * body);
-            if (rock == null) { status = Localizer.Format("#VolAst_Drill_noRock"); _lastRock = null; return; }
+            if (rock == null) { status = Localizer.Format("#VolAst_Drill_noRock"); _lastRock = null; _driven = true; return; }
             double want = ecRate * dt, got = part.RequestResource(PartResourceLibrary.ElectricityHashcode, want);
-            if (got < want * 0.99) { status = Localizer.Format("#VolAst_Drill_noPower"); return; }
+            if (got < want * 0.99) { status = Localizer.Format("#VolAst_Drill_noPower"); _driven = false; return; }
+            _driven = true;
             // Everything within the drill's width up to depth + advance goes; on the axis the cut reaches a little further.
             Transform t = rock.part.transform;
             float adv = digSpeed * dt, x = depth + adv + lag;
