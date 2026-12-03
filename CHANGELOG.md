@@ -1,7 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.0.2-alpha (2026-12-03)
 
+- The RC-500 Rock Cutter: a 5 m cutting head that bores a tunnel wide enough for a 5 m craft. With TweakScale both cutters resize, and the tunnel follows. With VAB Organizer both are listed with the drills.
+- The RC-125 Rock Cutter can now be surface-attached.
+- Support for KSPShipyard: a rock can be shown on a part with no vessel in the KSPShipyard design view, held still, from that rock's own shape and digs.
+- For finding drawing faults: an optional key (`reportKey` in `Settings.cfg`) that writes every rock's surface state to the log with a screenshot.
 - Giant asteroids around Dres: new size classes L (about 900 m radius) and M (about 1500 m), a few at a time, found and
   tracked in the Tracking Station like stock's, with the class in their name. Untracked ones disappear after some days as
   stock's do. Five shapes of their own: ridged lumps, contact binaries, long bent rocks, cratered balls and a rare hollow one.

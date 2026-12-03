@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Test only, never shipped. -->
   <PropertyGroup>
-    <Version>0.0.1</Version>
+    <Version>0.0.2</Version>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../src/VolumetricAsteroids.Core/VolumetricAsteroids.Core.csproj" />
