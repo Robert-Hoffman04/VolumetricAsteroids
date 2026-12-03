@@ -60,6 +60,7 @@ namespace VolumetricAsteroids
         private Material[] _outside, _both;
         private RockMaterial.Cut _cut;
         private MaterialPropertyBlock _block;
+        private int _pieces;
         private bool _ownCut; // a glowing rock's dug material is its own
         private int _layer;
         private Part _part;
@@ -651,7 +652,10 @@ namespace VolumetricAsteroids
             p.Renderer.sharedMaterials = _outside;
             p.Renderer.shadowCastingMode = ShadowCastingMode.On;
             p.Renderer.enabled = false;
-            if (!_block.isEmpty) p.Renderer.SetPropertyBlock(_block);
+            // Each piece its own value: Unity still batches renderers whose blocks hold the same values, and a batch is drawn in world
+            // space, which loses stock's texture placement (smooth untextured strips along small border pieces under Deferred).
+            _block.SetFloat(NoBatch, ++_pieces);
+            p.Renderer.SetPropertyBlock(_block);
             return p;
         }
 

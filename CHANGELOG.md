@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.3-alpha (2026-12-03)
+
+- Fixed small pieces of a rock's surface drawn as untextured or wrong strips up close: Unity batched them together, which lost the texture placement.
+
 ## 0.0.2-alpha (2026-12-03)
 
 - The RC-500 Rock Cutter: a 5 m cutting head that bores a tunnel wide enough for a 5 m craft. With TweakScale both cutters resize, and the tunnel follows. With VAB Organizer both are listed with the drills.

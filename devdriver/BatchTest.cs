@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using VolumetricAsteroids;
@@ -83,11 +84,62 @@ namespace VolumetricAsteroidsDev
                 finally { Recipes.Reload(); }
                 try
                 {
+                    // fixed facing: turn the rock so the sun and the planet sit at the same rock-local directions every run
+                    {
+                        Vector3 sunW = ((Vector3)(Planetarium.fetch.Sun.position - (Vector3d)_rock.transform.position)).normalized;
+                        Vector3 bodyW = ((Vector3)(_rock.mainBody.position - (Vector3d)_rock.transform.position)).normalized;
+                        Quaternion want = Quaternion.LookRotation(sunW, Vector3.Cross(sunW, bodyW).normalized);
+                        for (int i = 0; i < 10; i++) { _rock.SetRotation(want); if (_rock.rootPart.rb != null) _rock.rootPart.rb.angularVelocity = Vector3.zero; yield return null; }
+                    }
                     yield return Settle();
                     int worst = 0; string at = "";
                     Vector3 dir = Sunny();
+                    Trace("NOTE closer " + name + " view dir (rock-local) " + dir.ToString("F3"));
+                    {
+                        Look(dir, 60f);
+                        for (int i = 0; i < 30; i++) yield return null;
+                        int noBatch = Shader.PropertyToID("_VolumetricAsteroidPiece");
+                        System.Func<string> blocks = () =>
+                        {
+                            var ps = _rock.GetComponentsInChildren<MeshRenderer>().Where(r => r.name == "piece" && r.enabled).ToArray();
+                            int multi = ps.Count(r => r.GetComponent<MeshFilter>().sharedMesh.subMeshCount > 1), lost = 0;
+                            var mb = new MaterialPropertyBlock();
+                            var seen = new HashSet<float>(); int dup = 0;
+                            foreach (var r in ps) { r.GetPropertyBlock(mb); float f = mb.GetFloat(noBatch); if (f == 0f) lost++; else if (!seen.Add(f)) dup++; }
+                            return ps.Length + " pieces, " + multi + " with >1 submesh, " + lost + " missing our block, " + dup + " sharing a block value";
+                        };
+                        Trace("NOTE closer " + name + " blocks before: " + blocks());
+                        {
+                            int steep = 0, steepEdge = 0, all = 0, edge = 0;
+                            foreach (var r in _rock.GetComponentsInChildren<MeshRenderer>().Where(r => r.name == "piece" && r.enabled))
+                            {
+                                Mesh pm = r.GetComponent<MeshFilter>().sharedMesh; Vector2[] uu = pm.uv; Vector3[] vv = pm.vertices; Bounds b = pm.bounds;
+                                float tol = 0.02f * b.size.magnitude;
+                                for (int i = 0; i < vv.Length; i++)
+                                {
+                                    Vector3 q = vv[i];
+                                    bool onEdge = Mathf.Abs(q.x - b.min.x) < tol || Mathf.Abs(q.x - b.max.x) < tol || Mathf.Abs(q.y - b.min.y) < tol || Mathf.Abs(q.y - b.max.y) < tol || Mathf.Abs(q.z - b.min.z) < tol || Mathf.Abs(q.z - b.max.z) < tol;
+                                    all++; if (onEdge) edge++;
+                                    if (uu[i].x > 0.5f) { steep++; if (onEdge) steepEdge++; }
+                                }
+                            }
+                            Trace("NOTE closer " + name + " slope uv: " + all + " vertices, " + edge + " on piece edges; " + steep + " with uv.x>0.5, " + steepEdge + " of them on edges");
+                            var sm = _rock.rootPart.GetComponentsInChildren<MeshFilter>(true).Where(f => f.name != "piece" && f.sharedMesh != null).Select(f => f.sharedMesh).FirstOrDefault();
+                            if (sm != null && sm.isReadable) Trace("NOTE closer " + name + " stock mesh " + sm.name + ": " + sm.vertexCount + " vertices, " + sm.uv.Count(u => u.x > 0.5f) + " with uv.x>0.5, uv.y range " + sm.uv.Min(u => u.y) + ".." + sm.uv.Max(u => u.y));
+                        }
+                        _rock.rootPart.Highlight(Color.green);
+                        for (int i = 0; i < 5; i++) yield return null;
+                        Trace("NOTE closer " + name + " blocks after highlight: " + blocks());
+                        _rock.rootPart.Highlight(Color.clear); _rock.rootPart.SetHighlightDefault();
+                        _rock.rootPart.temperature = _rock.rootPart.maxTemp * 0.9;
+                        for (int i = 0; i < 30; i++) yield return null;
+                        Trace("NOTE closer " + name + " blocks after heat: " + blocks());
+                        Check(!blocks().Contains(" 0 missing") ? false : true, "closer " + name + ": KSP keeps our property block on every piece");
+                        // cool it again: left near its limit it overheats and explodes a few steps later, and the run ends at 40 m
+                        _rock.rootPart.temperature = _rock.rootPart.skinTemperature = 200;
+                    }
                     foreach (float d in new[] { 250f, 160f, 110f, 90f, 75f, 60f, 50f, 40f })
-                        foreach (float turn in new[] { 0f, 40f, -40f })
+                        foreach (float turn in (d >= 40f && d <= 75f && (d == 40f || d == 50f || d == 75f)) ? new[] { 0f, 40f, -40f, 90f, -90f, 180f } : new[] { 0f, 40f, -40f })
                         {
                             if (d < _m.Extent + 5) continue;
                             Look(Quaternion.AngleAxis(turn, Vector3.up) * dir, d);
@@ -95,12 +147,27 @@ namespace VolumetricAsteroidsDev
                             var lines = SurfaceReport.Write();
                             string draw = lines.FirstOrDefault(l => l.StartsWith("draw check")) ?? "none";
                             string offscreen = lines.FirstOrDefault(l => l.StartsWith("off-screen")) ?? "none";
-                            int empty = int.Parse(System.Text.RegularExpressions.Regex.Match(draw, @"; (\d+) drew nothing").Groups[1].Value);
+                            var em = System.Text.RegularExpressions.Regex.Match(draw, @"; (\d+) drew nothing"); int empty = em.Success ? int.Parse(em.Groups[1].Value) : 0;
+                            if (!em.Success) foreach (string l in lines.Take(6)) Trace("NOTE closer " + name + " no draw check, report: " + l);
                             Trace("NOTE closer " + name + " " + d + " m, " + turn + " deg: " + draw + "; " + offscreen);
                             foreach (string l in lines.Where(l => l.StartsWith("  draws nothing")).Take(4)) Trace("NOTE closer " + name + ":" + l);
+                            if (d >= 50f && d <= 75f) foreach (string l in PieceAudit()) Trace("NOTE closer " + name + " " + d + "/" + turn + " audit: " + l);
                             if (empty > worst) { worst = empty; at = d + " m, " + turn + " deg"; }
                             ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-closer-" + name + "-" + d + "-" + turn + ".png");
                             yield return null; yield return null;
+                            if (d == 50f && turn == 40f)
+                            {
+                                // strips that move between frames or with a tiny camera step point to depth fighting or a screen-space effect
+                                Vector3 v0 = Quaternion.AngleAxis(turn, Vector3.up) * dir;
+                                for (int f = 0; f < 3; f++) { ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-flicker-" + name + "-same-" + f + ".png"); yield return null; yield return null; }
+                                for (int f = 1; f <= 3; f++)
+                                {
+                                    Look(Quaternion.AngleAxis(turn + f * 0.5f, Vector3.up) * dir, d - f * 0.5f);
+                                    for (int i = 0; i < 5; i++) yield return null;
+                                    ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-flicker-" + name + "-step-" + f + ".png");
+                                    yield return null; yield return null;
+                                }
+                            }
                         }
                     Check(worst == 0, "closer " + name + ": every piece in view draws from 250 m down to 40 m; worst " + worst + " drew nothing (" + at + ")");
                     if (worst > 0)
@@ -593,6 +660,45 @@ namespace VolumetricAsteroidsDev
                 }
                 yield return new WaitForSecondsRealtime(1);
             }
+        }
+
+        // Overlapping pieces of different levels, shared meshes, per-piece counts, other renderers under the rock, bad normals/uv.
+        private List<string> PieceAudit()
+        {
+            var o = new List<string>();
+            var byMesh = new Dictionary<Mesh, MeshRenderer>();
+            foreach (var r in _rock.GetComponentsInChildren<MeshRenderer>(true).Where(r => r.name == "piece" && r.enabled)) byMesh[r.GetComponent<MeshFilter>().sharedMesh] = r;
+            var shown = _m.Surface.ShownMeshes().ToList();
+            int shared = shown.Count - shown.Select(x => x.Mesh).Distinct().Count();
+            o.Add(shown.Count + " shown keys, " + byMesh.Count + " enabled piece renderers, " + shared + " shared meshes, enabled not shown " + byMesh.Keys.Count(m => !shown.Any(x => x.Mesh == m)));
+            int overlaps = 0;
+            for (int i = 0; i < shown.Count; i++) for (int j = i + 1; j < shown.Count; j++)
+            {
+                var a = shown[i]; var b = shown[j];
+                if (a.Key.Level == b.Key.Level || !byMesh.TryGetValue(a.Mesh, out var ra) || !byMesh.TryGetValue(b.Mesh, out var rb)) continue;
+                Bounds ba = ra.bounds, bb = rb.bounds; ba.Expand(-0.05f); bb.Expand(-0.05f);
+                if (ba.Intersects(bb)) { overlaps++; if (overlaps <= 6) o.Add("overlap L" + a.Key.Level + " " + a.Key.Coord + " with L" + b.Key.Level + " " + b.Key.Coord); }
+            }
+            o.Add(overlaps + " overlapping pairs of different levels");
+            foreach (var r in _rock.GetComponentsInChildren<Renderer>(true).Where(r => r.name != "piece" && r.enabled && r.gameObject.activeInHierarchy))
+                o.Add("other renderer " + r.name + " " + r.GetType().Name + " mat " + (r.sharedMaterial != null ? r.sharedMaterial.name + "/" + r.sharedMaterial.shader.name : "null"));
+            int badN = 0, badUv = 0, flip = 0, tris = 0;
+            foreach (var x in shown)
+            {
+                if (x.Mesh == null) continue;
+                Vector3[] v = x.Mesh.vertices, n = x.Mesh.normals; Vector2[] uv = x.Mesh.uv;
+                for (int i = 0; i < n.Length; i++) { if (float.IsNaN(n[i].x) || n[i].sqrMagnitude < 0.5f) badN++; if (float.IsNaN(uv[i].x) || uv[i].y < 0 || uv[i].y > 1) badUv++; }
+                int[] t = x.Mesh.GetTriangles(0);
+                for (int i = 0; i < t.Length; i += 3)
+                {
+                    tris++;
+                    Vector3 fn = Vector3.Cross(v[t[i + 1]] - v[t[i]], v[t[i + 2]] - v[t[i]]);
+                    if (Vector3.Dot(fn, n[t[i]] + n[t[i + 1]] + n[t[i + 2]]) < 0) flip++;
+                }
+                if (o.Count < 60) { var r = byMesh.TryGetValue(x.Mesh, out var rr) ? rr : null; o.Add("piece L" + x.Key.Level + " " + x.Key.Coord + " c" + x.Key.Coarser + " f" + x.Key.Finer + ": " + v.Length + " v, " + t.Length / 3 + " t, mat " + (r != null ? string.Join(",", r.sharedMaterials.Select(m => m == null ? "null" : m.name)) : "no renderer")); }
+            }
+            o.Add(tris + " triangles: " + flip + " wound against their normals, " + badN + " bad normals, " + badUv + " uv out of range");
+            return o;
         }
     }
 }
