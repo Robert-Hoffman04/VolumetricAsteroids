@@ -433,9 +433,15 @@ namespace VolumetricAsteroids
             if (SwapPending && !HoldSwap) Swap(r);
         }
 
+        /// <summary>Where detail is wanted, in world space, instead of the flight camera and craft (a copy of the rock shown on a
+        /// part with no vessel, see <see cref="ModuleVolumetricAsteroid.ShowOn"/>).</summary>
+        public Func<IEnumerable<Vector3>> EyesFrom;
+        public LodSurface Lod => _surface;
+
         private Double3[] Eyes()
         {
             var list = new List<Double3>();
+            if (EyesFrom != null) { foreach (Vector3 w in EyesFrom()) list.Add(Local(w)); return list.ToArray(); }
             FlightCamera cam = FlightCamera.fetch;
             if (cam != null && cam.mainCamera != null) list.Add(Local(cam.mainCamera.transform.position));
             if (Settings.DetailAroundAllCraft)
