@@ -2,14 +2,15 @@
 
 Every asteroid's shape comes from a **recipe**: a `VOLUMETRIC_ASTEROID_SHAPE` config node holding an ordered list of `OP`
 nodes. Each operation changes the density made by the ones before it. Without any recipe, asteroids use `stock` alone,
-which is the game's own shape. The mod ships no other recipe.
+which is the game's own shape. The only other recipes the mod ships are for its class L and M rocks around Dres
+(`Shapes/DresGiants.cfg`, `docs/DRES_GIANTS.md`); they fit no other rock.
 
 ## Choosing a recipe
 
 | Key | Meaning |
 |---|---|
 | `name` | Required, unique. |
-| `classes` | Size classes it is for, such as `A,B,C`. Empty means all. |
+| `classes` | Size classes it is for, such as `A,B,C`, or the mod's `L` and `M`. Empty means all. |
 | `types` | `primary`, `secondary` or both. Empty means both. |
 | `groups` | Spawn groups it is for: Kopernicus asteroid groups (`Asteroids { Asteroid { name = ... } }`), by name. Empty means any rock, from a group or not. |
 | `bodies` | Bodies it is for: the body the rock orbited when it appeared, such as `Dres` or `Sun`. Empty means all. |
@@ -44,6 +45,9 @@ can add, change or remove recipes freely.
 
 **Stable once seen:** the recipe as it was built, with every random value fixed, is saved with the asteroid. Changing or
 removing a recipe later affects only asteroids that haven't been loaded yet.
+
+**Note:** KSP's config reader takes only one key per line. The one-line `OP { ... }` examples here are short for
+writing each key on its own line inside the `OP` node, as `Shapes/DresGiants.cfg` does.
 
 ## Values
 

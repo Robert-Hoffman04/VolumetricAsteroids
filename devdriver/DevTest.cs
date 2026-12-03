@@ -21,6 +21,8 @@ namespace VolumetricAsteroidsDev
             DontDestroyOnLoad(go);
             if (words[0] == "survey") go.AddComponent<AsteroidSurvey>();
             else if (words[0] == "play") go.AddComponent<PlaySave>();
+            else if (words[0] == "savecheck") { var t = go.AddComponent<SaveCheck>(); if (words.Length > 2) { t.Folder = words[1]; t.File = words[2]; } t.Words = words.Skip(3).ToArray(); }
+            else if (words[0] == "evaattach") { var t = go.AddComponent<EvaAttachTest>(); if (words.Length > 2) { t.Folder = words[1]; t.File = words[2]; } }
             else if (words[0] == "shaders") go.AddComponent<ShaderProbe>();
             else if (words[0] == "render") go.AddComponent<RenderTest>().Only = words.Skip(1).ToArray();
             else if (words[0] == "spike")
@@ -40,6 +42,8 @@ namespace VolumetricAsteroidsDev
     {
         protected const string Save = "volasteroids-test";
         protected int Bad, Checks;
+        /// <summary>The body EnterFlight's probe orbits; the home body when null.</summary>
+        protected string FlightBody;
         private static string _trace;
 
         // Unbuffered, unlike KSP.log.
@@ -102,7 +106,7 @@ namespace VolumetricAsteroidsDev
             g.Start();
             yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
             yield return new WaitForSecondsRealtime(8);
-            CelestialBody home = FlightGlobals.GetHomeBody();
+            CelestialBody home = FlightBody != null ? FlightGlobals.GetBodyByName(FlightBody) : FlightGlobals.GetHomeBody();
             var orbit = new Orbit(0.5, 0.001, home.Radius + 500000, 20, 0, 1, Planetarium.GetUniversalTime(), home);
             Guid me = HighLogic.CurrentGame.AddVessel(ProtoVessel.CreateVesselNode(vesselName, VesselType.Probe, orbit, 0, parts())).vesselRef.id;
             GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), "persistent", Save, SaveMode.OVERWRITE);

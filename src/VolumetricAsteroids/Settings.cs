@@ -24,8 +24,23 @@ namespace VolumetricAsteroids
 #endif
         public static UnityEngine.KeyCode DebugDigKey = UnityEngine.KeyCode.Backslash;
         public static double DebugDigRadius = 2;
+        /// <summary>A key that writes every rock surface piece's state to the log, with a screenshot. None = off. For finding drawing faults.</summary>
+        public static UnityEngine.KeyCode ReportKey = UnityEngine.KeyCode.None;
         /// <summary>Rock this close to a claw's grip can't be dug.</summary>
         public const double GripRadius = 1.5;
+
+        /// <summary>Spawn class L and M asteroids around Dres.</summary>
+        public static bool DresGiants = true;
+        /// <summary>At most this many at a time, tracked or not.</summary>
+        public static int DresGiantsMax = 3;
+        /// <summary>Real seconds between tries, and the chance of a spawn at each.</summary>
+        public static double DresGiantsInterval = 60, DresGiantsOdds = 0.25;
+        /// <summary>Share of class M among them; the others are class L.</summary>
+        public static double DresGiantsMChance = 0.3;
+        /// <summary>Semi-major axis around Dres, km.</summary>
+        public static double DresGiantsMinOrbit = 1500, DresGiantsMaxOrbit = 12000;
+        /// <summary>Days before an untracked one is gone.</summary>
+        public static double DresGiantsMinDays = 5, DresGiantsMaxDays = 20;
 
         public static void Load()
         {
@@ -38,7 +53,17 @@ namespace VolumetricAsteroids
                 if (bool.TryParse(n.GetValue("debugDig"), out bool dig)) DebugDig = dig;
                 if (System.Enum.TryParse(n.GetValue("debugDigKey"), true, out UnityEngine.KeyCode key)) DebugDigKey = key;
                 DebugDigRadius = Number(n, "debugDigRadius", DebugDigRadius, 0.25, 20);
+                if (System.Enum.TryParse(n.GetValue("reportKey"), true, out UnityEngine.KeyCode report)) ReportKey = report;
                 Workers = (int)Number(n, "workers", Workers, 0, 32);
+                if (bool.TryParse(n.GetValue("dresGiants"), out bool giants)) DresGiants = giants;
+                DresGiantsMax = (int)Number(n, "dresGiantsMax", DresGiantsMax, 0, 50);
+                DresGiantsInterval = Number(n, "dresGiantsInterval", DresGiantsInterval, 1, 1e6);
+                DresGiantsOdds = Number(n, "dresGiantsOdds", DresGiantsOdds, 0, 1);
+                DresGiantsMChance = Number(n, "dresGiantsMChance", DresGiantsMChance, 0, 1);
+                DresGiantsMinOrbit = Number(n, "dresGiantsMinOrbit", DresGiantsMinOrbit, 0, 1e6);
+                DresGiantsMaxOrbit = Number(n, "dresGiantsMaxOrbit", DresGiantsMaxOrbit, 0, 1e6);
+                DresGiantsMinDays = Number(n, "dresGiantsMinDays", DresGiantsMinDays, 0.01, 1e5);
+                DresGiantsMaxDays = Number(n, "dresGiantsMaxDays", DresGiantsMaxDays, 0.01, 1e5);
             }
         }
 

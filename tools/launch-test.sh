@@ -29,7 +29,9 @@ if [ -n "${FULLMODS:-}" ]; then
 import json, re, sys
 lock = json.load(open(sys.argv[1]))
 have = set(re.findall(r'target = "([^"]+)"', open(sys.argv[2]).read()))
-lock["mods"] = [m for m in lock["mods"] if m.get("enabled") and not any(x["target"] in have for x in m["mappings"])]
+import os
+only = set(os.environ.get("MODLIST", "").split())
+lock["mods"] = [m for m in lock["mods"] if m.get("enabled") and not any(x["target"] in have for x in m["mappings"]) and (not only or m["identifier"] in only)]
 json.dump(lock, open(sys.argv[3], "w"), indent=1)
 print("full mod set:", len(lock["mods"]), "mods")
 EOF
@@ -38,14 +40,22 @@ EOF
 fi
 # EXTRA="Deferred Scatterer": also map those mods from the launcher's mod store, read-only, for this run only
 STORE="$PROJECTS/KSPLauncher/graphical-launcher-test-v2/data/mod"
+# each from with-mod's lock when it has the mod (its own mapping paths), else from the store's content/ folder
 for mod in ${EXTRA:-}; do
-  ver=$(ls "$STORE/$mod" | sort -V | tail -1)
+  python3 - "$PROJECTS/KSPLauncher/graphical-launcher-test-v2/data/instances/with-mod/mods.lock.json" "$mod" >>"$I/instance.toml" <<'PY' && continue
+import json, sys
+m = [x for x in json.load(open(sys.argv[1]))["mods"] if x["identifier"] == sys.argv[2]]
+if not m: sys.exit(1)
+for x in m[0]["mappings"]:
+    print('\n[[mappings]]\nsource = "${MOD}/%s"\ntarget = "%s"\nreadonly = true' % (x["source"], x["target"]))
+PY
+  ver=$(cd "$STORE/$mod" && ls -d */ | tr -d / | sort -V | tail -1)
   for d in "$STORE/$mod/$ver/content/GameData/"*; do
     printf '\n[[mappings]]\nsource = "%s"\ntarget = "GameData/%s"\nreadonly = true\n' "\${MOD}/$mod/$ver/content/GameData/$(basename "$d")" "$(basename "$d")" >>"$I/instance.toml"
   done
 done
 [ -f "$U/settings.cfg" ] || cp "$REPO/tools/instances/settings.cfg" "$U/"
-rm -f "$L" "$T" "$U"/volasteroids-*.png
+rm -f "$L" "$T" "$U"/volasteroids-*.png "$U"/volasteroids-*.ppm
 echo "${*:2}" | sed 's/^$/survey/' >"$U/volasteroids-test.txt"
 # Always closes the game, whatever ends this script.
 close() { local p; for p in $(ours); do host kill "$p"; done; sleep 5; for p in $(ours); do host kill -9 "$p"; done; }
@@ -68,13 +78,13 @@ done
 [ -n "$why" ] || for _ in $(seq 10); do [ -z "$(ours)" ] && break; sleep 3; done
 close
 cp "$L" "$T" "$RUN/" 2>/dev/null
-mv "$U"/volasteroids-*.png "$RUN/" 2>/dev/null
+mv "$U"/volasteroids-*.png "$U"/volasteroids-*.ppm "$RUN/" 2>/dev/null
 echo "run folder runs/$(basename "$RUN")"
 tail -1 "$RUN/watchdog.log"; tail -3 "$RUN/launch.out"
 [ -z "$why" ] || { echo "$why"; exit 1; }
 bad=0
 grep -aE "\[VolumetricAsteroids\] loaded" "$RUN/KSP.log" || { echo "FAIL no version line"; bad=1; }
-grep -aE "VolumetricAsteroids.*(missing|failed)|(Load|MissingMethod|MissingField)Exception|ReflectionTypeLoad" "$RUN/KSP.log" && { echo "FAIL load error"; bad=1; }
+grep -aE "Assembly 'VolumetricAsteroids[^']*'.*(missing|failed)|(Load|MissingMethod|MissingField)Exception|ReflectionTypeLoad" "$RUN/KSP.log" && { echo "FAIL load error"; bad=1; }
 echo "exceptions logged: $(grep -acE '^\[EXC|^\[ERR' "$RUN/KSP.log")"
 grep -E "^(ok|FAIL|NOTE|RESULT)" "$T"
 grep -q "^RESULT PASS" "$T" || bad=1

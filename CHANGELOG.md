@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Giant asteroids around Dres: new size classes L (about 900 m radius) and M (about 1500 m), a few at a time, found and
+  tracked in the Tracking Station like stock's, with the class in their name. Untracked ones disappear after some days as
+  stock's do. Five shapes of their own: ridged lumps, contact binaries, long bent rocks, cratered balls and a rare hollow one.
+  Mass and ore follow stock's rules. Settings in `Settings.cfg` (`docs/DRES_GIANTS.md`). Other asteroids are unchanged.
+
 ## 0.0.1-alpha (2026-12-01)
 
 First public alpha.

@@ -16,6 +16,8 @@ and mined-out hollows that stay where you made them.
 - **Saving:** digs are saved with your game, in small files in the save's folder.
 - **Shape recipes:** other mods and players can give asteroids other shapes, per size class, per Kopernicus
   asteroid group or per body. See [docs/SHAPES.md](docs/SHAPES.md).
+- **Giants around Dres:** a few asteroids of new classes L (about 900 m radius) and M (about 1500 m) orbit Dres, with
+  shapes of their own. Track them in the Tracking Station like any asteroid. See [docs/DRES_GIANTS.md](docs/DRES_GIANTS.md).
 
 ## Install
 
@@ -37,6 +39,12 @@ Edit `GameData/VolumetricAsteroids/Settings.cfg`:
 | `detailAroundAllCraft` | False | Full detail around every loaded craft, not only the camera. Can cost a lot of performance. |
 | `uploadBudget` | 2 | Milliseconds per frame spent on new surface pieces. |
 | `workers` | 0 | Background threads (0 = automatic). |
+| `dresGiants` | True | Spawn class L and M asteroids around Dres. |
+| `dresGiantsMax` | 3 | At most this many at a time, tracked or not. |
+| `dresGiantsInterval`, `dresGiantsOdds` | 60, 0.25 | Real seconds between tries, and the chance of a new one at each. |
+| `dresGiantsMChance` | 0.3 | Share of class M; the others are L. |
+| `dresGiantsMinOrbit`, `dresGiantsMaxOrbit` | 1500, 12000 | Orbit size around Dres, km. |
+| `dresGiantsMinDays`, `dresGiantsMaxDays` | 5, 20 | Days an untracked one stays. |
 
 Collision is always at full detail, whatever these settings are.
 

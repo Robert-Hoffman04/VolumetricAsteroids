@@ -34,6 +34,7 @@ namespace VolumetricAsteroidsDev
         protected override IEnumerator Run()
         {
             ShapeOperations.Register("devThrow", a => new ThrowingOperation());
+            if (Only.Contains("dres")) FlightBody = "Dres";
             yield return EnterFlight("render", () => new[] { ProtoVessel.CreatePartNode("probeCoreCube", NewPartId()) });
             FlightGlobals.ActiveVessel.vesselRanges.orbit.load = 20000; // and the rocks', below
             GameEvents.onHideUI.Fire();
@@ -43,9 +44,18 @@ namespace VolumetricAsteroidsDev
             _read = new Texture2D(W, H, TextureFormat.RGB24, false);
             foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "patches", "pop", "fallback", "save" })
                 if (Only.Contains(t) || Only.Length == 0 && !t.StartsWith("material")) yield return Guarded(Test(t), t);
+            if (Only.Contains("dres")) yield return Guarded(Dres(), "dres");
             if (Only.Contains("cost")) yield return Guarded(Cost(), "cost");
             if (Only.Contains("seams")) yield return Guarded(Seams(), "seams");
             if (Only.Contains("holes")) yield return Guarded(Holes(), "holes");
+            if (Only.Contains("batch")) yield return Guarded(Batching(), "batch");
+            if (Only.Contains("report")) yield return Guarded(ReportCheck(), "report");
+            if (Only.Contains("closer")) yield return Guarded(Closer(), "closer");
+            if (Only.Contains("holescan")) yield return Guarded(HoleScan(), "holescan");
+            if (Only.Contains("fade")) yield return Guarded(FadeCheck(), "fade");
+            if (Only.Contains("stencil")) yield return Guarded(StencilFix(), "stencil");
+            if (Only.Contains("stencilview")) yield return Guarded(StencilView(), "stencilview");
+            if (Only.Contains("toggleshots")) yield return Guarded(ToggleShots(), "toggleshots");
             _done = true;
         }
 

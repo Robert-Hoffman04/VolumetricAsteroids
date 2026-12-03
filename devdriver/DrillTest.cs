@@ -128,6 +128,106 @@ namespace VolumetricAsteroidsDev
             if (d != null) d.Die();
         }
 
+        // The RC-500, the 5 m cutting head (candidate H): model, material and nodes load; it cuts a tunnel a 5 m craft fits through.
+        private IEnumerator BoreHead()
+        {
+            yield return Adopt(false);
+            AvailablePart ap = PartLoader.getPartInfoByName("VABoreHead");
+            Check(ap != null, "H part loaded, title " + ap?.title);
+            if (ap == null) yield break;
+            Part pf = ap.partPrefab;
+            MeshRenderer[] rs = pf.GetComponentsInChildren<MeshRenderer>(true);
+            Material mat = rs.Length > 0 ? rs[0].sharedMaterial : null;
+            Texture tex = mat != null ? mat.mainTexture : null;
+            // the head, and its 20 discs as children of it (each on its own transform, to roll)
+            Transform headT = pf.FindModelTransform("head");
+            int discs = headT != null ? headT.GetComponentsInChildren<MeshRenderer>(true).Count(r => r.name.StartsWith("disc_") && r.transform.parent == headT) : 0;
+            Transform baseT = pf.FindModelTransform("base");
+            Check(rs.Length == 22 && discs == 20 && baseT != null && baseT.GetComponent<MeshRenderer>() != null && !baseT.IsChildOf(headT ?? baseT.parent)
+                && rs.All(r => r.sharedMaterial == mat) && mat != null && mat.shader.name == "KSP/Specular" && tex != null && tex.width == 2048,
+                "H model: " + rs.Length + " renderers (a base, the head, " + discs + " discs under the head), shader " + mat?.shader.name + ", texture " + tex?.name + " " + tex?.width + " px");
+            // the editor only lets a part be the root if things can stack on it and it allows being the root
+            Check(pf.attachRules.allowStack && pf.attachRules.allowRoot && pf.attachRules.allowSrfAttach, "H can be the root part: allowStack " + pf.attachRules.allowStack + ", allowRoot " + pf.attachRules.allowRoot + ", allowSrfAttach " + pf.attachRules.allowSrfAttach);
+            Bounds b = headT != null ? headT.GetComponent<MeshFilter>().sharedMesh.bounds : new Bounds();
+            AttachNode top = pf.FindAttachNode("top");
+            Check(b.size.x > 4.98f && b.size.x < 5.3f && top != null && top.size == 4, "H rim 5 m across: " + F(b.size.x, "F2") + " x " + F(b.size.y, "F2") + " m; top node size " + top?.size);
+            Vessel d = null;
+            yield return Spawn("bore head", VesselType.Probe, -60, Stack("probeCoreOcto2_v2", "batteryBank", "batteryBank", "batteryBank", "batteryBank", "VABoreHead"), v => d = v);
+            yield return Steps(25);
+            Part dp = d.parts.First(p => p.partInfo.name == "VABoreHead");
+            var drill = dp.FindModuleImplementing<ModuleAsteroidDigger>();
+            Transform head = dp.FindModelTransform("DrillHead");
+            Check(drill != null && head != null && dp.collider != null, "H has its module, head and collider; tip " + F(Vector3.Dot(head.position - dp.transform.position, -dp.transform.up), "F2") + " m below the part");
+            float tipBelowRoot = Vector3.Dot(d.rootPart.transform.position - head.position, d.rootPart.transform.up);
+            Place(d, _mouth + _outward * (tipBelowRoot + 1.5f), _outward, Vector3.zero, 0.3);
+            yield return Steps(40);
+            yield return Shot("borehead-outside", d, 9);
+            double share = _m.Share;
+            Transform sp = drill.SpinTransform;
+            Quaternion still = sp != null ? sp.localRotation : Quaternion.identity;
+            Check(sp != null && drill.Rollers.Length == 20, "H turning head " + sp?.name + " with " + drill.Rollers.Length + " rollers");
+            drill.StartCutting();
+            float started = Time.time, deepest = -9, worstSlip = -1, turned = 0;
+            string slipAt = "";
+            while (Time.time - started < 90 && deepest < 6 && d != null)
+            {
+                foreach (Part p in d.parts) if (p.rb != null) p.rb.velocity = _rock.rb.velocity + WorldDir(-_outward) * 0.17f;
+                yield return Steps(1);
+                deepest = Mathf.Max(deepest, Vector3.Dot(_rock.transform.InverseTransformPoint(head.position) - _mouth, -_outward));
+                if (worstSlip < 0 && sp != null && drill.Cutting && drill.SpinRate >= drill.spinRpm * 6 - 0.01f && Time.time - started > 6)
+                {
+                    // Rolling without skidding, from the transforms: how far each disc turned on its axle in one frame, against how far
+                    // it must turn for the head's turn in that frame. A disc touching the rock at p (its rim, the way the drill cuts)
+                    // moves it by axis x p as the head turns; turning about its axle x it moves it by x x (R n): those must cancel.
+                    yield return null;      // after a frame's Update, where the module moves them (Steps resumes after the physics step, before it)
+                    Transform[] R = drill.Rollers;
+                    var q0 = new Quaternion[R.Length]; var need = new float[R.Length];
+                    Vector3 cut = -dp.transform.up, axis = dp.transform.up;
+                    for (int i = 0; i < R.Length; i++)
+                    {
+                        Bounds rb = R[i].GetComponent<MeshFilter>().sharedMesh.bounds;
+                        float radius = Mathf.Max(rb.extents.y, rb.extents.z) * R[i].lossyScale.y;
+                        Vector3 x = R[i].right, n = (cut - Vector3.Dot(cut, x) * x).normalized, touch = R[i].position + n * radius - sp.position;
+                        need[i] = -Vector3.Dot(Vector3.Cross(axis, touch), Vector3.Cross(x, n)) / radius;   // disc turn per head turn
+                        q0[i] = R[i].localRotation;
+                    }
+                    Quaternion h0 = sp.localRotation;
+                    yield return null;
+                    float dt = Time.deltaTime;
+                    (Quaternion.Inverse(h0) * sp.localRotation).ToAngleAxis(out float hd, out Vector3 hax);
+                    if (hd > 180) hd -= 360;
+                    float headTurn = hd * Mathf.Sign(Vector3.Dot(sp.parent.rotation * h0 * hax, axis));   // about the part's axis
+                    turned = headTurn / dt;
+                    worstSlip = 0;
+                    for (int i = 0; i < R.Length; i++)
+                    {
+                        (Quaternion.Inverse(q0[i]) * R[i].localRotation).ToAngleAxis(out float dd, out Vector3 dax);
+                        if (dd > 180) dd -= 360;
+                        float discTurn = dd * Mathf.Sign(dax.x);        // about its own x, its axle
+                        float slip = Mathf.Abs(discTurn - need[i] * headTurn) / Mathf.Abs(need[i] * headTurn);
+                        if (slip > worstSlip) { worstSlip = slip; slipAt = R[i].name + " (turned " + F(discTurn / dt, "F1") + " deg/s, needs " + F(need[i] * headTurn / dt, "F1") + ")"; }
+                    }
+                }
+            }
+            drill.StopCutting();
+            Check(Mathf.Abs(turned - drill.spinRpm * 6) < 1f && Quaternion.Angle(sp.localRotation, still) > 0.01f,
+                "H head turns at " + F(turned / 6, "F2") + " rpm while cutting (set " + F(drill.spinRpm, "F0") + ")");
+            Check(worstSlip >= 0 && worstSlip < 0.05f, "H discs roll on the rock without skidding: worst difference from the rolling speed " + F(worstSlip * 100, "F2") + " %, " + slipAt);
+            for (float until = Time.time + 20; Time.time < until && drill.SpinRate > 0;) yield return null;
+            float rest = drill.SpinAngle % drill.restStep;
+            Check(drill.SpinRate == 0 && Mathf.Min(rest, drill.restStep - rest) < 0.01f,
+                "H head stops lined up: speed " + F(drill.SpinRate, "F2") + " deg/s, at " + F(drill.SpinAngle, "F3") + " deg (steps of " + F(drill.restStep, "F1") + ")");
+            Check(deepest > 4 && drill.Digs > 10 && _m.Share < share && !_m.HasFailed, "H cut " + F(deepest, "F1") + " m with " + drill.Digs + " digs, status " + drill.status);
+            // 3 m in: 2.7 m off the axis (past the gauge cutters) is open all round
+            Vector3 side = Vector3.Cross(_outward, Vector3.right).normalized, other = Vector3.Cross(_outward, side).normalized, at = _mouth - _outward * 3;
+            double[] f = { _m.Field.Evaluate(P(at + side * 2.7f)), _m.Field.Evaluate(P(at - side * 2.7f)), _m.Field.Evaluate(P(at + other * 2.7f)), _m.Field.Evaluate(P(at - other * 2.7f)) };
+            Check(f.All(x => x < 0), "H tunnel 2.7 m off the axis is open all round: " + string.Join(", ", f.Select(x => F(x, "F2")).ToArray()));
+            yield return Steps(30);
+            yield return Shot("borehead-cut", d);
+            yield return Shot("borehead-mouth", d, 8);
+            if (d != null) d.Die();
+        }
+
         // Like a player: a 5 m drill (TweakScale) on a craft pushed by a steady force into a rock with 1 m voxels. Candidate K.
         // Every second: where the rock's colliders are along the drill's axis and at its rim, against where the density field says rock starts.
         private IEnumerator PushedDrill()

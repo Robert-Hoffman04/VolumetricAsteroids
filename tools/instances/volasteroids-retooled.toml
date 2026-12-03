@@ -29,3 +29,9 @@ readonly = true
 source = "${INSTANCE}/../../deploy/GameData/VolumetricAsteroidsDev"
 target = "GameData/VolumetricAsteroidsDev"
 readonly = true
+
+# Harmony 2, which the mod needs (its EVA construction snap patch)
+[[mappings]]
+source = "${MOD}/Harmony2/2.2.1.0/content/GameData/000_Harmony"
+target = "GameData/000_Harmony"
+readonly = true
