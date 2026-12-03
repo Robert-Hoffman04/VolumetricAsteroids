@@ -519,6 +519,35 @@ namespace VolumetricAsteroids
             Surface.Collision = Collision;
         }
 
+        /// <summary>
+        /// Shows this rock, as it is now, on another part of the same rock that has no vessel (KSPShipyard's design view): a
+        /// surface and colliders of its own on that part, made by this mod from this rock's field (shared, read only there). The
+        /// surface's detail follows <paramref name="eyes"/> (world points); colliders are built only by
+        /// <see cref="AsteroidCollision.Ensure"/>. Null while this rock isn't shown yet. Removing is destroying what it returns.
+        /// </summary>
+        public AsteroidSurface ShowOn(Part other, Func<IEnumerable<Vector3>> eyes, out AsteroidCollision collision)
+        {
+            collision = null;
+            if (_phase != Phase.Shown || Surface == null || Field == null || other == null) return null;
+            PAsteroid pa = other.GetComponentInChildren<PAsteroid>();
+            Renderer stock = pa != null ? pa.VisualRenderer : null;
+            if (stock == null) return null;
+            LodSurface mine = Surface.Lod;
+            var lod = new LodSurface { Field = Field, OriginStep = mine.OriginStep, LowestRadius = mine.LowestRadius, HighestRadius = mine.HighestRadius, DarkDepth = mine.DarkDepth };
+            Material m = RockMaterial.For(stock, Extent, out bool _);
+            AsteroidSurface s = AsteroidSurface.Create(stock.transform, lod, Extent, stock, m, other);
+            s.EyesFrom = eyes;
+            s.First = () => { if (stock != null) stock.enabled = false; };
+            Collider template = null;
+            foreach (Collider c in pa.GetComponentsInChildren<Collider>(true)) if (!c.isTrigger) { template = c; break; }
+            if (template != null)
+            {
+                collision = AsteroidCollision.Create(other, Field, _mass, template);
+                collision.Still();
+            }
+            return s;
+        }
+
         /// <summary>Removes a ball of rock; place in the asteroid's own coordinates. False if there is nothing to dig in yet.</summary>
         public bool DigSphere(Double3 centre, double radius) => DigCapsule(centre, centre, radius);
 

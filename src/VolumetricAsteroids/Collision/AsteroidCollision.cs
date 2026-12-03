@@ -105,6 +105,10 @@ namespace VolumetricAsteroids
             return c;
         }
 
+        /// <summary>For a part with no vessel and no body (a copy of the rock shown elsewhere): colliders are on at once, nothing
+        /// streams around craft, and only <see cref="Ensure"/> builds them.</summary>
+        public void Still() { Streaming = false; Momentum = false; Active = true; SetEnabled(true); }
+
         /// <summary>Ends it. The game's own colliders come back unless told otherwise.</summary>
         public void Remove(bool restoreStock = true)
         {
@@ -243,7 +247,7 @@ namespace VolumetricAsteroids
         /// <summary>The game sets collision ignores only when vessels change, so new colliders must be told about a docked ship.</summary>
         private void IgnoreOwnVessel(GameObject go)
         {
-            if (Asteroid.vessel.parts.Count < 2) return;
+            if (Asteroid.vessel == null || Asteroid.vessel.parts.Count < 2) return;
             Collider[] mine = go.GetComponents<Collider>();
             foreach (Part p in Asteroid.vessel.parts)
                 if (p != Asteroid)
