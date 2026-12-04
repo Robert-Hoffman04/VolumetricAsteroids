@@ -92,6 +92,9 @@ namespace VolumetricAsteroidsDev
                     Trace("NOTE class " + c + " slow frame " + kv.Key + " #" + x.Frame + " " + S(Math.Round(x.Ms, 1)) + " ms" + (_testFrames.Contains(x.Frame) ? " [test screenshot/pixels]" : "")
                         + (x.Gc ? " [GC]" : "") + "; mod " + (slow.TryGetValue(x.Frame, out var m) ? S(Math.Round(m.Ms, 1)) + " ms: " + m.Steps : "under " + S(MainClock.Keep) + " ms"));
             }
+            // the far view's first build, step by step: every mod frame of 8 ms or more that built it
+            foreach (MainClock.Slow x in MainClock.Log.Where(x => x.Steps.Contains("far make")))
+                Trace("NOTE class " + c + " far build frame #" + x.Frame + " mod " + S(Math.Round(x.Ms, 1)) + " ms: " + x.Steps);
             MainClock.Log.Clear(); _testFrames.Clear();
         }
 

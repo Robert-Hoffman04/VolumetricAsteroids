@@ -37,6 +37,10 @@ namespace VolumetricAsteroids
             public bool Layered;
             public Matrix4x4 Rel;
             public System.Diagnostics.Stopwatch Age;
+            // the first build is made a step per frame: stock's prefab loads in the background, then material, dug-rock colours, surface
+            public ResourceRequest Load;
+            public bool Loaded, Cut;
+            public Material Source, Material;
         }
 
         private readonly Dictionary<Guid, Far> _far = new Dictionary<Guid, Far>();
@@ -123,13 +127,16 @@ namespace VolumetricAsteroids
         /// The material stock gives the rock when it loads (ModuleAsteroid: its procedural prefab's primary or secondary material);
         /// the part's own model holds an untextured one. Null if not found.
         /// </summary>
-        private static Material StockMaterial(Vessel v)
+        private static Material StockMaterial(Vessel v, Far f)
         {
             ConfigNode rock = v.protoVessel?.protoPartSnapshots?.FirstOrDefault()?.modules.FirstOrDefault(m => m.moduleName == "ModuleAsteroid")?.moduleValues;
-            if (rock == null || Primary == null) return null;
+            if (rock == null || Primary == null) { f.Loaded = true; return null; }
             string url = rock.GetValue("prefabBaseURL");
             if (string.IsNullOrEmpty(url)) url = "Procedural/PA_" + v.DiscoveryInfo?.objectSize;
-            ProceduralAsteroid pa = Resources.Load<ProceduralAsteroid>(url);
+            if (f.Load == null) { f.Load = Resources.LoadAsync<ProceduralAsteroid>(url); return null; } // loads over frames, not in one
+            if (!f.Load.isDone) return null;
+            f.Loaded = true;
+            ProceduralAsteroid pa = f.Load.asset as ProceduralAsteroid;
             if (pa == null) { Debug.LogWarning("[VolumetricAsteroids] far giants: no stock asteroid at " + url); return null; }
             Material m = rock.GetValue("currentState") == "2" && Secondary != null ? Secondary.GetValue(pa) as Material : null;
             return m != null ? m : Primary.GetValue(pa) as Material;
@@ -143,17 +150,39 @@ namespace VolumetricAsteroids
                 Debug.LogWarning("[VolumetricAsteroids] " + f.Vessel.vesselName + " can't be seen from afar: " + f.Error.Message);
                 return;
             }
-            Renderer stock = Template(f.Vessel, out f.Rel);
+            Renderer stock;
+            using (MainClock.Use("far template", true)) stock = Template(f.Vessel, out f.Rel);
             if (stock == null || stock.sharedMaterial == null) { f.Failed = true; Debug.LogWarning("[VolumetricAsteroids] far giants: no asteroid material"); return; }
-            Material source = StockMaterial(f.Vessel) ?? stock.sharedMaterial;
-            if (!RockMaterial.Warm(source)) return; // tried again next frame
+            // one step per frame, each timed on its own
+            if (!f.Loaded)
+            {
+                using (MainClock.Use("far stock load", true)) f.Source = StockMaterial(f.Vessel, f);
+                return;
+            }
+            Material source = f.Source ?? stock.sharedMaterial;
+            bool warm;
+            using (MainClock.Use("far warm", true)) warm = RockMaterial.Warm(source);
+            if (!warm) return; // tried again next frame
+            if (f.Material == null)
+            {
+                using (MainClock.Use("far material", true)) f.Material = RockMaterial.For(source, f.Built.Item2, out bool made) ;
+                if (f.Material != source) f.Made = f.Material;
+                return;
+            }
+            if (!f.Cut)
+            {
+                // the dug-rock colours, measured by drawing: cached by material, so Create below finds them made
+                var block = new MaterialPropertyBlock();
+                stock.GetPropertyBlock(block);
+                if (block.isEmpty) using (MainClock.Use("far cut colours", true)) RockMaterial.For(f.Material, block, stock.gameObject.layer);
+                f.Cut = true;
+                return;
+            }
             LodSurface lod = f.Built.Item1;
             f.Extent = f.Built.Item2;
             f.BuildMs = f.Age.Elapsed.TotalMilliseconds;
             f.Holder = new GameObject("VolumetricFarGiant");
-            Material m = RockMaterial.For(source, f.Extent, out bool made);
-            if (made) f.Made = m;
-            f.Surface = AsteroidSurface.Create(f.Holder.transform, lod, f.Extent, stock, m, null);
+            using (MainClock.Use("far create", true)) f.Surface = AsteroidSurface.Create(f.Holder.transform, lod, f.Extent, stock, f.Material, null);
             f.Layer = stock.gameObject.layer;
             // seen from far off in every direction: no node splits, all are at the coarsest level, built once
             Transform h = f.Holder.transform;
