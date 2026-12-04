@@ -382,7 +382,7 @@ namespace VolumetricAsteroids
         }
 
         // In the background.
-        private static Plan Make(string digs, DigFolder folder, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed, bool scale, double stockVolume = 0)
+        private static Plan Make(string digs, DigFolder folder, ShapeNode saved, Func<ShapeRecipe> select, Vector3[] v, int[] tris, double radius, double voxel, long seed, bool scale, double stockVolume = 0, bool view = false)
         {
             var plan = new Plan();
             try
@@ -426,6 +426,7 @@ namespace VolumetricAsteroids
                     }
                 }
                 else ShapeExtent.Heights(shape, plan.Extent, 1000, out s.LowestRadius, out s.HighestRadius);
+                if (view) { plan.Surface = s; plan.Ms = watch.Elapsed.TotalMilliseconds; return plan; }
                 plan.Volume = new DugVolume(field, plan.Extent);
                 plan.Volume.Removed(field.Edits);
                 // a giant class: stock's rule, volume x 0.03, for the rock as built; the game made the prefab's mass
@@ -440,6 +441,45 @@ namespace VolumetricAsteroids
             }
             catch (Exception e) { plan.Error = e; }
             return plan;
+        }
+
+        /// <summary>
+        /// The surface of an unloaded giant as its part would build it, from what its vessel saved: recipe, radius, voxel size and
+        /// digs. Main thread; the returned function runs in the background and gives the surface and extent, or throws.
+        /// Null if the vessel has nothing to build from.
+        /// </summary>
+        internal static Func<Tuple<LodSurface, double>> ViewOf(Vessel vessel)
+        {
+            ProtoPartSnapshot p = vessel?.protoVessel?.protoPartSnapshots?.FirstOrDefault();
+            string giant = AsteroidSpawn.ClassOf(vessel);
+            if (p == null || !(GiantClasses.Radius(giant) > 0)) return null;
+            ConfigNode mine = p.modules.FirstOrDefault(m => m.moduleName == nameof(ModuleVolumetricAsteroid))?.moduleValues;
+            ConfigNode rock = p.modules.FirstOrDefault(m => m.moduleName == "ModuleAsteroid")?.moduleValues;
+            var prefab = p.partInfo?.partPrefab?.FindModuleImplementing<ModuleAsteroid>();
+            if (rock == null || prefab == null || !long.TryParse(rock.GetValue("seed"), out long seed)) return null;
+            string type = rock.GetValue("currentState") == "2" ? "secondary" : "primary";
+            double radius = 0, voxel = 0;
+            ConfigNode savedNode = mine?.GetNode(ShapeRecipe.NodeName);
+            string digs = mine?.GetValue(DigsKey);
+            if (mine != null) { Read(mine, "shapeRadius", ref radius); Read(mine, "voxelSize", ref voxel); }
+            if (!(radius > 0))
+            {
+                UnityEngine.Random.State was = UnityEngine.Random.state;
+                UnityEngine.Random.InitState(unchecked((int)seed));
+                radius = GiantClasses.Radius(giant) * UnityEngine.Random.Range(prefab.minRadiusMultiplier, prefab.maxRadiusMultiplier); // as WaitForStock
+                UnityEngine.Random.state = was;
+            }
+            string group = AsteroidSpawn.GroupOf(vessel), body = AsteroidSpawn.BodyOf(vessel);
+            ShapeNode saved = savedNode != null ? ConfigNodeAdapter.ToShapeNode(savedNode) : null;
+            List<ShapeRecipe> all = Recipes.All;
+            DigFolder folder = digs != null ? Folder(HighLogic.SaveFolder) : null;
+            return () =>
+            {
+                // giant recipes don't use stock's mesh; one that did fails here and is not shown
+                Plan plan = Make(digs, folder, saved, () => ShapeRecipe.Select(all, giant, type, seed, group, body), new Vector3[0], new int[0], radius, voxel, seed, false, 0, true);
+                if (plan.Error != null) throw plan.Error;
+                return Tuple.Create(plan.Surface, plan.Extent);
+            };
         }
 
         private void StartSurface(Plan plan)

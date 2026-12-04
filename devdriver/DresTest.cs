@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Diagnostics;
+using System.Linq;
 using UnityEngine;
 using VolumetricAsteroids;
 using VolumetricAsteroids.Core;
@@ -170,6 +171,107 @@ namespace VolumetricAsteroidsDev
             Look(Sunny(), (float)_m.Extent * 2.6f);
             yield return Settle();
             yield return Shot("giantclass-L");
+        }
+
+        // "render fargiant": a class L that isn't loaded is drawn from afar (500 km, 50 km), then handed to its loaded rock and back
+        // without a frame where neither or both show.
+        private IEnumerator FarGiant()
+        {
+            Vessel probe = FlightGlobals.ActiveVessel;
+            Hold(); _placed = false;
+            foreach (double km in new[] { 500.0, 50.0 })
+            {
+                Vessel v = DresGiantSpawner.Spawn("L", Ahead(km * 1000), 424242, true);
+                FarGiants.Far f = null;
+                yield return Until(() => (f = FarGiants.Instance?.All.FirstOrDefault(x => x.Vessel == v)) != null && (f.Shown || f.Failed), 120, "far view at " + km + " km");
+                Aim(probe, f);
+                yield return Frames(60, out float[] dt);
+                Check(f.Shown && !v.loaded && Math.Abs(f.Distance / 1000 - km) < km * 0.2, "far view of the unloaded L at " + S(Math.Round(f.Distance / 1000)) + " km: shown " + f.Shown
+                    + ", scaled space " + f.Scaled + ", extent " + S(Math.Round(f.Extent)) + " m, " + f.Surface?.Triangles + " triangles, built in " + S(Math.Round(f.BuildMs)) + " ms; frames avg "
+                    + S(Math.Round(dt.Average() * 1000, 2)) + " ms, worst " + S(Math.Round(dt.Max() * 1000, 2)) + " ms");
+                for (int i = 0; i < 3; i++) { Aim(probe, f); yield return null; }
+                yield return Shot("fargiant-" + km + "km");
+                if (km > 100) { FlightCamera.fetch.mainCamera.fieldOfView = 2; Aim(probe, f); yield return null; Aim(probe, f); yield return Shot("fargiant-" + km + "km-zoom"); FlightCamera.fetch.mainCamera.fieldOfView = 60; }
+                v.Die();
+                yield return null;
+            }
+
+            // handover: shown from afar, then its ranges are widened so that it loads
+            _rock = DresGiantSpawner.Spawn("L", Ahead(6000), 424242, true);
+            FarGiants.Far g = null;
+            yield return Until(() => (g = FarGiants.Instance?.All.FirstOrDefault(x => x.Vessel == _rock)) != null && (g.Shown || g.Failed), 120, "far view at 6 km");
+            Aim(probe, g); yield return null; Aim(probe, g);
+            yield return Shot("fargiant-6km-far");
+            int neither = 0, both = 0, frames = 0, farFrames = 0;
+            float worst = 0;
+            _rock.vesselRanges.orbit.load = 9000; _rock.vesselRanges.orbit.unload = 9500; _rock.vesselRanges.orbit.pack = 9500; _rock.vesselRanges.orbit.unpack = 9000;
+            bool shotLoaded = false;
+            var clock = Stopwatch.StartNew();
+            ModuleVolumetricAsteroid m = null;
+            while (clock.ElapsedMilliseconds < 300000)
+            {
+                Aim(probe, g);
+                yield return new WaitForEndOfFrame();
+                frames++; worst = Math.Max(worst, Time.unscaledDeltaTime);
+                m = _rock.loaded && _rock.rootPart != null ? _rock.rootPart.FindModuleImplementing<ModuleVolumetricAsteroid>() : null;
+                bool near = m != null && (m.Shown || m.HasFailed || m.StockRenderer != null && m.StockRenderer.enabled);
+                bool far = g.Shown && g.Holder != null && g.Holder.activeInHierarchy;
+                if (far) farFrames++;
+                if (near && far) both++;
+                if (!near && !far) neither++;
+                if (_rock.loaded && far && !shotLoaded) { shotLoaded = true; yield return Shot("fargiant-6km-loaded-far"); }
+                if (m != null && m.Shown) break;
+            }
+            Check(m != null && m.Shown && neither == 0 && both == 0, "load handover: " + frames + " frames (" + farFrames + " far), neither " + neither + ", both " + both + ", worst frame " + S(Math.Round(worst * 1000)) + " ms");
+            FarGiants.Unloaded(g, out Vector3d at, out Quaternion turn, out Vector3 _);
+            Transform real = m.StockRenderer.transform;
+            Check((at - (Vector3d)real.position).magnitude < 5 && Quaternion.Angle(turn, real.rotation) < 1, "unloaded placement vs loaded model: "
+                + S(Math.Round((at - (Vector3d)real.position).magnitude, 2)) + " m, " + S(Math.Round(Quaternion.Angle(turn, real.rotation), 2)) + " deg");
+            for (int i = 0; i < 3; i++) { Aim(probe, g); yield return null; }
+            yield return Shot("fargiant-6km-near");
+
+            // and back
+            _rock.vesselRanges.orbit.load = 3000; _rock.vesselRanges.orbit.unload = 3500; _rock.vesselRanges.orbit.pack = 3500; _rock.vesselRanges.orbit.unpack = 3000;
+            neither = both = frames = 0;
+            clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 30000)
+            {
+                Aim(probe, g);
+                yield return new WaitForEndOfFrame();
+                frames++;
+                m = _rock.loaded && _rock.rootPart != null ? _rock.rootPart.FindModuleImplementing<ModuleVolumetricAsteroid>() : null;
+                bool near = m != null && (m.Shown || m.HasFailed || m.StockRenderer != null && m.StockRenderer.enabled);
+                bool far = g.Shown && g.Holder != null && g.Holder.activeInHierarchy;
+                if (near && far) both++;
+                if (!near && !far) neither++;
+                if (!_rock.loaded && far && frames > 5) break;
+            }
+            Check(!_rock.loaded && g.Shown && neither == 0 && both == 0, "unload handover: " + frames + " frames, neither " + neither + ", both " + both);
+            for (int i = 0; i < 3; i++) { Aim(probe, g); yield return null; }
+            yield return Shot("fargiant-6km-unloaded");
+        }
+
+        // From beside the probe, toward the far rock's place, the sun side lit.
+        private static void Aim(Vessel probe, FarGiants.Far f)
+        {
+            Vector3 to = (Vector3)(f.Place - (Vector3d)probe.transform.position);
+            Transform c = FlightCamera.fetch.transform;
+            c.position = probe.transform.position + Vector3.Cross(to, Vector3.up).normalized * 30;
+            c.rotation = Quaternion.LookRotation(to, Vector3.up);
+            Transform mc = FlightCamera.fetch.mainCamera.transform;
+            mc.position = c.position; mc.rotation = c.rotation;
+        }
+
+        private static IEnumerator Frames(int n, out float[] dt)
+        {
+            var list = new float[n];
+            dt = list;
+            return Count(list);
+        }
+
+        private static IEnumerator Count(float[] list)
+        {
+            for (int i = 0; i < list.Length; i++) { yield return null; list[i] = Time.unscaledDeltaTime; }
         }
     }
 }
