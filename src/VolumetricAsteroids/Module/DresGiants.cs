@@ -10,12 +10,12 @@ namespace VolumetricAsteroids
     /// </summary>
     public static class GiantClasses
     {
-        /// <summary>The prefab radius of a class after E (F 41.7 m ... L 893 m, M 1488 m), or 0 for any other.</summary>
+        /// <summary>The prefab radius of a class after E (F 41.7 m, L 893 m, M 1488 m, and on with no upper limit), or 0 for stock's A to E.</summary>
         public static double Radius(string sizeClass)
         {
-            if (sizeClass == null || sizeClass.Length != 1) return 0;
+            if (sizeClass == null || sizeClass.Length != 1 || !char.IsLetter(sizeClass[0])) return 0;
             int steps = char.ToUpperInvariant(sizeClass[0]) - 'E';
-            return steps >= 1 && steps <= 'M' - 'E' ? 25 * Math.Pow(5.0 / 3, steps) : 0;
+            return steps >= 1 ? 25 * Math.Pow(5.0 / 3, steps) : 0;
         }
     }
 

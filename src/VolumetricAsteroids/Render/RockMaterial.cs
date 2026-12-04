@@ -35,9 +35,11 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>The material for an asteroid's surface. Made means the caller must destroy it.</summary>
-        public static Material For(Renderer stock, double extent, out bool made)
+        public static Material For(Renderer stock, double extent, out bool made) => For(stock.sharedMaterial, extent, out made);
+
+        /// <summary>The material for an asteroid's surface, from stock's material for it. Made means the caller must destroy it.</summary>
+        public static Material For(Material m, double extent, out bool made)
         {
-            Material m = stock.sharedMaterial;
             Shader own = Own();
             made = own != null || extent > 100;
             if (!made) return m;

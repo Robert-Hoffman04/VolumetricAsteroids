@@ -116,6 +116,25 @@ namespace VolumetricAsteroids
             return r;
         }
 
+        private static readonly System.Reflection.FieldInfo Primary = typeof(ProceduralSpaceObject).GetField("primaryMaterial", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public),
+            Secondary = typeof(ProceduralSpaceObject).GetField("secondaryMaterial", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+
+        /// <summary>
+        /// The material stock gives the rock when it loads (ModuleAsteroid: its procedural prefab's primary or secondary material);
+        /// the part's own model holds an untextured one. Null if not found.
+        /// </summary>
+        private static Material StockMaterial(Vessel v)
+        {
+            ConfigNode rock = v.protoVessel?.protoPartSnapshots?.FirstOrDefault()?.modules.FirstOrDefault(m => m.moduleName == "ModuleAsteroid")?.moduleValues;
+            if (rock == null || Primary == null) return null;
+            string url = rock.GetValue("prefabBaseURL");
+            if (string.IsNullOrEmpty(url)) url = "Procedural/PA_" + v.DiscoveryInfo?.objectSize;
+            ProceduralAsteroid pa = Resources.Load<ProceduralAsteroid>(url);
+            if (pa == null) { Debug.LogWarning("[VolumetricAsteroids] far giants: no stock asteroid at " + url); return null; }
+            Material m = rock.GetValue("currentState") == "2" && Secondary != null ? Secondary.GetValue(pa) as Material : null;
+            return m != null ? m : Primary.GetValue(pa) as Material;
+        }
+
         private void Make(Far f)
         {
             if (f.Error != null)
@@ -130,7 +149,7 @@ namespace VolumetricAsteroids
             f.Extent = f.Built.Item2;
             f.BuildMs = f.Age.Elapsed.TotalMilliseconds;
             f.Holder = new GameObject("VolumetricFarGiant");
-            Material m = RockMaterial.For(stock, f.Extent, out bool made);
+            Material m = RockMaterial.For(StockMaterial(f.Vessel) ?? stock.sharedMaterial, f.Extent, out bool made);
             if (made) f.Made = m;
             f.Surface = AsteroidSurface.Create(f.Holder.transform, lod, f.Extent, stock, m, null);
             f.Layer = stock.gameObject.layer;

@@ -15,11 +15,11 @@ namespace VolumetricAsteroids
     public static class GiantClassPatches
     {
         /// <summary>The size text for a class (as stock's "E (Huge)").</summary>
-        public static string Sizes(string c) => c + " (Giant)";
+        public static string Sizes(string c) => c;
 
         /// <summary>The description for a class (as stock's "Class E Objects are ...").</summary>
         public static string Description(string c) =>
-            "Class " + c + " Objects are giants, rocks about " + (GiantClasses.Radius(c) / 1000).ToString("0.0") + " km in radius.";
+            KSP.Localization.Localizer.Format("#VolAst_Class_desc", c, (GiantClasses.Radius(c) / 1000).ToString("0.0"));
 
         public static void Apply(Harmony h)
         {

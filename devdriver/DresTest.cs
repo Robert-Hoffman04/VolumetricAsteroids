@@ -179,7 +179,7 @@ namespace VolumetricAsteroidsDev
         {
             Vessel probe = FlightGlobals.ActiveVessel;
             Hold(); _placed = false;
-            foreach (double km in new[] { 500.0, 50.0 })
+            foreach (double km in new[] { 1200.0, 50.0 })
             {
                 Vessel v = DresGiantSpawner.Spawn("L", Ahead(km * 1000), 424242, true);
                 FarGiants.Far f = null;
@@ -190,6 +190,13 @@ namespace VolumetricAsteroidsDev
                     + ", scaled space " + f.Scaled + ", extent " + S(Math.Round(f.Extent)) + " m, " + f.Surface?.Triangles + " triangles, built in " + S(Math.Round(f.BuildMs)) + " ms; frames avg "
                     + S(Math.Round(dt.Average() * 1000, 2)) + " ms, worst " + S(Math.Round(dt.Max() * 1000, 2)) + " ms");
                 for (int i = 0; i < 3; i++) { Aim(probe, f); yield return null; }
+                if (f.Holder != null)
+                {
+                    Vector3d drawn = f.Scaled ? ScaledSpace.ScaledToLocalSpace(f.Holder.transform.position) : (Vector3d)f.Holder.transform.position;
+                    Renderer fr = f.Holder.GetComponentInChildren<Renderer>();
+                    Check((drawn - v.GetWorldPos3D()).magnitude < f.Extent, "far view at " + km + " km drawn " + S(Math.Round((drawn - v.GetWorldPos3D()).magnitude)) + " m from the vessel, scaled " + f.Scaled
+                        + ", layer " + f.Holder.layer + ", material " + (fr != null && fr.sharedMaterial != null ? fr.sharedMaterial.name + " / " + fr.sharedMaterial.shader.name + " tex " + (fr.sharedMaterial.HasProperty("_mainTex") ? "" + fr.sharedMaterial.GetTexture("_mainTex") : "-") : "none"));
+                }
                 yield return Shot("fargiant-" + km + "km");
                 if (km > 100) { FlightCamera.fetch.mainCamera.fieldOfView = 2; Aim(probe, f); yield return null; Aim(probe, f); yield return Shot("fargiant-" + km + "km-zoom"); FlightCamera.fetch.mainCamera.fieldOfView = 60; }
                 v.Die();
@@ -206,6 +213,7 @@ namespace VolumetricAsteroidsDev
             float worst = 0;
             _rock.vesselRanges.orbit.load = 9000; _rock.vesselRanges.orbit.unload = 9500; _rock.vesselRanges.orbit.pack = 9500; _rock.vesselRanges.orbit.unpack = 9000;
             bool shotLoaded = false;
+            Vector3d lastAt = Vector3d.zero; Quaternion lastTurn = Quaternion.identity; double lastUT = 0; bool measured = false;
             var clock = Stopwatch.StartNew();
             ModuleVolumetricAsteroid m = null;
             while (clock.ElapsedMilliseconds < 300000)
@@ -213,6 +221,17 @@ namespace VolumetricAsteroidsDev
                 Aim(probe, g);
                 yield return new WaitForEndOfFrame();
                 frames++; worst = Math.Max(worst, Time.unscaledDeltaTime);
+                // a truly unloaded giant: where it is drawn, against where its model is the first frame it exists after loading
+                if (!_rock.loaded) { FarGiants.Unloaded(g, out Vector3d ua, out lastTurn, out Vector3 _); lastAt = ua - (Vector3d)probe.transform.position; lastUT = Planetarium.GetUniversalTime(); }
+                else if (!measured && _rock.rootPart != null && _rock.rootPart.GetComponentInChildren<PAsteroid>()?.VisualRenderer is Renderer vr)
+                {
+                    measured = true;
+                    double dt = Planetarium.GetUniversalTime() - lastUT;
+                    Vector3d drift = (_rock.obt_velocity - probe.obt_velocity) * dt;
+                    Vector3d err = (Vector3d)vr.transform.position - (Vector3d)probe.transform.position - lastAt - drift;
+                    Check(err.magnitude < 5 && Quaternion.Angle(lastTurn, vr.transform.rotation) < 1, "unloaded placement vs model on load: " + S(Math.Round(err.magnitude, 2)) + " m, "
+                        + S(Math.Round(Quaternion.Angle(lastTurn, vr.transform.rotation), 3)) + " deg (" + S(Math.Round(dt, 3)) + " s apart, drift " + S(Math.Round(drift.magnitude, 2)) + " m taken out)");
+                }
                 m = _rock.loaded && _rock.rootPart != null ? _rock.rootPart.FindModuleImplementing<ModuleVolumetricAsteroid>() : null;
                 bool near = m != null && (m.Shown || m.HasFailed || m.StockRenderer != null && m.StockRenderer.enabled);
                 bool far = g.Shown && g.Holder != null && g.Holder.activeInHierarchy;
