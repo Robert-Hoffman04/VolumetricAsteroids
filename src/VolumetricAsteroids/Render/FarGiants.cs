@@ -72,7 +72,7 @@ namespace VolumetricAsteroids
         {
             try
             {
-                foreach (Far f in _far.Values) if (f.Surface == null && !f.Failed && (f.Built != null || f.Error != null)) Make(f);
+                using (MainClock.Use("far make")) foreach (Far f in _far.Values) if (f.Surface == null && !f.Failed && (f.Built != null || f.Error != null)) Make(f);
                 if (Time.realtimeSinceStartup < _next || FlightGlobals.Vessels == null) return;
                 _next = Time.realtimeSinceStartup + 0.5f;
                 Vector3d eye = Eye();
@@ -145,11 +145,13 @@ namespace VolumetricAsteroids
             }
             Renderer stock = Template(f.Vessel, out f.Rel);
             if (stock == null || stock.sharedMaterial == null) { f.Failed = true; Debug.LogWarning("[VolumetricAsteroids] far giants: no asteroid material"); return; }
+            Material source = StockMaterial(f.Vessel) ?? stock.sharedMaterial;
+            if (!RockMaterial.Warm(source)) return; // tried again next frame
             LodSurface lod = f.Built.Item1;
             f.Extent = f.Built.Item2;
             f.BuildMs = f.Age.Elapsed.TotalMilliseconds;
             f.Holder = new GameObject("VolumetricFarGiant");
-            Material m = RockMaterial.For(StockMaterial(f.Vessel) ?? stock.sharedMaterial, f.Extent, out bool made);
+            Material m = RockMaterial.For(source, f.Extent, out bool made);
             if (made) f.Made = m;
             f.Surface = AsteroidSurface.Create(f.Holder.transform, lod, f.Extent, stock, m, null);
             f.Layer = stock.gameObject.layer;

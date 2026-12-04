@@ -390,7 +390,7 @@ namespace VolumetricAsteroids
 
         private void LateUpdate()
         {
-            try { Step(); }
+            try { using (MainClock.Use("surface")) Step(); }
             catch (Exception e) { Fail(e); }
         }
 
@@ -428,10 +428,10 @@ namespace VolumetricAsteroids
             if (r.Error != null) throw new InvalidOperationException("meshing failed", r.Error);
             if (!r.Listed) return;
             if (r.Batch == null && Collision != null && !r.Changed.IsEmpty) r.Batch = Collision.Begin(r.Changed, _surface.Field);
-            if (r.Batch != null) Collision.Work(r.Batch); // colliders before pictures
+            if (r.Batch != null) using (MainClock.Use("dig colliders", true)) Collision.Work(r.Batch); // colliders before pictures
             Upload(r);
             SwapPending = r.Taken == r.Missing && (r.Batch == null || r.Batch.Ready);
-            if (SwapPending && !HoldSwap) Swap(r);
+            if (SwapPending && !HoldSwap) using (MainClock.Use("surface swap", true)) Swap(r);
         }
 
         /// <summary>Where detail is wanted, in world space, instead of the flight camera and craft (a copy of the rock shown on a

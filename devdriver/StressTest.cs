@@ -38,13 +38,13 @@ namespace VolumetricAsteroidsDev
             var px = new List<Color32[]>();
             Place(outward * (s + 3) + Vector3.Cross(outward, Vector3.up).normalized * 2.5f, outward * s);
             yield return Settle();
-            yield return Shot("stress-stock-contact");
-            yield return Grab(px);
+            yield return Marked(Shot("stress-stock-contact"));
+            yield return Marked(Grab(px));
             Lum(px[0], 0, 0, W0, H0, 0, out double close, out _);
             Look(Sunny(), (float)_m.Extent * 2.6f);
             yield return Settle();
-            yield return Shot("stress-stock-whole");
-            yield return Grab(px);
+            yield return Marked(Shot("stress-stock-whole"));
+            yield return Marked(Grab(px));
             Lum(px[1], W0 / 3, H0 / 3, 2 * W0 / 3, 2 * H0 / 3, 40, out double whole, out int n);
             double darkest = _close.Count > 0 ? _close.Values.Min() : 0;
             Check(darkest > 0.8 * close, "giants up close as bright as a stock-size rock up close: darkest giant " + S(Math.Round(darkest, 1)) + " vs " + S(Math.Round(close, 1)));
@@ -53,17 +53,46 @@ namespace VolumetricAsteroidsDev
             Drop(_rock); _rock = null; _m = null;
         }
 
+        // Frame times by phase. Frames where the test itself works (screenshots, reading pixels, walking collider meshes) are marked
+        // and kept apart, so what is left is the game and the mod; for every frame over 33 ms the mod's own steps are listed.
         private string _phase; private bool _rec;
-        private readonly Dictionary<string, List<float>> _ft = new Dictionary<string, List<float>>();
+        private struct FT { public int Frame; public float Ms; public bool Gc; }
+        private readonly Dictionary<string, List<FT>> _ft = new Dictionary<string, List<FT>>();
+        private readonly HashSet<int> _testFrames = new HashSet<int>();
+        private void MarkTest() => _testFrames.Add(Time.frameCount);
+        private IEnumerator Marked(IEnumerator inner)
+        {
+            int a = Time.frameCount;
+            yield return inner;
+            for (int f = a; f <= Time.frameCount; f++) _testFrames.Add(f);
+        }
         private IEnumerator RecordFrames()
         {
+            int gc = GC.CollectionCount(0);
             while (_rec)
             {
                 yield return null;
+                int now = GC.CollectionCount(0); bool g = now != gc; gc = now;
                 if (_phase == null) continue;
-                if (!_ft.TryGetValue(_phase, out var l)) _ft[_phase] = l = new List<float>();
-                l.Add(Time.unscaledDeltaTime * 1000);
+                if (!_ft.TryGetValue(_phase, out var l)) _ft[_phase] = l = new List<FT>();
+                l.Add(new FT { Frame = Time.frameCount - 1, Ms = Time.unscaledDeltaTime * 1000, Gc = g });
             }
+        }
+
+        private void FrameReport(string c)
+        {
+            var slow = MainClock.Log.GroupBy(x => x.Frame).ToDictionary(x => x.Key, x => x.First());
+            foreach (var kv in _ft)
+            {
+                List<FT> all = kv.Value, own = all.Where(x => !_testFrames.Contains(x.Frame)).ToList();
+                Trace("NOTE class " + c + " frames " + kv.Key + ": " + all.Count + " frames, avg " + S(Math.Round(all.Average(x => x.Ms), 2)) + " ms, worst " + S(Math.Round(all.Max(x => x.Ms), 1))
+                    + " ms, over 33 ms " + all.Count(x => x.Ms > 33) + "; without the test's own frames (" + (all.Count - own.Count) + " marked): avg "
+                    + S(own.Count > 0 ? Math.Round(own.Average(x => x.Ms), 2) : 0) + " ms, worst " + S(own.Count > 0 ? Math.Round(own.Max(x => x.Ms), 1) : 0) + " ms, over 33 ms " + own.Count(x => x.Ms > 33));
+                foreach (FT x in all.Where(x => x.Ms > 33))
+                    Trace("NOTE class " + c + " slow frame " + kv.Key + " #" + x.Frame + " " + S(Math.Round(x.Ms, 1)) + " ms" + (_testFrames.Contains(x.Frame) ? " [test screenshot/pixels]" : "")
+                        + (x.Gc ? " [GC]" : "") + "; mod " + (slow.TryGetValue(x.Frame, out var m) ? S(Math.Round(m.Ms, 1)) + " ms: " + m.Steps : "under " + S(MainClock.Keep) + " ms"));
+            }
+            MainClock.Log.Clear(); _testFrames.Clear();
         }
 
         private readonly Dictionary<string, double> _close = new Dictionary<string, double>();
@@ -85,7 +114,7 @@ namespace VolumetricAsteroidsDev
             float spawnDist = Vector3.Distance(_rock.transform.position, probe.transform.position);
             FarGiants.Far f = null; bool farShown = false;
             var farWait = Stopwatch.StartNew();
-            _ft.Clear(); _phase = "far"; _rec = true; StartCoroutine(RecordFrames());
+            _ft.Clear(); MainClock.Log.Clear(); _testFrames.Clear(); _phase = "far"; _rec = true; StartCoroutine(RecordFrames());
             while (farWait.ElapsedMilliseconds < 120000 && !farShown && !_rock.loaded)
             {
                 f = FarGiants.Instance?.All.FirstOrDefault(x => x.Vessel == _rock);
@@ -103,7 +132,7 @@ namespace VolumetricAsteroidsDev
                 // the camera looks at the far rock; what it adds to the picture is measured against the same view with it hidden
                 Hold(); _placed = false;
                 for (int i = 0; i < 60; i++) { Aim(probe, f); yield return null; }
-                yield return FarPixels(probe, f, "stress-" + c + "-far", 0.3);
+                yield return Marked(FarPixels(probe, f, "stress-" + c + "-far", 0.3));
             }
             _phase = "load/build";
             Orbit near = Ahead(R * 1.2);
@@ -169,6 +198,7 @@ namespace VolumetricAsteroidsDev
             float s = (float)top;
             Trace("NOTE class " + c + " surface " + S(s) + " m from the centre on the probe's side; float spacing there " + S(ULP(s)) + " m");
             Vector3 toward = -Frame.TransformDirection(outward);
+            _phase = "approach"; // the rock moved beside the probe: it unpacks and its colliders stream in
             _rock.SetPosition(_rock.transform.position + probe.transform.position - Frame.TransformPoint(outward * (s + 25)));
             if (_rock.rootPart.rb != null) _rock.rootPart.rb.position = _rock.transform.position;
             Physics.SyncTransforms();
@@ -182,6 +212,7 @@ namespace VolumetricAsteroidsDev
                 + "; cameras " + string.Join(", ", FlightCamera.fetch.cameras.Select(x => x.name + " " + S(x.nearClipPlane) + "-" + S(x.farClipPlane))));
 
             // precision near the probe: the collider vertex nearest it, as the engine places it (float) and as doubles would
+            MarkTest();
             MeshCollider nearC = null; Vector3 nearV = Vector3.zero; float best = float.MaxValue;
             foreach (MeshCollider mc in _rock.GetComponentsInChildren<MeshCollider>())
             {
@@ -237,23 +268,22 @@ namespace VolumetricAsteroidsDev
                 + S(Math.Round(jitter * 1000, 3)) + " mm");
             Place(outward * (s + 30) + Vector3.Cross(outward, Vector3.up).normalized * 25, outward * s);
             yield return Settle();
-            yield return Shot("stress-" + c + "-contact");
+            yield return Marked(Shot("stress-" + c + "-contact"));
             var px = new List<Color32[]>();
-            yield return Grab(px);
+            yield return Marked(Grab(px));
+            MarkTest();
             Lum(px[0], 0, 0, W0, H0, 0, out double contactMean, out _);
             double stripes = Stripes(px[0]);
             _close[c] = contactMean;
             _phase = "whole";
             Look(Sunny(), (float)_m.Extent * 2.6f);
             yield return Settle();
-            yield return Shot("stress-" + c + "-whole");
+            yield return Marked(Shot("stress-" + c + "-whole"));
             for (int i = 0; i < 120; i++) yield return null;
             _rec = false;
-            foreach (var kv in _ft)
-                Trace("NOTE class " + c + " frames " + kv.Key + ": " + kv.Value.Count + " frames, avg " + S(Math.Round(kv.Value.Average(), 2)) + " ms, worst " + S(Math.Round(kv.Value.Max(), 1))
-                    + " ms, over 33 ms " + kv.Value.Count(x => x > 33));
+            FrameReport(c);
             px.Clear();
-            yield return Grab(px);
+            yield return Marked(Grab(px));
             // the lit rock in the whole view: the middle third, brighter than the sky
             Lum(px[0], W0 / 3, H0 / 3, 2 * W0 / 3, 2 * H0 / 3, 40, out double wholeMean, out int wholeN);
             // up close the rock shows stock's dark crater texture at its stock size; a stock-size rock is as dark up close (see StockLook)
@@ -303,13 +333,13 @@ namespace VolumetricAsteroidsDev
         // and how bright they are.
         private IEnumerator FarPixels(Vessel probe, FarGiants.Far f, string shot, double share)
         {
-            yield return Shot(shot);
+            yield return Marked(Shot(shot));
             var px = new List<Color32[]>();
-            Aim(probe, f); yield return Grab(px);
+            Aim(probe, f); yield return Marked(Grab(px));
             Renderer[] rs = f.Holder != null ? f.Holder.GetComponentsInChildren<Renderer>() : new Renderer[0];
             foreach (Renderer r in rs) r.enabled = false;
             for (int i = 0; i < 3; i++) { Aim(probe, f); yield return null; }
-            yield return Grab(px);
+            yield return Marked(Grab(px));
             foreach (Renderer r in rs) r.enabled = true;
             int n = 0; double sum = 0;
             for (int i = 0; i < px[0].Length; i++) if (Math.Abs(L(px[0][i]) - L(px[1][i])) > 6) { n++; sum += L(px[0][i]); }

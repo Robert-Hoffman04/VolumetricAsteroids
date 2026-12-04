@@ -281,7 +281,7 @@ namespace VolumetricAsteroids
             if (e.Error != null) throw new InvalidOperationException(e.Error);
             if (e.Surface == null) return;
             if (!e.Uploaded) MakeMesh(e);
-            else while (!e.Baked) Thread.Sleep(0); // never assign a mesh that another thread is baking
+            else using (MainClock.Use("collision now wait", true)) while (!e.Baked) Thread.Sleep(0); // never assign a mesh that another thread is baking
             e.Baked = true;
             Attach(e, c); // bakes on the main thread if needed
             SyncBuilds++;
@@ -396,6 +396,7 @@ namespace VolumetricAsteroids
                 if (!Active) TryActivate(); else if (_step % 25 == 0) StockOff();
                 Follow();
                 double ms = w.Elapsed.TotalMilliseconds;
+                MainClock.Add("collision", ms);
                 StreamMs += ms; StreamMsMax = Math.Max(StreamMsMax, ms); StreamSteps++;
             }
             catch (Exception e) { if (Frozen) return; if (Failed == null) throw; Failed(e); }
@@ -515,7 +516,7 @@ namespace VolumetricAsteroids
                 if (e.Failed || e.Object != null || e.Uploaded) continue;
                 if (e.Error != null) throw new InvalidOperationException(e.Error);
                 if (e.Surface == null) continue;
-                using (FrameBudget.Use()) MakeMesh(e);
+                using (FrameBudget.Use()) using (MainClock.Use("collision mesh", true)) MakeMesh(e);
                 Entry job = e;
                 WorkQueue.Add(() => BakeJob(job, BakeMs));
                 _attach.Enqueue(e);
@@ -525,7 +526,7 @@ namespace VolumetricAsteroids
             {
                 Entry e = _attach.Dequeue();
                 if (e.Error != null && !e.Failed) throw new InvalidOperationException(e.Error);
-                if (!e.Failed && e.Object == null) using (FrameBudget.Use()) Attach(e, e.Surface.Coord);
+                if (!e.Failed && e.Object == null) using (FrameBudget.Use()) using (MainClock.Use("collision attach", true)) Attach(e, e.Surface.Coord);
             }
         }
 
@@ -587,8 +588,16 @@ namespace VolumetricAsteroids
                 if (DistanceToChunk(k, p) > reach || Frozen && e != null && e.Error != null) continue;
                 if (e != null && !e.Meshed) e.Failed = true; // its job is still running: build afresh
                 if (e == null || !e.Meshed) _entries[k] = e = new Entry();
+                if (e.Uploaded && !e.Baked && e.Object == null && e.Surface != null)
+                {
+                    // its mesh waits to be baked in the background, maybe behind a long queue: a new mesh from the same surface is
+                    // baked here instead, and the old one goes when its bake is done
+                    var fresh = new Entry { Surface = e.Surface, Meshed = true };
+                    e.Failed = true; _orphans.Add(e);
+                    _entries[k] = e = fresh;
+                }
                 if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
-                BuildNow(e, k, Field);
+                using (MainClock.Use("collision now", true)) BuildNow(e, k, Field);
                 if (e.Object != null && DistanceToChunk(k, p) < 1.5) Late++;
             }
         }
@@ -857,5 +866,43 @@ namespace VolumetricAsteroids
         public static void Add(double ms) { Turn(); _used += ms; Worst = Math.Max(Worst, _used); }
         public struct Span : IDisposable { internal long From; public void Dispose() => Add((Stopwatch.GetTimestamp() - From) * 1000.0 / Stopwatch.Frequency); }
         public static Span Use() => new Span { From = Stopwatch.GetTimestamp() };
+    }
+}
+
+namespace VolumetricAsteroids
+{
+    /// <summary>The mod's main-thread time per frame, by step; frames where it was long are kept for the dev tests.</summary>
+    public static class MainClock
+    {
+        public struct Slow { public int Frame; public double Ms; public string Steps; }
+        public static readonly System.Collections.Generic.List<Slow> Log = new System.Collections.Generic.List<Slow>();
+        private static readonly System.Collections.Generic.Dictionary<string, double> Now = new System.Collections.Generic.Dictionary<string, double>();
+        private static int _frame = -1;
+        private static double _total;
+        public static double Keep = 8;
+
+        private static void Turn()
+        {
+            int f = UnityEngine.Time.frameCount;
+            if (f == _frame) return;
+            if (_total >= Keep && Log.Count < 10000)
+                Log.Add(new Slow { Frame = _frame, Ms = _total, Steps = string.Join(", ", System.Linq.Enumerable.Select(Now, kv => kv.Key + " " + kv.Value.ToString("0.0"))) });
+            _frame = f; _total = 0; Now.Clear();
+        }
+
+        public static void Add(string step, double ms, bool detail = false)
+        {
+            Turn();
+            Now.TryGetValue(step, out double was); Now[step] = was + ms;
+            if (!detail) _total += ms;
+        }
+
+        public struct Span : System.IDisposable
+        {
+            internal string Step; internal long From; internal bool Detail;
+            public void Dispose() => Add(Step, (System.Diagnostics.Stopwatch.GetTimestamp() - From) * 1000.0 / System.Diagnostics.Stopwatch.Frequency, Detail);
+        }
+        /// <summary>Times a step. A detail is a part of a step that is timed already: shown, not added again.</summary>
+        public static Span Use(string step, bool detail = false) => new Span { Step = step, From = System.Diagnostics.Stopwatch.GetTimestamp(), Detail = detail };
     }
 }

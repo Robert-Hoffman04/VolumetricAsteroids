@@ -115,26 +115,89 @@ namespace VolumetricAsteroids
         private static Texture2D Detail(Texture source)
         {
             if (_details.TryGetValue(source, out Texture2D t) && t != null) return t;
+            Warming w = Read(source);
+            Grey(w);
+            return Finish(source, w);
+        }
+
+        private sealed class Warming { public Texture2D Texture; public Color32[] Pixels; public Color32[][] Mips; public int W, H; public volatile bool Done; }
+        private static readonly Dictionary<Texture, Warming> _warming = new Dictionary<Texture, Warming>();
+
+        /// <summary>
+        /// Makes the dug-rock texture for a material a step per call, the pixel work and mipmaps in the background, so that the frame a
+        /// rock first shows doesn't pay for it all at once. True once it is there (or the material has no rock texture); false on the
+        /// frame that finishes it, so what comes next waits for the next frame.
+        /// </summary>
+        public static bool Warm(Material outside)
+        {
+            if (outside == null) return true;
+            Texture rock = outside.HasProperty("_lowTex") ? outside.GetTexture("_lowTex") : outside.mainTexture;
+            if (rock == null || _details.TryGetValue(rock, out Texture2D t) && t != null) return true;
+            if (!_warming.TryGetValue(rock, out Warming w))
+            {
+                w = _warming[rock] = Read(rock);
+                WorkQueue.Add(() => { try { Grey(w); } catch (Exception) { w.Mips = null; } w.Done = true; });
+                return false;
+            }
+            if (!w.Done) return false;
+            _warming.Remove(rock);
+            Finish(rock, w);
+            return false;
+        }
+
+        private static Warming Read(Texture source)
+        {
             int w = source.width, h = source.height;
             RenderTexture rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32), was = RenderTexture.active;
             Graphics.Blit(source, rt);
             RenderTexture.active = rt;
-            t = new Texture2D(w, h, TextureFormat.RGB24, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear, anisoLevel = 8, name = "VolumetricAsteroids rock" };
+            var t = new Texture2D(w, h, TextureFormat.RGB24, true) { wrapMode = TextureWrapMode.Repeat, filterMode = FilterMode.Trilinear, anisoLevel = 8, name = "VolumetricAsteroids rock" };
             t.ReadPixels(new Rect(0, 0, w, h), 0, 0);
             RenderTexture.active = was;
             RenderTexture.ReleaseTemporary(rt);
-            Color32[] p = t.GetPixels32();
+            return new Warming { Texture = t, Pixels = t.GetPixels32(), W = w, H = h };
+        }
+
+        // Safe on any thread: the grey picture and its mipmaps, each level the 2x2 average of the one before.
+        private static void Grey(Warming w)
+        {
+            Color32[] p = w.Pixels;
             double sum = 0;
             foreach (Color32 c in p) sum += c.g;
-            float mean = Mathf.Max(1, (float)(sum / p.Length));
+            float mean = Math.Max(1, (float)(sum / p.Length));
             for (int i = 0; i < p.Length; i++)
             {
-                var g = (byte)Mathf.Clamp(128 * (1 + 1.2f * (p[i].g / mean - 1)), 4, 255);
+                var g = (byte)Math.Min(255f, Math.Max(4f, 128 * (1 + 1.2f * (p[i].g / mean - 1))));
                 p[i] = new Color32(g, g, g, 255);
             }
-            t.SetPixels32(p);
-            t.Apply(true, true);
-            return _details[source] = t;
+            var mips = new List<Color32[]> { p };
+            int mw = w.W, mh = w.H;
+            while (mw > 1 || mh > 1)
+            {
+                int nw = Math.Max(1, mw / 2), nh = Math.Max(1, mh / 2);
+                Color32[] a = mips[mips.Count - 1], b = new Color32[nw * nh];
+                for (int y = 0; y < nh; y++)
+                    for (int x = 0; x < nw; x++)
+                    {
+                        int x0 = Math.Min(2 * x, mw - 1), x1 = Math.Min(2 * x + 1, mw - 1), y0 = Math.Min(2 * y, mh - 1), y1 = Math.Min(2 * y + 1, mh - 1);
+                        var g = (byte)((a[y0 * mw + x0].g + a[y0 * mw + x1].g + a[y1 * mw + x0].g + a[y1 * mw + x1].g + 2) / 4);
+                        b[y * nw + x] = new Color32(g, g, g, 255);
+                    }
+                mips.Add(b); mw = nw; mh = nh;
+            }
+            w.Mips = mips.ToArray();
+        }
+
+        private static Texture2D Finish(Texture source, Warming w)
+        {
+            if (_details.TryGetValue(source, out Texture2D had) && had != null) { UnityEngine.Object.Destroy(w.Texture); return had; }
+            if (w.Mips != null && w.Mips.Length == w.Texture.mipmapCount)
+            {
+                for (int i = 0; i < w.Mips.Length; i++) w.Texture.SetPixels32(w.Mips[i], i);
+                w.Texture.Apply(false, true);
+            }
+            else { w.Texture.SetPixels32(w.Pixels); w.Texture.Apply(true, true); }
+            return _details[source] = w.Texture;
         }
 
         /// <summary>

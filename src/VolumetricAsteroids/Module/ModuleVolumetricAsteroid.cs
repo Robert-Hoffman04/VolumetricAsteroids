@@ -316,15 +316,16 @@ namespace VolumetricAsteroids
         private void Update()
         {
             if (_phase == Phase.Off || _phase == Phase.Failed) return;
+            using (MainClock.Use("module"))
             try
             {
                 HoldCraft();
                 EncodeAhead();
                 if (_phase == Phase.Failing && !NearRock()) { _phase = Phase.Failed; Clear(); }
                 else if (_phase == Phase.WaitForStock) WaitForStock();
-                else if (_phase == Phase.Building && _plan != null) StartSurface(_plan);
+                else if (_phase == Phase.Building && _plan != null && (_plan.Error != null || _stock == null || RockMaterial.Warm(_stock.sharedMaterial))) using (MainClock.Use("module start surface", true)) StartSurface(_plan);
                 // something else may switch stock's renderer on again
-                else if (_phase == Phase.Shown && Collision == null) StartCollision();
+                else if (_phase == Phase.Shown && Collision == null) using (MainClock.Use("module start collision", true)) StartCollision();
                 // stock's model stays hidden while ours builds; Clear shows it again if building fails
                 if ((_phase == Phase.Building || _phase == Phase.Surfacing || _phase == Phase.Shown) && _stock != null && _stock.enabled) _stock.enabled = false;
             }
