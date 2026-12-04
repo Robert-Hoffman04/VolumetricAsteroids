@@ -55,7 +55,13 @@ namespace VolumetricAsteroidsDev
                 "class " + c + " far view before load: spawned " + S(Math.Round(spawnDist)) + " m away (load range " + S(vr.load) + "), loaded " + _rock.loaded + ", shown " + farShown + " after "
                 + S(farWait.ElapsedMilliseconds) + " ms, failed " + f?.Failed + ", " + f?.Surface?.Triangles + " triangles, built in " + S(Math.Round(f?.BuildMs ?? -1)) + " ms, extent "
                 + S(Math.Round(f?.Extent ?? -1)) + " m, error " + f?.Error?.Message);
-            if (farShown) { for (int i = 0; i < 60; i++) yield return null; yield return Shot("stress-" + c + "-far"); }
+            if (farShown)
+            {
+                // the camera looks at the far rock; what it adds to the picture is measured against the same view with it hidden
+                Hold(); _placed = false;
+                for (int i = 0; i < 60; i++) { Aim(probe, f); yield return null; }
+                yield return FarPixels(probe, f, "stress-" + c + "-far", 0.3);
+            }
             Orbit near = Ahead(R * 1.2);
             _rock.orbit.SetOrbit(near.inclination, near.eccentricity, near.semiMajorAxis, near.LAN, near.argumentOfPeriapsis, near.meanAnomalyAtEpoch, near.epoch, near.referenceBody);
             Trace("NOTE class " + c + " radius " + S(Math.Round(R)) + " m, centre " + S(Math.Round(R * 1.2)) + " m ahead; ranges load " + S(vr.load) + ", unload " + S(vr.unload)
@@ -179,10 +185,92 @@ namespace VolumetricAsteroidsDev
             Place(outward * (s + 30) + Vector3.Cross(outward, Vector3.up).normalized * 25, outward * s);
             yield return Settle();
             yield return Shot("stress-" + c + "-contact");
+            var px = new List<Color32[]>();
+            yield return Grab(px);
+            Lum(px[0], 0, 0, W0, H0, 0, out double contactMean, out _);
+            double stripes = Stripes(px[0]);
             Look(Sunny(), (float)_m.Extent * 2.6f);
             yield return Settle();
             yield return Shot("stress-" + c + "-whole");
+            px.Clear();
+            yield return Grab(px);
+            // the lit rock in the whole view: the middle third, brighter than the sky
+            Lum(px[0], W0 / 3, H0 / 3, 2 * W0 / 3, 2 * H0 / 3, 40, out double wholeMean, out int wholeN);
+            Check(contactMean > 0.5 * wholeMean && stripes < 1.6,
+                "class " + c + " up close: mean brightness " + S(Math.Round(contactMean, 1)) + " vs " + S(Math.Round(wholeMean, 1)) + " of the lit rock seen whole (" + wholeN
+                + " px), stripes (bottom-left neighbour difference across / along the radial direction) " + S(Math.Round(stripes, 2)));
             Trace("NOTE class " + c + " peak process memory " + S(peak >> 20) + " MB (+" + S((peak - mem0) >> 20) + " MB)");
+        }
+
+        private int W0 => Screen.width;
+        private int H0 => Screen.height;
+
+        private static IEnumerator Grab(List<Color32[]> into)
+        {
+            yield return new WaitForEndOfFrame();
+            Texture2D t = ScreenCapture.CaptureScreenshotAsTexture();
+            into.Add(t.GetPixels32());
+            UnityEngine.Object.Destroy(t);
+        }
+
+        private static double L(Color32 p) => 0.299 * p.r + 0.587 * p.g + 0.114 * p.b;
+
+        private void Lum(Color32[] a, int x0, int y0, int x1, int y1, double above, out double mean, out int n)
+        {
+            double sum = 0; n = 0;
+            for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) { double l = L(a[y * W0 + x]); if (l > above) { sum += l; n++; } }
+            mean = n > 0 ? sum / n : 0;
+        }
+
+        // Stripes that fan out from the middle: in the bottom-left quarter, how much neighbours differ across the direction to
+        // the middle, over how much they differ along it. Plain rock texture is about 1.
+        private double Stripes(Color32[] a)
+        {
+            double across = 0, along = 0; int w = W0, h = H0;
+            for (int y = 2; y < h / 2; y += 2) for (int x = 2; x < w / 2; x += 2)
+            {
+                double dx = w / 2 - x, dy = h / 2 - y, len = Math.Sqrt(dx * dx + dy * dy); dx /= len; dy /= len;
+                int ax = x + (int)Math.Round(dx * 2), ay = y + (int)Math.Round(dy * 2), cx = x + (int)Math.Round(-dy * 2), cy = y + (int)Math.Round(dx * 2);
+                if (ax < 0 || ay < 0 || cx < 0 || cy < 0 || ax >= w || ay >= h || cx >= w || cy >= h) continue;
+                double l = L(a[y * w + x]);
+                along += Math.Abs(l - L(a[ay * w + ax])); across += Math.Abs(l - L(a[cy * w + cx]));
+            }
+            return across / Math.Max(1e-6, along);
+        }
+
+        // The far view against the same view with its renderers off: the pixels it covers, against the disc its extent should cover,
+        // and how bright they are.
+        private IEnumerator FarPixels(Vessel probe, FarGiants.Far f, string shot, double share)
+        {
+            yield return Shot(shot);
+            var px = new List<Color32[]>();
+            Aim(probe, f); yield return Grab(px);
+            Renderer[] rs = f.Holder != null ? f.Holder.GetComponentsInChildren<Renderer>() : new Renderer[0];
+            foreach (Renderer r in rs) r.enabled = false;
+            for (int i = 0; i < 3; i++) { Aim(probe, f); yield return null; }
+            yield return Grab(px);
+            foreach (Renderer r in rs) r.enabled = true;
+            int n = 0; double sum = 0;
+            for (int i = 0; i < px[0].Length; i++) if (Math.Abs(L(px[0][i]) - L(px[1][i])) > 6) { n++; sum += L(px[0][i]); }
+            Camera cam = f.Scaled ? Camera.allCameras.FirstOrDefault(x => x.name == "Camera ScaledSpace") ?? FlightCamera.fetch.mainCamera : FlightCamera.fetch.mainCamera;
+            double d = Math.Max(f.Distance, 1), ang = Math.Asin(Math.Min(1, f.Extent * 0.6 / d));
+            double rPx = H0 / 2.0 * Math.Tan(ang) / Math.Tan(cam.fieldOfView * Math.PI / 360);
+            double want = Math.Min(Math.PI * rPx * rPx, (double)W0 * H0);
+            Check(n > share * want && sum / Math.Max(1, n) > 35,
+                shot + ": the far rock covers " + n + " px (a disc of 0.6 x extent " + S(Math.Round(f.Extent)) + " m at " + S(Math.Round(d)) + " m would cover " + S(Math.Round(want))
+                + "), mean brightness " + S(Math.Round(sum / Math.Max(1, n), 1)) + ", scaled " + f.Scaled + ", camera " + cam.name + " fov " + S(cam.fieldOfView));
+            FarLastMean = sum / Math.Max(1, n);
+            FarLastCount = n;
+        }
+
+        private double FarLastMean; private int FarLastCount;
+
+        private static void Lights()
+        {
+            foreach (Light l in UnityEngine.Object.FindObjectsOfType<Light>())
+                Trace("NOTE light " + l.name + ": " + l.type + ", enabled " + l.enabled + ", intensity " + S(l.intensity) + ", colour " + l.color + ", layers 0/10 "
+                    + ((l.cullingMask & 1) != 0) + "/" + ((l.cullingMask & (1 << 10)) != 0) + ", render mode " + l.renderMode);
+            Trace("NOTE ambient " + RenderSettings.ambientLight + " mode " + RenderSettings.ambientMode);
         }
 
         private static double ULP(float x) { float a = Math.Abs(x); int bits = BitConverter.ToInt32(BitConverter.GetBytes(a), 0); return BitConverter.ToSingle(BitConverter.GetBytes(bits + 1), 0) - a; }

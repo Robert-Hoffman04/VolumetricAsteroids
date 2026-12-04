@@ -59,7 +59,7 @@ path is untested.
 - Beyond 2 radii our own low-detail mesh is drawn, not stock's: switching between two meshes of different origin can't be
   guaranteed seamless, and ours has about the same triangle count there.
 - Recipe caves that nobody dug keep the outside material, so it stretches in them (only dug rock is told apart).
-- Rocks beyond 8 km use mesh origins every 1000 m for precision, and stock's material shows seams there. Needs the bundle.
+- Every rock, giants too, uses the centre as mesh origin (stock's material places textures by direction from it; origins every 1000 m gave stripes). Vertex placement at the surface is then float-limited: 1.3 mm at 20 km, 10.5 mm at 180 km.
 
 ## Results
 

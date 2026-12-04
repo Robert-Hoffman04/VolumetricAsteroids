@@ -179,6 +179,7 @@ namespace VolumetricAsteroidsDev
         {
             Vessel probe = FlightGlobals.ActiveVessel;
             Hold(); _placed = false;
+            double zoomMean = 0;
             foreach (double km in new[] { 1200.0, 50.0 })
             {
                 Vessel v = DresGiantSpawner.Spawn("L", Ahead(km * 1000), 424242, true);
@@ -200,12 +201,24 @@ namespace VolumetricAsteroidsDev
                 yield return Shot("fargiant-" + km + "km");
                 if (km > 100)
                 {
-                    // every flight camera: the far rock at this range is drawn by the scaled-space camera, which has its own field of view
-                    var fovs = Camera.allCameras.Where(x => !x.orthographic).ToDictionary(x => x, x => x.fieldOfView);
+                    Lights();
+                    // the flight and scaled-space cameras: the far rock at this range is drawn by the scaled-space camera, which has its
+                    // own field of view. Not the galaxy camera: the sky zoomed that far is one magnified texel of the sky box.
+                    var fovs = Camera.allCameras.Where(x => !x.orthographic && x.name != "GalaxyCamera").ToDictionary(x => x, x => x.fieldOfView);
                     for (int i = 0; i < 4; i++) { foreach (Camera x in fovs.Keys) x.fieldOfView = 0.3f; Aim(probe, f); yield return null; }
                     Trace("NOTE zoomed cameras: " + string.Join(", ", fovs.Keys.Select(x => x.name + " " + S(x.fieldOfView))));
-                    yield return Shot("fargiant-" + km + "km-zoom");
+                    yield return FarPixels(probe, f, "fargiant-" + km + "km-zoom", 0.3);
+                    zoomMean = FarLastMean;
                     foreach (var kv in fovs) kv.Key.fieldOfView = kv.Value;
+                }
+                else
+                {
+                    // the same rock nearer, drawn by the flight camera, zoomed to about the same size on screen
+                    var fovs = Camera.allCameras.Where(x => !x.orthographic && x.name != "GalaxyCamera").ToDictionary(x => x, x => x.fieldOfView);
+                    for (int i = 0; i < 4; i++) { foreach (Camera x in fovs.Keys) x.fieldOfView = 0.3f * 1200 / (float)km; Aim(probe, f); yield return null; }
+                    yield return FarPixels(probe, f, "fargiant-" + km + "km-zoom", 0.3);
+                    foreach (var kv in fovs) kv.Key.fieldOfView = kv.Value;
+                    Check(zoomMean > 0.75 * FarLastMean, "scaled-space rock as bright as the near one: mean " + S(Math.Round(zoomMean, 1)) + " at 1200 km vs " + S(Math.Round(FarLastMean, 1)) + " at " + km + " km");
                 }
                 v.Die();
                 yield return null;

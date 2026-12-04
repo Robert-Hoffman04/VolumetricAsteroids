@@ -419,7 +419,8 @@ namespace VolumetricAsteroids
                         field.Edits = plan.Edits;
                     }
                     catch (Exception e) { plan.Unreadable = e.Message; plan.Edits = null; plan.Packer = new DigPacker(shape, voxel); }
-                var s = new LodSurface { Field = field, OriginStep = plan.Extent < 8000 ? 0 : 1000 };
+                // every piece's origin is the centre: stock's shader places textures by direction from the mesh origin (origins near the surface gave stripes)
+                var s = new LodSurface { Field = field, OriginStep = 0 };
                 if (shape.Resolved.Nodes.Count == 1 && shape.Resolved.Nodes[0].Get("type") == "stock" && shape.Resolved.Nodes[0].Values.Count == 1)
                 {
                     // the same heights as stock's mesh, so that the colours are the same
