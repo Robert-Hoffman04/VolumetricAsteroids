@@ -26,6 +26,13 @@ namespace VolumetricAsteroids.Core
         public static ShapeRecipe Default { get; } =
             new ShapeRecipe("stock", 1, null, null, null, null, new List<ShapeNode> { new ShapeNode("OP").Add("type", "stock") });
 
+        /// <summary>The word in <c>classes</c> that stands for every class after stock's E (F, L, M, R, V and on, with no upper limit).</summary>
+        public const string AllGiants = "giant";
+
+        /// <summary>A class after stock's E: one letter past E.</summary>
+        public static bool IsGiant(string sizeClass) =>
+            sizeClass != null && sizeClass.Length == 1 && char.IsLetter(sizeClass[0]) && char.ToUpperInvariant(sizeClass[0]) > 'E' && char.ToUpperInvariant(sizeClass[0]) <= 'Z';
+
         public static ShapeRecipe Parse(ShapeNode node)
         {
             string name = node.Get("name");
@@ -68,7 +75,7 @@ namespace VolumetricAsteroids.Core
         /// for none; <paramref name="body"/> the body it orbited when it appeared. A recipe that names groups or bodies is only for those.
         /// </summary>
         public bool AppliesTo(string sizeClass, string type, string group = null, string body = null) =>
-            (_classes == null || _classes.Contains(sizeClass)) && (_types == null || _types.Contains(type))
+            (_classes == null || _classes.Contains(sizeClass) || _classes.Contains(AllGiants) && IsGiant(sizeClass)) && (_types == null || _types.Contains(type))
             && (_groups == null || group != null && _groups.Contains(group)) && (_bodies == null || body != null && _bodies.Contains(body));
 
         /// <summary>

@@ -10,7 +10,7 @@ which is the game's own shape. The only other recipes the mod ships are for its 
 | Key | Meaning |
 |---|---|
 | `name` | Required, unique. |
-| `classes` | Size classes it is for, such as `A,B,C`, or the mod's `L` and `M`. Empty means all. |
+| `classes` | Size classes it is for, such as `A,B,C`, or the mod's `L` and `M`; `giant` means every class after E. Empty means all. |
 | `types` | `primary`, `secondary` or both. Empty means both. |
 | `groups` | Spawn groups it is for: Kopernicus asteroid groups (`Asteroids { Asteroid { name = ... } }`), by name. Empty means any rock, from a group or not. |
 | `bodies` | Bodies it is for: the body the rock orbited when it appeared, such as `Dres` or `Sun`. Empty means all. |

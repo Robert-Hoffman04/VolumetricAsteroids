@@ -21,7 +21,7 @@ namespace VolumetricAsteroidsDev
             // as the periodic spawner makes them: unknown, somewhere around Dres
             Vessel far = DresGiantSpawner.SpawnRandom("L");
             yield return null;
-            Check(far != null && far.DiscoveryInfo.Level == DiscoveryLevels.Presence && far.vesselName.EndsWith("(Class L)") && AsteroidSpawn.ClassOf(far) == "L"
+            Check(far != null && far.DiscoveryInfo.Level == DiscoveryLevels.Presence && AsteroidSpawn.ClassOf(far) == "L"
                 && far.orbit.referenceBody.bodyName == "Dres" && DresGiantSpawner.Count() >= 1,
                 "spawner: " + far?.vesselName + ", level " + far?.DiscoveryInfo.Level + ", orbit " + S(Math.Round(far.orbit.semiMajorAxis / 1000)) + " km around " + far.orbit.referenceBody.bodyName
                 + ", lifetime " + S(Math.Round(far.DiscoveryInfo.unobservedLifetime / 21600, 1)) + " d, giants " + DresGiantSpawner.Count());

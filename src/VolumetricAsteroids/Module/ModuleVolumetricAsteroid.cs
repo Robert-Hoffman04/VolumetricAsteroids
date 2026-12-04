@@ -369,6 +369,11 @@ namespace VolumetricAsteroids
                     UnityEngine.Random.state = was;
                 }
                 radius = _radius;
+                // stock's mesh is the prefab's size; a recipe built on it (the "stock" shape) still follows the class
+                double mean = 0;
+                foreach (Vector3 p in v) mean += p.magnitude;
+                mean /= v.Length;
+                if (mean > 0) { float k = (float)(radius / mean); v = v.Select(p => p * k).ToArray(); }
             }
             _size = size;
             string group = AsteroidSpawn.GroupOf(vessel), body = AsteroidSpawn.BodyOf(vessel);

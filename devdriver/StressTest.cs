@@ -35,9 +35,29 @@ namespace VolumetricAsteroidsDev
             var ranges = PhysicsGlobals.Instance.VesselRangesDefault.orbit;
             long mem0 = Mem(), peak = mem0;
             var clock = Stopwatch.StartNew();
-            _rock = DresGiantSpawner.Spawn(c, Ahead(R * 1.2), 7000 + c[0], true);
+            // spawned beyond its load range, so that the far view shows first; then brought in to load on its own ranges
+            double farAt = ranges.load + R * 1.25 + R * 0.5;
+            _rock = DresGiantSpawner.Spawn(c, Ahead(farAt), 7000 + c[0], true);
             yield return null; yield return null;
             var vr = _rock.vesselRanges.orbit;
+            float spawnDist = Vector3.Distance(_rock.transform.position, probe.transform.position);
+            FarGiants.Far f = null; bool farShown = false;
+            var farWait = Stopwatch.StartNew();
+            while (farWait.ElapsedMilliseconds < 120000 && !farShown && !_rock.loaded)
+            {
+                f = FarGiants.Instance?.All.FirstOrDefault(x => x.Vessel == _rock);
+                if (f != null && (f.Shown || f.Failed)) farShown = f.Shown;
+                if (f != null && f.Failed) break;
+                if ((Time.frameCount & 31) == 0) peak = Math.Max(peak, Mem());
+                yield return null;
+            }
+            Check(!_rock.loaded && farShown && f.Extent > 0.5 * R && spawnDist > vr.load,
+                "class " + c + " far view before load: spawned " + S(Math.Round(spawnDist)) + " m away (load range " + S(vr.load) + "), loaded " + _rock.loaded + ", shown " + farShown + " after "
+                + S(farWait.ElapsedMilliseconds) + " ms, failed " + f?.Failed + ", " + f?.Surface?.Triangles + " triangles, built in " + S(Math.Round(f?.BuildMs ?? -1)) + " ms, extent "
+                + S(Math.Round(f?.Extent ?? -1)) + " m, error " + f?.Error?.Message);
+            if (farShown) { for (int i = 0; i < 60; i++) yield return null; yield return Shot("stress-" + c + "-far"); }
+            Orbit near = Ahead(R * 1.2);
+            _rock.orbit.SetOrbit(near.inclination, near.eccentricity, near.semiMajorAxis, near.LAN, near.argumentOfPeriapsis, near.meanAnomalyAtEpoch, near.epoch, near.referenceBody);
             Trace("NOTE class " + c + " radius " + S(Math.Round(R)) + " m, centre " + S(Math.Round(R * 1.2)) + " m ahead; ranges load " + S(vr.load) + ", unload " + S(vr.unload)
                 + ", pack " + S(vr.pack) + ", unpack " + S(vr.unpack) + " (stock " + S(ranges.load) + "/" + S(ranges.unload) + "/" + S(ranges.pack) + "/" + S(ranges.unpack) + ")");
             CelestialBody dres = _rock.orbit.referenceBody;
@@ -46,19 +66,15 @@ namespace VolumetricAsteroidsDev
                 "class " + c + " orbit: around " + dres.bodyName + ", pe " + S(Math.Round(o.PeA / 1000)) + " km alt, ap " + S(Math.Round(o.ApA / 1000)) + " km, Dres radius " + S(Math.Round(dres.Radius / 1000))
                 + " km, SOI " + S(Math.Round(dres.sphereOfInfluence / 1000)) + " km; rock's lowest point " + S(Math.Round((o.PeR - R - dres.Radius) / 1000)) + " km above Dres");
 
-            // the far view while it isn't loaded, and whether it loads on its own ranges
-            FarGiants.Far f = null; bool farShown = false; float loadDist = -1;
+            // whether it loads on its own ranges
+            float loadDist = -1;
             var wait = Stopwatch.StartNew();
             while (wait.ElapsedMilliseconds < 90000 && !(_rock.loaded && _rock.rootPart != null))
             {
-                f = FarGiants.Instance?.All.FirstOrDefault(x => x.Vessel == _rock);
-                if (f != null && f.Shown) farShown = true;
                 if ((Time.frameCount & 31) == 0) peak = Math.Max(peak, Mem());
                 yield return null;
             }
             if (_rock.loaded) loadDist = Vector3.Distance(_rock.transform.position, probe.transform.position);
-            Trace("NOTE class " + c + " far view before load: entry " + (f != null) + ", shown " + farShown + ", failed " + f?.Failed + ", " + f?.Surface?.Triangles + " triangles, built in "
-                + S(Math.Round(f?.BuildMs ?? -1)) + " ms, extent " + S(Math.Round(f?.Extent ?? -1)) + " m, error " + f?.Error?.Message);
             Check(_rock.loaded, "class " + c + " loads on its own ranges: loaded " + _rock.loaded + " at " + S(Math.Round(loadDist)) + " m after " + S(wait.ElapsedMilliseconds) + " ms (load range " + S(vr.load) + ")");
             if (!_rock.loaded)
             {
@@ -79,9 +95,17 @@ namespace VolumetricAsteroidsDev
                 + S(Math.Round(_m.Extent)) + " m, voxel " + S(_m.Field?.VoxelSize) + " m, " + _m.Surface?.Pieces + " pieces, " + _m.Surface?.Triangles + " triangles; memory +"
                 + S((Mem() - mem0) >> 20) + " MB, peak +" + S((peak - mem0) >> 20) + " MB (process " + S(peak >> 20) + " MB); " + _m.Error);
             if (!_m.Shown) throw new InvalidOperationException("no giant");
+            var am = _rock.rootPart.FindModuleImplementing<ModuleAsteroid>();
+            double rMin = R * am.minRadiusMultiplier, rMax = R * am.maxRadiusMultiplier;
+            Check(_m.RecipeName.StartsWith("dresGiant") && _m.Extent >= rMin * 0.6 && _m.Extent <= rMax * 1.5,
+                "class " + c + " size follows the class: recipe " + _m.RecipeName + ", extent " + S(Math.Round(_m.Extent)) + " m, class radius " + S(Math.Round(rMin)) + "-" + S(Math.Round(rMax))
+                + " m (allowed " + S(Math.Round(rMin * 0.6)) + "-" + S(Math.Round(rMax * 1.5)) + " m for the shape's reach)");
 
             float massWait = Time.realtimeSinceStartup;
             while (_rock.GetTotalMass() < 1e6 && Time.realtimeSinceStartup - massWait < 10) yield return new WaitForFixedUpdate();
+            double vol = _m.Volume.Original.V, want = vol * 0.03;
+            Check(Math.Abs(_rock.GetTotalMass() / want - 1) < 0.05,
+                "class " + c + " mass " + S(_rock.GetTotalMass().ToString("E4")) + " t vs volume " + S(vol.ToString("E4")) + " m3 x 0.03 = " + S(want.ToString("E4")) + " t");
             Trace("NOTE class " + c + " mass " + S(_rock.GetTotalMass().ToString("E3")) + " t, probe " + S(probe.GetTotalMass()) + " t, ratio " + S((_rock.GetTotalMass() / probe.GetTotalMass()).ToString("E3"))
                 + "; rock rb mass " + S(_rock.rootPart.rb != null ? _rock.rootPart.rb.mass.ToString("E3") : "none") + ", packed " + _rock.packed);
 

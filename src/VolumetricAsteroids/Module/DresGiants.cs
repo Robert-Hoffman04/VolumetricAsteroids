@@ -72,7 +72,7 @@ namespace VolumetricAsteroids
             double day = KSPUtil.dateTimeFormatter.Day;
             double life = day * UnityEngine.Random.Range((float)Settings.DresGiantsMinDays, (float)Math.Max(Settings.DresGiantsMinDays, Settings.DresGiantsMaxDays));
             ConfigNode discovery = ProtoVessel.CreateDiscoveryNode(known ? DiscoveryLevels.Owned : DiscoveryLevels.Presence, UntrackedObjectClass.E, life, life);
-            string name = DiscoverableObjectsUtil.GenerateAsteroidName() + " (Class " + sizeClass + ")";
+            string name = DiscoverableObjectsUtil.GenerateAsteroidName();
             ConfigNode vessel = ProtoVessel.CreateVesselNode(name, VesselType.SpaceObject, orbit, 0, new[] { part }, new ConfigNode("ACTIONGROUPS"), discovery);
             ConfigNode modules = vessel.GetNode("VESSELMODULES") ?? vessel.AddNode("VESSELMODULES");
             ConfigNode spawn = modules.AddNode(nameof(AsteroidSpawn));

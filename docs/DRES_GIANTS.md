@@ -35,7 +35,7 @@ All in `Settings.cfg`; `dresGiants = False` turns spawning off and leaves existi
 
 ## Shapes
 
-`Shapes/DresGiants.cfg` holds five recipes for classes L and M at Dres (see `SHAPES.md`), chosen by weight:
+`Shapes/DresGiants.cfg` holds five recipes for every giant class at Dres (`classes = giant`: L, M, R, V and on) (see `SHAPES.md`), chosen by weight:
 
 | Recipe | Weight | Shape |
 |---|---|---|
