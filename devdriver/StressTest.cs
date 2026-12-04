@@ -24,7 +24,49 @@ namespace VolumetricAsteroidsDev
                 GC.Collect();
                 Trace("NOTE after class " + c + " dropped: process memory " + S(Mem() >> 20) + " MB");
             }
+            yield return Guarded(StockLook(), "stress stock-size rock");
         }
+
+        // A stock-size rock in the same light, seen close up and whole as the giants are, to tell texture from lighting.
+        private IEnumerator StockLook()
+        {
+            yield return Spawn(UntrackedObjectClass.C, 20012, 1, 60);
+            Vector3 outward = Sunny().normalized;
+            double hi = _m.Extent + 10;
+            while (hi > 0 && _m.Field.Evaluate(AsteroidCollision.D(outward * (float)hi)) <= 0) hi -= 0.05;
+            float s = (float)hi;
+            var px = new List<Color32[]>();
+            Place(outward * (s + 3) + Vector3.Cross(outward, Vector3.up).normalized * 2.5f, outward * s);
+            yield return Settle();
+            yield return Shot("stress-stock-contact");
+            yield return Grab(px);
+            Lum(px[0], 0, 0, W0, H0, 0, out double close, out _);
+            Look(Sunny(), (float)_m.Extent * 2.6f);
+            yield return Settle();
+            yield return Shot("stress-stock-whole");
+            yield return Grab(px);
+            Lum(px[1], W0 / 3, H0 / 3, 2 * W0 / 3, 2 * H0 / 3, 40, out double whole, out int n);
+            double darkest = _close.Count > 0 ? _close.Values.Min() : 0;
+            Check(darkest > 0.8 * close, "giants up close as bright as a stock-size rock up close: darkest giant " + S(Math.Round(darkest, 1)) + " vs " + S(Math.Round(close, 1)));
+            Trace("NOTE stock-size rock extent " + S(Math.Round(_m.Extent, 1)) + " m: up close mean brightness " + S(Math.Round(close, 1)) + " vs " + S(Math.Round(whole, 1)) + " seen whole (" + n
+                + " px); giants up close " + string.Join(", ", _close.Select(kv => kv.Key + " " + S(Math.Round(kv.Value, 1)))));
+            Drop(_rock); _rock = null; _m = null;
+        }
+
+        private string _phase; private bool _rec;
+        private readonly Dictionary<string, List<float>> _ft = new Dictionary<string, List<float>>();
+        private IEnumerator RecordFrames()
+        {
+            while (_rec)
+            {
+                yield return null;
+                if (_phase == null) continue;
+                if (!_ft.TryGetValue(_phase, out var l)) _ft[_phase] = l = new List<float>();
+                l.Add(Time.unscaledDeltaTime * 1000);
+            }
+        }
+
+        private readonly Dictionary<string, double> _close = new Dictionary<string, double>();
 
         private static long Mem() { var p = Process.GetCurrentProcess(); return Math.Max(p.PrivateMemorySize64, p.WorkingSet64); }
 
@@ -43,6 +85,7 @@ namespace VolumetricAsteroidsDev
             float spawnDist = Vector3.Distance(_rock.transform.position, probe.transform.position);
             FarGiants.Far f = null; bool farShown = false;
             var farWait = Stopwatch.StartNew();
+            _ft.Clear(); _phase = "far"; _rec = true; StartCoroutine(RecordFrames());
             while (farWait.ElapsedMilliseconds < 120000 && !farShown && !_rock.loaded)
             {
                 f = FarGiants.Instance?.All.FirstOrDefault(x => x.Vessel == _rock);
@@ -62,6 +105,7 @@ namespace VolumetricAsteroidsDev
                 for (int i = 0; i < 60; i++) { Aim(probe, f); yield return null; }
                 yield return FarPixels(probe, f, "stress-" + c + "-far", 0.3);
             }
+            _phase = "load/build";
             Orbit near = Ahead(R * 1.2);
             _rock.orbit.SetOrbit(near.inclination, near.eccentricity, near.semiMajorAxis, near.LAN, near.argumentOfPeriapsis, near.meanAnomalyAtEpoch, near.epoch, near.referenceBody);
             Trace("NOTE class " + c + " radius " + S(Math.Round(R)) + " m, centre " + S(Math.Round(R * 1.2)) + " m ahead; ranges load " + S(vr.load) + ", unload " + S(vr.unload)
@@ -115,6 +159,7 @@ namespace VolumetricAsteroidsDev
             Trace("NOTE class " + c + " mass " + S(_rock.GetTotalMass().ToString("E3")) + " t, probe " + S(probe.GetTotalMass()) + " t, ratio " + S((_rock.GetTotalMass() / probe.GetTotalMass()).ToString("E3"))
                 + "; rock rb mass " + S(_rock.rootPart.rb != null ? _rock.rootPart.rb.mass.ToString("E3") : "none") + ", packed " + _rock.packed);
 
+            _phase = null;
             // surface on the sunny side, outside the rock: coarse steps in, then halve
             Vector3 outward = Sunny().normalized;
             double hi = _m.Extent + 10, step = Math.Max(1, _m.Extent / 2000);
@@ -159,10 +204,11 @@ namespace VolumetricAsteroidsDev
             }
             else Trace("NOTE class " + c + " no readable collider mesh found");
 
+            _phase = "contact";
             // fly the probe in at 2 m/s; jitter = frame-to-frame second difference of its distance to that vertex
             Vector3 rockV = _rock.rootPart.rb.velocity;
             foreach (Part p in probe.parts) if (p.rb != null) { p.rb.velocity = rockV + toward * 2; p.rb.angularVelocity = Vector3.zero; }
-            var dist = new List<double>();
+            var dist = new List<double>(); var gap = new List<float>();
             float minD = 1e9f, maxF = -99, endD = 0;
             Vector3 rock0 = _rock.rootPart.rb.velocity;
             for (int i = 0; i < 50 * 20 && probe != null && probe.rootPart != null; i++)
@@ -172,11 +218,18 @@ namespace VolumetricAsteroidsDev
                 endD = Vector3.Dot(local, outward) - s;
                 minD = Math.Min(minD, endD);
                 maxF = Math.Max(maxF, (float)_m.Field.Evaluate(AsteroidCollision.D(local)));
+                if (nearC != null) gap.Add(endD);
                 if (nearC != null) dist.Add((nearC.transform.TransformPoint(nearV) - probe.rootPart.transform.position).magnitude);
                 if ((i & 63) == 0) peak = Math.Max(peak, Mem());
             }
-            double jitter = 0;
-            for (int i = 2; i < dist.Count; i++) jitter = Math.Max(jitter, Math.Abs(dist[i] - 2 * dist[i - 1] + dist[i - 2]));
+            // free flight (all three frames over 1.5 m from the surface) is precision; the rest includes the contact impulse
+            double jitter = 0, touch = 0;
+            for (int i = 2; i < dist.Count; i++)
+            {
+                double j = Math.Abs(dist[i] - 2 * dist[i - 1] + dist[i - 2]);
+                if (gap[i] > 1.5f && gap[i - 1] > 1.5f && gap[i - 2] > 1.5f) jitter = Math.Max(jitter, j); else touch = Math.Max(touch, j);
+            }
+            Trace("NOTE class " + c + " vertex distance 2nd diff while touching (contact impulse included) " + S(Math.Round(touch * 1000, 3)) + " mm");
             double rel = probe != null ? Vector3.Dot(probe.rootPart.rb.velocity - _rock.rootPart.rb.velocity, Frame.TransformDirection(outward)) : double.NaN;
             Check(probe != null && probe.parts.Count == 1 && minD < 1.5f && maxF < 0 && endD > minD - 0.2f,
                 "class " + c + " contact at 2 m/s: nearest " + S(minD) + " m from the surface point, at the end " + S(endD) + " m, field at the probe at most " + S(maxF)
@@ -189,14 +242,22 @@ namespace VolumetricAsteroidsDev
             yield return Grab(px);
             Lum(px[0], 0, 0, W0, H0, 0, out double contactMean, out _);
             double stripes = Stripes(px[0]);
+            _close[c] = contactMean;
+            _phase = "whole";
             Look(Sunny(), (float)_m.Extent * 2.6f);
             yield return Settle();
             yield return Shot("stress-" + c + "-whole");
+            for (int i = 0; i < 120; i++) yield return null;
+            _rec = false;
+            foreach (var kv in _ft)
+                Trace("NOTE class " + c + " frames " + kv.Key + ": " + kv.Value.Count + " frames, avg " + S(Math.Round(kv.Value.Average(), 2)) + " ms, worst " + S(Math.Round(kv.Value.Max(), 1))
+                    + " ms, over 33 ms " + kv.Value.Count(x => x > 33));
             px.Clear();
             yield return Grab(px);
             // the lit rock in the whole view: the middle third, brighter than the sky
             Lum(px[0], W0 / 3, H0 / 3, 2 * W0 / 3, 2 * H0 / 3, 40, out double wholeMean, out int wholeN);
-            Check(contactMean > 0.5 * wholeMean && stripes < 1.6,
+            // up close the rock shows stock's dark crater texture at its stock size; a stock-size rock is as dark up close (see StockLook)
+            Check(contactMean > 0.3 * wholeMean && stripes < 1.6,
                 "class " + c + " up close: mean brightness " + S(Math.Round(contactMean, 1)) + " vs " + S(Math.Round(wholeMean, 1)) + " of the lit rock seen whole (" + wholeN
                 + " px), stripes (bottom-left neighbour difference across / along the radial direction) " + S(Math.Round(stripes, 2)));
             Trace("NOTE class " + c + " peak process memory " + S(peak >> 20) + " MB (+" + S((peak - mem0) >> 20) + " MB)");

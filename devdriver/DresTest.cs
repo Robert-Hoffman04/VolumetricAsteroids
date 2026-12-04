@@ -199,6 +199,11 @@ namespace VolumetricAsteroidsDev
                         + ", layer " + f.Holder.layer + ", material " + (fr != null && fr.sharedMaterial != null ? fr.sharedMaterial.name + " / " + fr.sharedMaterial.shader.name + " tex " + (fr.sharedMaterial.HasProperty("_mainTex") ? "" + fr.sharedMaterial.GetTexture("_mainTex") : "-") : "none"));
                 }
                 yield return Shot("fargiant-" + km + "km");
+                {
+                    Vector3d rockAt = v.GetWorldPos3D(), sunAt = Planetarium.fetch.Sun.position;
+                    Trace("NOTE fargiant " + km + " km: phase angle (sun-rock-camera) " + S(Math.Round(Vector3d.Angle(sunAt - rockAt, (Vector3d)FlightCamera.fetch.mainCamera.transform.position - rockAt), 2))
+                        + " deg, rock rotation " + v.transform.rotation.eulerAngles + ", far holder rotation " + (f.Holder != null ? "" + f.Holder.transform.rotation.eulerAngles : "-"));
+                }
                 if (km > 100)
                 {
                     Lights();

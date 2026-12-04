@@ -49,8 +49,9 @@ namespace VolumetricAsteroids
                 var big = new Material(m);
                 float k = Mathf.Round((float)extent / 30);
                 foreach (string t in new[] { "_lowNearTiling", "_lowMultiFactor", "_steepNearTiling", "_steepTiling", "_midNearTiling", "_midMultiFactor", "_highNearTiling", "_highMultiFactor" })
-                    // far off, finer textures would change too much between detail levels
-                    if (big.HasProperty(t)) big.SetFloat(t, big.GetFloat(t) * (t.Contains("Near") ? k : Mathf.Max(1, Mathf.Round(k / 8))));
+                    // near textures keep stock's size in metres; far ones keep stock's tiling, so from afar a giant looks like a stock
+                    // rock seen from proportionally far (finer far tiling averages away to flat grey on giants)
+                    if (big.HasProperty(t) && t.Contains("Near")) big.SetFloat(t, big.GetFloat(t) * k);
                 return big;
             }
             // property names are the same as stock's, so textures and colours carry over
