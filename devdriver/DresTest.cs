@@ -198,7 +198,15 @@ namespace VolumetricAsteroidsDev
                         + ", layer " + f.Holder.layer + ", material " + (fr != null && fr.sharedMaterial != null ? fr.sharedMaterial.name + " / " + fr.sharedMaterial.shader.name + " tex " + (fr.sharedMaterial.HasProperty("_mainTex") ? "" + fr.sharedMaterial.GetTexture("_mainTex") : "-") : "none"));
                 }
                 yield return Shot("fargiant-" + km + "km");
-                if (km > 100) { FlightCamera.fetch.mainCamera.fieldOfView = 2; Aim(probe, f); yield return null; Aim(probe, f); yield return Shot("fargiant-" + km + "km-zoom"); FlightCamera.fetch.mainCamera.fieldOfView = 60; }
+                if (km > 100)
+                {
+                    // every flight camera: the far rock at this range is drawn by the scaled-space camera, which has its own field of view
+                    var fovs = Camera.allCameras.Where(x => !x.orthographic).ToDictionary(x => x, x => x.fieldOfView);
+                    for (int i = 0; i < 4; i++) { foreach (Camera x in fovs.Keys) x.fieldOfView = 0.3f; Aim(probe, f); yield return null; }
+                    Trace("NOTE zoomed cameras: " + string.Join(", ", fovs.Keys.Select(x => x.name + " " + S(x.fieldOfView))));
+                    yield return Shot("fargiant-" + km + "km-zoom");
+                    foreach (var kv in fovs) kv.Key.fieldOfView = kv.Value;
+                }
                 v.Die();
                 yield return null;
             }
