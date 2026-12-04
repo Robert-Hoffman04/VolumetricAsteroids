@@ -278,6 +278,24 @@ namespace VolumetricAsteroidsDev
             Lum(px[0], 0, 0, W0, H0, 0, out double contactMean, out _);
             double stripes = Stripes(px[0]);
             _close[c] = contactMean;
+            // which of the stock shader's near/far layers is on the close-up: draw it with only one, then put the material back
+            foreach (Material gm in _rock.GetComponentsInChildren<Renderer>().Select(r => r.sharedMaterial).Where(x => x != null && x.HasProperty("_groundTexStart")).Distinct().ToList())
+            {
+                float g0 = gm.GetFloat("_groundTexStart"), g1 = gm.GetFloat("_groundTexEnd");
+                Trace("NOTE class " + c + " contact material " + gm.name + " groundTex " + S(g0) + "-" + S(g1) + ", camera " + S(Math.Round((FlightCamera.fetch.transform.position - Frame.TransformPoint(outward * s)).magnitude, 1)) + " m from the surface point");
+                foreach (var v in new[] { ("nearonly", 1e9f, 2e9f), ("faronly", 0f, 0.01f) })
+                {
+                    gm.SetFloat("_groundTexStart", v.Item2); gm.SetFloat("_groundTexEnd", v.Item3);
+                    yield return Settle();
+                    yield return Marked(Shot("stress-" + c + "-contact-" + v.Item1));
+                    var vp = new List<Color32[]>();
+                    yield return Marked(Grab(vp));
+                    Lum(vp[0], 0, 0, W0, H0, 0, out double vm, out _);
+                    Trace("NOTE class " + c + " contact " + v.Item1 + ": brightness " + S(Math.Round(vm, 1)) + ", stripes " + S(Math.Round(Stripes(vp[0]), 2)));
+                }
+                gm.SetFloat("_groundTexStart", g0); gm.SetFloat("_groundTexEnd", g1);
+                break;
+            }
             _phase = "whole";
             Look(Sunny(), (float)_m.Extent * 2.6f);
             yield return Settle();
