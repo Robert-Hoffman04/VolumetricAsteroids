@@ -184,6 +184,9 @@ chunks bake synchronously if needed.
   only the shielded (habitat) radiation, never the environment value. Unloaded vessels keep their last saved value.
   It has its own on/off setting, and it is fully off (no rays) when Kerbalism's radiation feature is off or Kerbalism is
   absent. Thickness per halving, floor, ray count, ray length and interval are configurable.
+  Vessel parts hit by the same rays also block: each counts once per ray as Kerbalism's own aluminium-equivalent
+  thickness (cube root of part plus resource mass over aluminium density), with its own thickness per halving and its
+  own on/off setting under the main switch. The crewed part itself and asteroid parts are not counted as parts.
 
 ## 8. Milestones
 
