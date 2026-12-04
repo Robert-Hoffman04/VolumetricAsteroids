@@ -74,7 +74,7 @@ namespace VolumetricAsteroids
         /// <summary>Share of radiation reaching the vessel's crew through the given rocks, or 1 with no crew or no rock near.</summary>
         public static double Measure(Vessel v, List<ModuleVolumetricAsteroid> rocks)
         {
-            double k = Math.Log(2) / Settings.RockShieldingHalving, reach = Settings.RockShieldingRayLength, sum = 0;
+            double k = Math.Log(2) / Settings.RockShieldingHalving, kPart = Math.Log(2) / Settings.RockShieldingPartHalving, reach = Settings.RockShieldingRayLength, sum = 0;
             int parts = 0;
             Vector3[] rays = Rays();
             foreach (Part p in v.parts)
@@ -91,11 +91,32 @@ namespace VolumetricAsteroids
                 {
                     double rock = 0;
                     foreach (ModuleVolumetricAsteroid m in near) rock += RockAlong(m, at, dir, reach);
-                    through += Math.Exp(-k * rock);
+                    double metal = Settings.RockShieldingParts ? PartsAlong(p, at, dir, (float)reach) : 0;
+                    through += Math.Exp(-k * rock - kPart * metal);
                 }
                 sum += through / rays.Length;
             }
             return parts == 0 ? 1 : Math.Max(Settings.RockShieldingFloor, sum / parts);
+        }
+
+        private static readonly RaycastHit[] _hits = new RaycastHit[64];
+        private static readonly List<Part> _seen = new List<Part>();
+
+        // Kerbalism's aluminium-equivalent thickness of the vessel parts on a ray (m): each part once, not the crewed part
+        // itself, not rocks (their field counts already).
+        private static double PartsAlong(Part self, Vector3 from, Vector3 dir, float reach)
+        {
+            int n = Physics.RaycastNonAlloc(from, dir, _hits, reach, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            _seen.Clear();
+            double t = 0;
+            for (int i = 0; i < n; i++)
+            {
+                Part q = _hits[i].collider.gameObject.GetComponentUpwards<Part>();
+                if (q == null || q == self || _seen.Contains(q) || q.FindModuleImplementing<ModuleVolumetricAsteroid>() != null || q.FindModuleImplementing<ModuleAsteroid>() != null) continue;
+                _seen.Add(q);
+                t += Math.Pow(Math.Max(0, q.mass + q.GetResourceMass()) * 1000 / 2699, 1.0 / 3);
+            }
+            return t;
         }
 
         // Metres of rock on a ray, from the field, within the rock's sphere and the ray's reach.

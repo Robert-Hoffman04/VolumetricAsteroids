@@ -3,6 +3,7 @@
 ## Unreleased
 
 - With Kerbalism: rock around a crewed craft, in a tunnel or behind a rock, cuts its habitat radiation. 2 m of rock halves it (`rockShieldingHalving`); at least 2 percent always gets through (`rockShieldingFloor`). Switch it off with `rockShielding = False` in `Settings.cfg`. Nothing changes without Kerbalism or with Kerbalism's radiation off.
+- Near a rock, parts of craft between the crew and space shield them too: each part as Kerbalism counts it, a cube of aluminium of its mass. 1 m of that halves the radiation (`rockShieldingPartHalving`); `rockShieldingParts = False` counts rock only.
 
 ## 0.0.3-alpha (2026-12-03)
 

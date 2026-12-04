@@ -48,6 +48,10 @@ namespace VolumetricAsteroids
         /// how far a ray looks for rock (m), and real seconds between measurements.</summary>
         public static double RockShieldingHalving = 2, RockShieldingFloor = 0.02, RockShieldingRayLength = 300, RockShieldingInterval = 5;
         public static int RockShieldingRays = 26;
+        /// <summary>Vessel parts on a ray shield too, as Kerbalism counts them: each part is a cube of aluminium of its mass
+        /// (wet), cbrt(kg / 2699) m thick; this many metres of that halve the radiation. Off: rock only.</summary>
+        public static bool RockShieldingParts = true;
+        public static double RockShieldingPartHalving = 1;
 
         public static void Load()
         {
@@ -76,6 +80,8 @@ namespace VolumetricAsteroids
                 RockShieldingFloor = Number(n, "rockShieldingFloor", RockShieldingFloor, 0, 1);
                 RockShieldingRays = (int)Number(n, "rockShieldingRays", RockShieldingRays, 6, 500);
                 RockShieldingRayLength = Number(n, "rockShieldingRayLength", RockShieldingRayLength, 1, 5000);
+                if (bool.TryParse(n.GetValue("rockShieldingParts"), out bool sp)) RockShieldingParts = sp;
+                RockShieldingPartHalving = Number(n, "rockShieldingPartHalving", RockShieldingPartHalving, 0.001, 1000);
                 RockShieldingInterval = Number(n, "rockShieldingInterval", RockShieldingInterval, 0.5, 600);
             }
         }
