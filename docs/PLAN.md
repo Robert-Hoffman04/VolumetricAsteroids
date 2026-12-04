@@ -178,6 +178,12 @@ chunks bake synchronously if needed.
     is ever touched.
   - **Missing or damaged file:** the asteroid loads undug with one warning, and its pointer is kept.
 - **Existing saves:** asteroids convert on first load, keeping their current mass and ore.
+- **Kerbalism radiation shielding (added 2026-12-04):** with Kerbalism installed, rock around crew parts lowers their
+  habitat radiation. Rays from each crewed part through the density field measure rock thickness; each lets `exp(-k*L)`
+  through, averaged over rays and crewed parts, with a minimum floor. A Harmony postfix on `Radiation.Compute` scales
+  only the shielded (habitat) radiation, never the environment value. Unloaded vessels keep their last saved value.
+  It has its own on/off setting, and it is fully off (no rays) when Kerbalism's radiation feature is off or Kerbalism is
+  absent. Thickness per halving, floor, ray count, ray length and interval are configurable.
 
 ## 8. Milestones
 
