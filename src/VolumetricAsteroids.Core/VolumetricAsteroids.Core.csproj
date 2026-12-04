@@ -3,7 +3,7 @@
     <!-- No Unity references: voxels, meshing, edits and save format, unit-testable without KSP.
          net472 for KSP (stock has no netstandard.dll facade), net8.0 for tests. -->
     <TargetFrameworks>net472;net8.0</TargetFrameworks>
-    <Version>0.0.3</Version>
+    <Version>0.0.4</Version>
   </PropertyGroup>
   <ItemGroup Condition="'$(TargetFramework)' == 'net472'">
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />

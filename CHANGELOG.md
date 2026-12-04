@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.0.4-alpha (2026-12-04)
 
 - With Kerbalism: rock around a crewed craft, in a tunnel or behind a rock, cuts its habitat radiation. 2 m of rock halves it (`rockShieldingHalving`); at least 2 percent always gets through (`rockShieldingFloor`). Switch it off with `rockShielding = False` in `Settings.cfg`. Nothing changes without Kerbalism or with Kerbalism's radiation off.
 - Near a rock, parts of craft between the crew and space shield them too: each part as Kerbalism counts it, a cube of aluminium of its mass. 1 m of that halves the radiation (`rockShieldingPartHalving`); `rockShieldingParts = False` counts rock only.
+- Shielding work is spread over frames (at most about 0.5 ms a frame), so many crew parts don't cause a stutter.
+- Giant asteroids show their real class letter, and the game uses their known size before they first load.
+- Giants can be seen from far away before they load, using stock's asteroid material and far texture tiling.
+- Fixed a stall on contact with a rock while a nearby surface piece was still being built in the background.
+- Fixed texture stripes on giant rocks.
 
 ## 0.0.3-alpha (2026-12-03)
 

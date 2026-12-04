@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Version>0.0.3</Version>
+    <Version>0.0.4</Version>
   </PropertyGroup>
   <ItemGroup>
     <!-- Harmony 2 (000_Harmony), a dependency the player installs; compiled against the launcher's copy, never shipped -->
