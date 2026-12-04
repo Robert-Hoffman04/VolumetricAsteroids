@@ -283,13 +283,16 @@ namespace VolumetricAsteroids.Core
         /// <summary>
         /// Densities at scattered points: the shape's own value away from edits, else interpolated from the samples.
         /// </summary>
-        public void EvaluatePoints(SampleBlock b, bool edits)
+        public void EvaluatePoints(SampleBlock b, bool edits) => EvaluatePoints(b, edits, null, null);
+
+        /// <summary>As <see cref="EvaluatePoints(SampleBlock, bool)"/>, with scratch for the interpolation given (a block and 8 sbytes) so
+        /// nothing is allocated; either may be null to have it made when needed.</summary>
+        public void EvaluatePoints(SampleBlock b, bool edits, SampleBlock corner, sbyte[] eight)
         {
             Shape.Evaluate(b);
             if (!edits) return;
             EditTree tree = _edits;
             if (tree.IsEmpty) return;
-            SampleBlock corner = null;
             for (int i = 0; i < b.Count; i++)
             {
                 double gx = b.X[i] / VoxelSize, gy = b.Y[i] / VoxelSize, gz = b.Z[i] / VoxelSize;
@@ -299,13 +302,13 @@ namespace VolumetricAsteroids.Core
                     near = tree.Find(0, ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2))) != null;
                 if (!near) continue;
                 if (corner == null) corner = new SampleBlock();
-                b.D[i] = Interpolate(gx - x, gy - y, gz - z, x, y, z, corner);
+                if (eight == null) eight = new sbyte[8];
+                b.D[i] = Interpolate(gx - x, gy - y, gz - z, x, y, z, corner, eight);
             }
         }
 
-        private double Interpolate(double u, double v, double w, int x, int y, int z, SampleBlock scratch)
+        private double Interpolate(double u, double v, double w, int x, int y, int z, SampleBlock scratch, sbyte[] s)
         {
-            var s = new sbyte[8];
             Sample(x, y, z, 2, scratch, s);
             double sum = 0;
             for (int i = 0; i < 8; i++)
@@ -318,7 +321,7 @@ namespace VolumetricAsteroids.Core
         {
             double gx = p.X / VoxelSize, gy = p.Y / VoxelSize, gz = p.Z / VoxelSize;
             int x = (int)Math.Floor(gx), y = (int)Math.Floor(gy), z = (int)Math.Floor(gz);
-            return Interpolate(gx - x, gy - y, gz - z, x, y, z, new SampleBlock());
+            return Interpolate(gx - x, gy - y, gz - z, x, y, z, new SampleBlock(), new sbyte[8]);
         }
     }
 }

@@ -109,6 +109,34 @@ namespace VolumetricAsteroidsDev
                 Trace("NOTE parts counting " + (withParts ? "on " : "off") + ": craft " + F(RockShielding.Measure(ship, rocks), "F3") + "; per crewed part (root deepest): " + string.Join(" ", each.ToArray()));
             }
             Settings.RockShieldingParts = true;
+            // the old way, same scene, rock only: every 0.25 m one Field.Evaluate, for comparison with the batched sampler
+            {
+                double k = Math.Log(2) / Settings.RockShieldingHalving, reach = Settings.RockShieldingRayLength;
+                var oldEach = new List<string>(); double oldSum = 0;
+                int nr = Settings.RockShieldingRays; double golden = Math.PI * (3 - Math.Sqrt(5));
+                for (int i = 0; i < 20; i++)
+                {
+                    Vector3 at = ship.parts[i].transform.position; double through = 0;
+                    for (int j = 0; j < nr; j++)
+                    {
+                        double y = 1 - (j + 0.5) * 2 / nr, ring = Math.Sqrt(1 - y * y), a = golden * j;
+                        var dir = new Vector3((float)(Math.Cos(a) * ring), (float)y, (float)(Math.Sin(a) * ring));
+                        Transform t = m.part.transform;
+                        Vector3 o = t.InverseTransformPoint(at), dd = t.InverseTransformDirection(dir).normalized;
+                        double r = m.Extent + m.Field.VoxelSize, b = Vector3.Dot(o, dd), c = o.sqrMagnitude - r * r, disc = b * b - c, rock = 0;
+                        if (disc > 0)
+                        {
+                            double t0 = Math.Max(0, -b - Math.Sqrt(disc)), t1 = Math.Min(reach, -b + Math.Sqrt(disc)), step = Math.Max(0.25, m.Field.VoxelSize);
+                            for (double q = t0 + step * 0.5; q < t1; q += step)
+                                if (m.Field.Evaluate(new Double3(o.x + dd.x * q, o.y + dd.y * q, o.z + dd.z * q)) > 0) rock += Math.Min(step, t1 - q + step * 0.5);
+                        }
+                        through += Math.Exp(-k * rock);
+                    }
+                    double e = Math.Max(Settings.RockShieldingFloor, through / nr); oldSum += through / nr;
+                    oldEach.Add(F(e, "F3"));
+                }
+                Trace("NOTE old sampler, parts off: craft " + F(Math.Max(Settings.RockShieldingFloor, oldSum / 20), "F3") + "; per crewed part: " + string.Join(" ", oldEach.ToArray()));
+            }
             Check(all < 0.5 && shielded == 20, "craft shielded, " + shielded + " of 20 crewed parts under 0.5");
             // frame time, same scene, switch on then off; updates every 0.5 s so each window holds about 12 of them
             double interval = Settings.RockShieldingInterval;
@@ -117,11 +145,12 @@ namespace VolumetricAsteroidsDev
             {
                 Settings.RockShielding = on;
                 yield return null;
+                RockShielding.SliceMaxMs = 0; int passes = RockShielding.PassesDone; long mem0 = GC.GetTotalMemory(false);
                 var dt = new List<double>();
                 float until = Time.realtimeSinceStartup + 6;
                 while (Time.realtimeSinceStartup < until) { yield return null; dt.Add(Time.unscaledDeltaTime * 1000.0); }
                 dt.Sort();
-                Trace("NOTE frame time shielding " + (on ? "on " : "off") + ": " + dt.Count + " frames, mean " + F(dt.Average(), "F2") + " median " + F(dt[dt.Count / 2], "F2") + " p95 " + F(dt[dt.Count * 95 / 100], "F2") + " max " + F(dt.Last(), "F2") + " ms");
+                Trace("NOTE frame time shielding " + (on ? "on " : "off") + ": " + dt.Count + " frames, mean " + F(dt.Average(), "F2") + " median " + F(dt[dt.Count / 2], "F2") + " p95 " + F(dt[dt.Count * 95 / 100], "F2") + " max " + F(dt.Last(), "F2") + " ms; shielding work per frame max " + F(RockShielding.SliceMaxMs, "F3") + " ms, " + (RockShielding.PassesDone - passes) + " full passes, heap growth " + F((GC.GetTotalMemory(false) - mem0) / 1024.0, "F1") + " KB");
             }
             Settings.RockShielding = true;
             Settings.RockShieldingInterval = interval;
