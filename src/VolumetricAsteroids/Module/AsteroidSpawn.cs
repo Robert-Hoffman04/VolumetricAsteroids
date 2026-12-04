@@ -27,9 +27,43 @@ namespace VolumetricAsteroids
             if (!string.IsNullOrEmpty(b)) _body = b;
             string c = node.GetValue(ClassKey);
             if (!string.IsNullOrEmpty(c)) _class = c;
+            ReachClass();
         }
 
-        protected override void OnStart() => Record();
+        protected override void OnStart() { Record(); ReachClass(); }
+
+        private float _added;
+
+        // A giant is a class E rock to the game, which loads it by stock's ranges until this mod has built it. Its class is known
+        // before that: reach as far as the largest rock of the class (stock's maxRadiusMultiplier of the class radius).
+        private void ReachClass()
+        {
+            double r = GiantClasses.Radius(ClassOf(vessel));
+            if (r > 0) Reach(vessel, r * 1.25, "class " + ClassOf(vessel));
+        }
+
+        /// <summary>
+        /// Extends a vessel's load, unload, pack and unpack ranges by <paramref name="extent"/>, the reach of the rock beyond its
+        /// centre, which the game measures from. Tops up what was added before; never adds twice.
+        /// </summary>
+        public static void Reach(Vessel v, double extent, string why)
+        {
+            if (v == null || v.vesselRanges == null) return;
+            var m = v.FindVesselModuleImplementing<AsteroidSpawn>();
+            float before = m != null ? m._added : 0, more = (float)extent - before;
+            if (m == null || !(more > 0)) return;
+            m._added = (float)extent;
+            VesselRanges r = v.vesselRanges;
+            foreach (VesselRanges.Situation s in new[] { r.prelaunch, r.landed, r.splashed, r.flying, r.subOrbital, r.orbit, r.escaping })
+            {
+                s.load += more; s.unload += more; s.pack += more; s.unpack += more;
+            }
+            Debug.Log("[VolumetricAsteroids] " + v.vesselName + " reaches " + extent.ToString("F0") + " m (" + why + "): orbit load " + r.orbit.load.ToString("F0")
+                + ", unload " + r.orbit.unload.ToString("F0") + ", unpack " + r.orbit.unpack.ToString("F0") + ", loaded " + v.loaded);
+        }
+
+        /// <summary>What <see cref="Reach"/> has added to the vessel's ranges.</summary>
+        public float Added => _added;
 
         protected override void OnSave(ConfigNode node)
         {

@@ -34,7 +34,7 @@ namespace VolumetricAsteroidsDev
         protected override IEnumerator Run()
         {
             ShapeOperations.Register("devThrow", a => new ThrowingOperation());
-            if (Only.Contains("dres")) FlightBody = "Dres";
+            if (Only.Contains("dres") || Only.Contains("giantclass")) FlightBody = "Dres";
             yield return EnterFlight("render", () => new[] { ProtoVessel.CreatePartNode("probeCoreCube", NewPartId()) });
             FlightGlobals.ActiveVessel.vesselRanges.orbit.load = 20000; // and the rocks', below
             GameEvents.onHideUI.Fire();
@@ -45,6 +45,7 @@ namespace VolumetricAsteroidsDev
             foreach (string t in new[] { "A", "C", "E", "secondary", "lumpy", "huge", "patches", "pop", "fallback", "save" })
                 if (Only.Contains(t) || Only.Length == 0 && !t.StartsWith("material")) yield return Guarded(Test(t), t);
             if (Only.Contains("dres")) yield return Guarded(Dres(), "dres");
+            if (Only.Contains("giantclass")) yield return Guarded(GiantClass(), "giantclass");
             if (Only.Contains("cost")) yield return Guarded(Cost(), "cost");
             if (Only.Contains("seams")) yield return Guarded(Seams(), "seams");
             if (Only.Contains("holes")) yield return Guarded(Holes(), "holes");

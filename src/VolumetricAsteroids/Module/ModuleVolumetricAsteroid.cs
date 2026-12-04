@@ -324,11 +324,9 @@ namespace VolumetricAsteroids
                 else if (_phase == Phase.WaitForStock) WaitForStock();
                 else if (_phase == Phase.Building && _plan != null) StartSurface(_plan);
                 // something else may switch stock's renderer on again
-                else if (_phase == Phase.Shown)
-                {
-                    if (_stock != null && _stock.enabled) _stock.enabled = false;
-                    if (Collision == null) StartCollision();
-                }
+                else if (_phase == Phase.Shown && Collision == null) StartCollision();
+                // stock's model stays hidden while ours builds; Clear shows it again if building fails
+                if ((_phase == Phase.Building || _phase == Phase.Surfacing || _phase == Phase.Shown) && _stock != null && _stock.enabled) _stock.enabled = false;
             }
             catch (Exception e) { Fail(e); }
         }
@@ -345,6 +343,7 @@ namespace VolumetricAsteroids
                 return;
             }
             _stock = r;
+            r.enabled = false; // never show stock's rock while ours loads
             Mesh mesh = f.sharedMesh;
             if (!mesh.isReadable) throw new InvalidOperationException("stock's mesh can't be read");
             Vector3[] v = mesh.vertices;
@@ -501,12 +500,7 @@ namespace VolumetricAsteroids
         {
             if (_reached || vessel == null || !(Extent > 0)) return;
             _reached = true;
-            float more = (float)Extent;
-            VesselRanges r = vessel.vesselRanges;
-            foreach (VesselRanges.Situation s in new[] { r.prelaunch, r.landed, r.splashed, r.flying, r.subOrbital, r.orbit, r.escaping })
-            {
-                s.load += more; s.unload += more; s.pack += more; s.unpack += more;
-            }
+            AsteroidSpawn.Reach(vessel, Extent, "built");
         }
 
         private void StartCollision()

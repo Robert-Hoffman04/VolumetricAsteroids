@@ -70,7 +70,9 @@ namespace VolumetricAsteroids
     {
         private void Awake()
         {
-            try { new Harmony("VolumetricAsteroids").PatchAll(typeof(HarmonyPatcher).Assembly); }
+            var h = new Harmony("VolumetricAsteroids");
+            GiantClassPatches.Apply(h);
+            try { h.PatchAll(typeof(HarmonyPatcher).Assembly); }
             catch (System.Exception e) { Debug.LogError("[VolumetricAsteroids] Harmony patches failed: " + e); }
         }
     }

@@ -105,5 +105,71 @@ namespace VolumetricAsteroidsDev
             yield return Settle();
             yield return Shot("dres-dig");
         }
+
+        // "render giantclass": a giant's class shows as L/M, its ranges reach from its class before it first loads, it builds
+        // from farther than stock's 2.25 km and stock's model never shows meanwhile.
+        private IEnumerator GiantClass()
+        {
+            Vessel probe = FlightGlobals.ActiveVessel;
+            float stockLoad = PhysicsGlobals.Instance.VesselRangesDefault.orbit.load;
+            Vessel far = DresGiantSpawner.SpawnRandom("M");
+            yield return null; yield return null;
+            var fs = far.FindVesselModuleImplementing<AsteroidSpawn>();
+            Check(!far.loaded && fs != null && Math.Abs(fs.Added - GiantClasses.Radius("M") * 1.25) < 1 && Math.Abs(far.vesselRanges.orbit.load - stockLoad - fs.Added) < 1,
+                "unloaded class M: ranges before load: orbit load " + S(far.vesselRanges.orbit.load) + " (stock " + S(stockLoad) + ", +" + S(fs?.Added) + "), unload " + S(far.vesselRanges.orbit.unload));
+
+            // the map caption of the unknown M, as stock makes it when the node is hovered or pinned
+            OrbitRendererBase or = far.orbitRenderer;
+            var data = new KSP.UI.Screens.Mapview.MapNode.CaptionData("x");
+            typeof(OrbitRendererBase).GetMethod("objectNode_OnUpdateCaption", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                .Invoke(or, new object[] { null, data });
+            Check(data.captionLine2 != null && data.captionLine2.Contains("M (Giant)") && !data.captionLine2.Contains("E ("), "map caption of the unknown giant: " + data.captionLine2);
+            typeof(PlanetariumCamera).Assembly.GetType("MapView").GetMethod("EnterMapView").Invoke(null, null);
+            GameEvents.onShowUI.Fire();
+            yield return new WaitForSeconds(2);
+            PlanetariumCamera.fetch.SetTarget(far.mapObject);
+            yield return new WaitForSeconds(1);
+            const System.Reflection.BindingFlags any = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+            object node = typeof(OrbitRendererBase).GetField("objectNode", any)?.GetValue(or);
+            var pinned = node?.GetType().GetField("pinned", any);
+            pinned?.SetValue(node, true);
+            Trace("NOTE map node " + (node != null) + ", pinned " + pinned?.GetValue(node));
+            yield return new WaitForSeconds(4);
+            ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-giantclass-map.png");
+            yield return new WaitForSeconds(1);
+            typeof(PlanetariumCamera).Assembly.GetType("MapView").GetMethod("ExitMapView").Invoke(null, null);
+            GameEvents.onHideUI.Fire();
+            yield return new WaitForSeconds(1);
+
+            // a known L 3 km ahead: beyond stock's 2.25 km, within its class reach
+            _rock = DresGiantSpawner.Spawn("L", Ahead(3000), 424242, true);
+            yield return null; yield return null;
+            var rs = _rock.FindVesselModuleImplementing<AsteroidSpawn>();
+            float before = _rock.vesselRanges.orbit.load;
+            Check(Math.Abs(before - stockLoad - GiantClasses.Radius("L") * 1.25) < 1, "class L before load: orbit load " + S(before) + ", loaded " + _rock.loaded);
+            int stockShown = 0, frames = 0; float loadDist = -1;
+            var clock = Stopwatch.StartNew();
+            while (clock.ElapsedMilliseconds < 400000)
+            {
+                if (_rock.loaded && loadDist < 0) loadDist = Vector3.Distance(_rock.transform.position, probe.transform.position);
+                _m = _rock.loaded && _rock.rootPart != null ? _rock.rootPart.FindModuleImplementing<ModuleVolumetricAsteroid>() : null;
+                if (_m != null)
+                {
+                    if (_m.Shown || _m.HasFailed) break;
+                    PAsteroid pa = _rock.rootPart.GetComponentInChildren<PAsteroid>();
+                    if (pa != null) { frames++; foreach (Renderer r in pa.GetComponentsInChildren<Renderer>()) if (r.enabled && r.gameObject.activeInHierarchy && r.GetType().Name != "ParticleSystemRenderer" && r.GetComponentInParent<AsteroidSurface>() == null) { stockShown++; break; } }
+                }
+                yield return null;
+            }
+            Check(loadDist > stockLoad, "class L loaded at " + S(loadDist) + " m from the probe (stock would load at " + S(stockLoad) + " m)");
+            Check(_m != null && _m.Shown && stockShown == 0, "class L shown: " + _m?.Shown + ", extent " + S(_m?.Extent) + " m; frames with stock's model visible while building " + stockShown + " of " + frames);
+            Check(Math.Abs(rs.Added - Math.Max(GiantClasses.Radius("L") * 1.25, _m.Extent)) < 1 && Math.Abs(_rock.vesselRanges.orbit.load - stockLoad - rs.Added) < 1,
+                "class L ranges after build: orbit load " + S(_rock.vesselRanges.orbit.load) + " = stock + " + S(rs.Added) + " (class " + S(GiantClasses.Radius("L") * 1.25) + ", extent " + S(_m?.Extent) + "), not stacked");
+            Check(DiscoveryInfo.GetObjectClass(_rock.DiscoveryInfo.size.Value) == UntrackedObjectClass.E, "the game's own class is still " + _rock.DiscoveryInfo.size.Value);
+            Hold();
+            Look(Sunny(), (float)_m.Extent * 2.6f);
+            yield return Settle();
+            yield return Shot("giantclass-L");
+        }
     }
 }
