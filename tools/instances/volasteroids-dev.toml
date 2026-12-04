@@ -15,8 +15,8 @@ STEAM_COMPAT_CLIENT_INSTALL_PATH = "~/.local/share/Steam"
 STEAM_COMPAT_DATA_PATH = "${INSTANCE}/prefix"
 
 [[mappings]]
-source = "${MOD}/ModuleManager/4.2.3/GameData/ModuleManager.4.2.3.dll"
-target = "GameData/ModuleManager.4.2.3.dll"
+source = "${MOD}/ModuleManager/4.3.0/content/ModuleManager.4.3.0.dll"
+target = "GameData/ModuleManager.4.3.0.dll"
 readonly = true
 
 # Both filled by tools/deploy.sh
@@ -44,4 +44,25 @@ readonly = true
 [[mappings]]
 source = "${MOD}/Harmony2/2.2.1.0/content/GameData/000_Harmony"
 target = "GameData/000_Harmony"
+readonly = true
+
+# Kerbalism with its default config, read-only, for the rock shielding test (candidate Z)
+[[mappings]]
+source = "${MOD}/Kerbalism/3.44/content/GameData/Kerbalism"
+target = "GameData/Kerbalism"
+readonly = true
+
+[[mappings]]
+source = "${MOD}/Kerbalism-Config-Default/3.44/content/GameData/KerbalismConfig"
+target = "GameData/KerbalismConfig"
+readonly = true
+
+[[mappings]]
+source = "${MOD}/CommunityResourcePack/v112.0.1/content/GameData/CommunityResourcePack"
+target = "GameData/CommunityResourcePack"
+readonly = true
+
+[[mappings]]
+source = "${MOD}/KSPCommunityFixes/1_1.41.1/content/GameData/KSPCommunityFixes"
+target = "GameData/KSPCommunityFixes"
 readonly = true

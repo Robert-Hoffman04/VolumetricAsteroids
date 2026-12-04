@@ -42,6 +42,13 @@ namespace VolumetricAsteroids
         /// <summary>Days before an untracked one is gone.</summary>
         public static double DresGiantsMinDays = 5, DresGiantsMaxDays = 20;
 
+        /// <summary>With Kerbalism: rock around crew cuts their habitat radiation. Off: no rays, no effect.</summary>
+        public static bool RockShielding = true;
+        /// <summary>Metres of rock that halve the radiation, the share that always gets through, rays per crewed part,
+        /// how far a ray looks for rock (m), and real seconds between measurements.</summary>
+        public static double RockShieldingHalving = 2, RockShieldingFloor = 0.02, RockShieldingRayLength = 300, RockShieldingInterval = 5;
+        public static int RockShieldingRays = 26;
+
         public static void Load()
         {
             foreach (ConfigNode n in GameDatabase.Instance.GetConfigNodes("VOLUMETRIC_ASTEROIDS_SETTINGS"))
@@ -64,6 +71,12 @@ namespace VolumetricAsteroids
                 DresGiantsMaxOrbit = Number(n, "dresGiantsMaxOrbit", DresGiantsMaxOrbit, 0, 1e6);
                 DresGiantsMinDays = Number(n, "dresGiantsMinDays", DresGiantsMinDays, 0.01, 1e5);
                 DresGiantsMaxDays = Number(n, "dresGiantsMaxDays", DresGiantsMaxDays, 0.01, 1e5);
+                if (bool.TryParse(n.GetValue("rockShielding"), out bool shield)) RockShielding = shield;
+                RockShieldingHalving = Number(n, "rockShieldingHalving", RockShieldingHalving, 0.01, 1000);
+                RockShieldingFloor = Number(n, "rockShieldingFloor", RockShieldingFloor, 0, 1);
+                RockShieldingRays = (int)Number(n, "rockShieldingRays", RockShieldingRays, 6, 500);
+                RockShieldingRayLength = Number(n, "rockShieldingRayLength", RockShieldingRayLength, 1, 5000);
+                RockShieldingInterval = Number(n, "rockShieldingInterval", RockShieldingInterval, 0.5, 600);
             }
         }
 

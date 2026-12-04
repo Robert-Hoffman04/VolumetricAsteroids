@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- With Kerbalism: rock around a crewed craft, in a tunnel or behind a rock, cuts its habitat radiation. 2 m of rock halves it (`rockShieldingHalving`); at least 2 percent always gets through (`rockShieldingFloor`). Switch it off with `rockShielding = False` in `Settings.cfg`. Nothing changes without Kerbalism or with Kerbalism's radiation off.
+
 ## 0.0.3-alpha (2026-12-03)
 
 - Fixed small pieces of a rock's surface drawn as untextured or wrong strips up close: Unity batched them together, which lost the texture placement.
