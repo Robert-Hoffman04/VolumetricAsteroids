@@ -135,7 +135,7 @@ namespace VolumetricAsteroidsDev
             Game g = HighLogic.CurrentGame.Updated();
             g.flightState.protoVessels.Clear();
             var ids = new List<Guid>();
-            foreach (ConfigNode n in vessels) ids.Add(g.AddVessel(n).vesselRef.id);
+            foreach (ConfigNode n in vessels) { var pv = new ProtoVessel(n, g); g.flightState.protoVessels.Add(pv); ids.Add(pv.vesselID); }
             GamePersistence.SaveGame(g, "persistent", Save, SaveMode.OVERWRITE);
             Game g2 = GamePersistence.LoadGame("persistent", Save, true, false);
             Watch();
