@@ -63,6 +63,14 @@ namespace VolumetricAsteroidsDev
             if (!Check(b != null, name + " exists")) yield break;
             double lat = 0.2, lon = 10;
             if (name == "Kerbin") { lat = -0.0972; lon = -74.5577; } // the launch pad
+            else
+            {
+                // in daylight: 25 degrees from the point under the sun, so slopes cast some shade
+                Vector3d sun = (FlightGlobals.Bodies[0].position - b.position).normalized;
+                Vector3d under = b.position + sun * b.Radius;
+                lat = Math.Max(-70, Math.Min(70, b.GetLatitude(under) + 25)); lon = b.GetLongitude(under);
+                Trace(name + ": landing at lat " + S(Math.Round(lat, 2)) + " lon " + S(Math.Round(lon, 2)) + " (sun overhead at lat " + S(Math.Round(b.GetLatitude(under), 2)) + ")");
+            }
             double terrain = b.TerrainAltitude(lat, lon, true);
             double alt = Math.Max(terrain, b.ocean ? 0 : terrain) + 2;
             var orbit = new Orbit(0, 0, b.Radius + 200000, 0, 0, 0, Planetarium.GetUniversalTime(), b);
@@ -81,8 +89,10 @@ namespace VolumetricAsteroidsDev
             PlanetTerrain t = PlanetTerrain.Instance;
             Check(t.Body == b, name + ": terrain built for it (" + (t.Body != null ? t.Body.bodyName : "none") + "), sampled in " + S(Math.Round(t.BakeMs)) + " ms");
             Measure(t, b);
+            Probe(t, b);
             yield return new WaitForSecondsRealtime(3);
-            if (name == "Kerbin" || name == "Mun" || !Stock.Contains(name)) yield return Shots(t, name);
+            Scatter(t, b);
+            yield return Shots(t, name);
             HighLogic.CurrentGame = g2;
         }
 
@@ -123,6 +133,42 @@ namespace VolumetricAsteroidsDev
             Check(t.Surface.Pieces > 0, b.bodyName + ": " + t.Surface.Pieces + " pieces, " + t.Surface.Triangles + " triangles drawn");
         }
 
+        /// <summary>What stock's quads carry and their material reads, for texturing parity.</summary>
+        private void Probe(PlanetTerrain t, CelestialBody b)
+        {
+            PQS pqs = b.pqsController;
+            var f = typeof(PQS).GetField("modRequirements", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            Trace(b.bodyName + " probe: requirements " + f?.GetValue(pqs) + ", useSharedMaterial " + pqs.useSharedMaterial + ", surfaceRelativeQuads " + pqs.surfaceRelativeQuads
+                + ", TERRAIN_SHADER_QUALITY " + GameSettings.TERRAIN_SHADER_QUALITY + ", scatter " + GameSettings.PLANET_SCATTER);
+            Trace(b.bodyName + " probe: mods " + string.Join(", ", pqs.GetComponentsInChildren<PQSMod>(true).Where(m => m.sphere == pqs).Select(m => m.GetType().Name + (m.modEnabled ? "" : "(off)") + " r=" + (int)m.requirements).ToArray()));
+            Material sm = pqs.surfaceMaterial;
+            Trace(b.bodyName + " probe: material " + sm.name + " shader " + sm.shader.name + " keywords [" + string.Join(" ", sm.shaderKeywords) + "]");
+            for (int i = 0; i < sm.shader.GetPropertyCount(); i++)
+            {
+                string n = sm.shader.GetPropertyName(i); var ty = sm.shader.GetPropertyType(i);
+                string val = ty == UnityEngine.Rendering.ShaderPropertyType.Texture ? (sm.GetTexture(n) != null ? sm.GetTexture(n).name : "null") + " st " + sm.GetTextureScale(n) + sm.GetTextureOffset(n)
+                    : ty == UnityEngine.Rendering.ShaderPropertyType.Color || ty == UnityEngine.Rendering.ShaderPropertyType.Vector ? sm.GetVector(n).ToString("G4") : sm.GetFloat(n).ToString("G4");
+                Trace("  prop " + n + " = " + val);
+            }
+            Vector3 vp = FlightGlobals.ActiveVessel.transform.position;
+            var quads = pqs.GetComponentsInChildren<PQ>(false).Where(q => q.meshRenderer != null && q.meshRenderer.enabled && q.mesh != null).OrderBy(q => (q.transform.position - vp).sqrMagnitude).Take(2).ToList();
+            foreach (PQ q in quads)
+            {
+                Mesh m = q.mesh; var mr = q.meshRenderer;
+                Trace(b.bodyName + " quad " + q.name + " sub " + q.subdivision + " mat " + (mr.sharedMaterial == sm ? "same" : mr.sharedMaterial != null ? mr.sharedMaterial.name + "/" + mr.sharedMaterial.shader.name : "null")
+                    + " block " + mr.HasPropertyBlock() + " localPos " + pqs.transform.InverseTransformPoint(q.transform.position).ToString("F1") + " rot " + (Quaternion.Inverse(pqs.transform.rotation) * q.transform.rotation).eulerAngles.ToString("F1")
+                    + " layer " + q.gameObject.layer + " verts " + m.vertexCount + " colors " + m.colors.Length + " uv " + m.uv.Length + " uv2 " + m.uv2.Length + " uv3 " + m.uv3.Length + " uv4 " + m.uv4.Length + " tangents " + m.tangents.Length);
+                for (int i = 0; i < m.vertexCount; i += m.vertexCount / 4)
+                {
+                    Vector3 w = q.transform.TransformPoint(m.vertices[i]); Vector3 l = pqs.transform.InverseTransformPoint(w);
+                    Trace("  v" + i + " pqs " + l.ToString("F1") + " vtx " + m.vertices[i].ToString("F1") + " n " + m.normals[i].ToString("F3")
+                        + (m.colors.Length > 0 ? " c " + m.colors[i].ToString("F3") : "") + (m.uv.Length > 0 ? " uv " + m.uv[i].ToString("G6") : "")
+                        + (m.uv2.Length > 0 ? " uv2 " + m.uv2[i].ToString("G6") : "") + (m.uv3.Length > 0 ? " uv3 " + m.uv3[i].ToString("G6") : "")
+                        + (m.uv4.Length > 0 ? " uv4 " + m.uv4[i].ToString("G6") : "") + (m.tangents.Length > 0 ? " t " + m.tangents[i].ToString("F3") : ""));
+                }
+            }
+        }
+
         private static double Gauss(System.Random r) => Math.Sqrt(-2 * Math.Log(1 - r.NextDouble())) * Math.Cos(2 * Math.PI * r.NextDouble());
 
         private IEnumerator Shots(PlanetTerrain t, string name)
@@ -130,28 +176,64 @@ namespace VolumetricAsteroidsDev
             GameEvents.onHideUI.Fire();
             FlightCamera cam = FlightCamera.fetch;
             cam.SetDistance(40);
+            var tint = new Material(Shader.Find("Unlit/Color")) { color = Color.magenta };
             foreach (float pitch in new[] { 0.35f, 0.08f })
             {
                 cam.camPitch = pitch; cam.camHdg = 0.6f;
+                t.HideStock = true; t.Surface.gameObject.SetActive(true);
                 yield return new WaitForSecondsRealtime(2);
                 yield return Until(() => !t.Surface.Busy, 60, "surface settles");
-                t.Surface.gameObject.SetActive(true);
                 yield return new WaitForSecondsRealtime(1);
                 string tag = KSPUtil.ApplicationRootPath + "volasteroids-planet-" + name + "-" + (pitch > 0.2f ? "high" : "low");
-                ScreenCapture.CaptureScreenshot(tag + "-ours.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
-                // ours alone: stock's quads hidden for one frame's worth
-                var quads = t.Body.pqsController.GetComponentsInChildren<MeshRenderer>().Where(r => r.enabled && r.transform.IsChildOf(t.Body.pqsController.transform) && !r.transform.IsChildOf(t.Surface.transform)).ToList();
-                foreach (var q in quads) q.enabled = false;
+                ScreenCapture.CaptureScreenshot(tag + "-oursonly.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
+                // ours in one flat colour: anything else on the ground is not ours
+                var pieces = t.Surface.GetComponentsInChildren<MeshRenderer>().ToList();
+                var was = pieces.Select(r => r.sharedMaterials).ToList();
+                foreach (var r in pieces) r.sharedMaterials = r.sharedMaterials.Select(_ => tint).ToArray();
                 yield return null;
-                ScreenCapture.CaptureScreenshot(tag + "-oursonly.png"); yield return null; yield return null;
-                foreach (var q in quads) if (q != null) q.enabled = true;
-                yield return new WaitForSecondsRealtime(1);
-                t.Surface.gameObject.SetActive(false);
-                yield return new WaitForSecondsRealtime(1);
+                ScreenCapture.CaptureScreenshot(tag + "-tinted.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(0.5f);
+                for (int i = 0; i < pieces.Count; i++) if (pieces[i] != null) pieces[i].sharedMaterials = was[i];
+                // stock alone
+                t.HideStock = false; t.Surface.gameObject.SetActive(false);
+                yield return new WaitForSecondsRealtime(2);
                 ScreenCapture.CaptureScreenshot(tag + "-stock.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
-                t.Surface.gameObject.SetActive(true);
+                t.HideStock = true; t.Surface.gameObject.SetActive(true);
             }
+            UnityEngine.Object.Destroy(tint);
             GameEvents.onShowUI.Fire();
+        }
+
+        /// <summary>Stock's scatter near the vessel: still made, and where its objects' lowest points sit against our surface and PQS's.</summary>
+        private void Scatter(PlanetTerrain t, CelestialBody b)
+        {
+            PQS pqs = b.pqsController;
+            Vector3 vp = FlightGlobals.ActiveVessel.transform.position;
+            var all = UnityEngine.Object.FindObjectsOfType<PQSMod_LandClassScatterQuad>().Where(q => q.quad != null && q.quad.sphereRoot == pqs).ToList();
+            var near = all.Where(q => q.mesh != null && q.mesh.vertexCount > 0 && (q.transform.position - vp).magnitude < 6000).ToList();
+            int shown = near.Count(q => q.mr != null && q.mr.enabled && q.obj != null && q.obj.activeInHierarchy);
+            Trace(b.bodyName + " scatter: " + all.Count + " scatter quads, " + near.Count + " with objects within 6 km, " + shown + " drawn; PLANET_SCATTER " + GameSettings.PLANET_SCATTER);
+            var ours = new List<double>(); var stock = new List<double>();
+            foreach (var q in near)
+            {
+                Vector3[] vs = q.mesh.vertices;
+                Transform tr = q.mr != null ? q.mr.transform : q.transform;
+                // the scatter mesh is many objects: bin its vertices to 2 m cells across the surface and take each cell's lowest
+                var low = new Dictionary<long, Double3>();
+                foreach (Vector3 v in vs)
+                {
+                    Vector3 l = pqs.transform.InverseTransformPoint(tr.TransformPoint(v));
+                    var d = new Double3(l.x, l.y, l.z);
+                    long key = ((long)Math.Floor(l.x / 2) * 73856093) ^ ((long)Math.Floor(l.y / 2) * 19349663) ^ ((long)Math.Floor(l.z / 2) * 83492791);
+                    if (!low.TryGetValue(key, out Double3 o) || d.Length < o.Length) low[key] = d;
+                }
+                foreach (Double3 d in low.Values)
+                {
+                    ours.Add(d.Length - t.Heights.Sample(d)); stock.Add(d.Length - Planets.Height(pqs, d.Normalized));
+                }
+            }
+            string Stat(List<double> x) { if (x.Count == 0) return "none"; x.Sort(); return "median " + S(Math.Round(x[x.Count / 2], 2)) + " m, 10% " + S(Math.Round(x[x.Count / 10], 2)) + " m, min " + S(Math.Round(x[0], 2)) + " m"; }
+            Trace(b.bodyName + " scatter lowest points above surface (" + ours.Count + " cells): ours " + Stat(ours) + "; PQS " + Stat(stock));
+            if (b.bodyName == "Kerbin") Check(near.Count > 0, "Kerbin: scatter spawns near the vessel with our surface drawn");
         }
     }
 }

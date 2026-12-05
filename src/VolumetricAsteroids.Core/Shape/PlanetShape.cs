@@ -13,6 +13,7 @@ namespace VolumetricAsteroids.Core
         private readonly double[] _h;
         private readonly double[] _tileMin, _tileMax;
         private readonly int _tiles;
+        private readonly float[] _attr; // Channels per sample, or null
 
         public Double3 Center { get; }
         public Double3 E1 { get; }
@@ -29,8 +30,25 @@ namespace VolumetricAsteroids.Core
         /// <param name="step">Cell edge in tangent units (metres over the radius).</param>
         /// <param name="cells">Cells along an edge; a multiple of 8.</param>
         /// <param name="height">Surface distance from the centre along a unit direction.</param>
-        public HeightPatch(Double3 center, double step, int cells, Func<Double3, double> height)
+        public HeightPatch(Double3 center, double step, int cells, Func<Double3, double> height) : this(center, step, cells, (d, _) => height(d), 0) { }
+
+        /// <summary>Values carried along with the heights per sample (colours, texture coordinates), interpolated like them.</summary>
+        public int Channels { get; }
+
+        /// <param name="sample">Height along a unit direction; also fills the buffer with that many channels.</param>
+        public HeightPatch(Double3 center, double step, int cells, Func<Double3, float[], double> sample, int channels)
         {
+            Func<Double3, double> height;
+            var buffer = new float[channels];
+            Channels = channels;
+            if (channels > 0) _attr = new float[(cells + 1) * (cells + 1) * channels];
+            int at = 0;
+            height = d =>
+            {
+                double h = sample(d, buffer);
+                if (channels > 0) { Array.Copy(buffer, 0, _attr, at, channels); at += channels; }
+                return h;
+            };
             if (cells <= 0 || cells % Tile != 0) throw new ArgumentOutOfRangeException(nameof(cells));
             if (!(step > 0)) throw new ArgumentOutOfRangeException(nameof(step));
             Center = center.Normalized; Step = step; Cells = cells;
@@ -87,6 +105,19 @@ namespace VolumetricAsteroids.Core
             return lo + (hi - lo) * v;
         }
 
+        /// <summary>Adds the bilinear channels at tangent coordinates inside the patch, times a weight.</summary>
+        public void SampleChannels(double a, double b, float[] into, float weight)
+        {
+            if (_attr == null) return;
+            double u = a / Step + Cells * 0.5, v = b / Step + Cells * 0.5;
+            int iu = Math.Max(0, Math.Min((int)Math.Floor(u), Cells - 1)), iv = Math.Max(0, Math.Min((int)Math.Floor(v), Cells - 1));
+            float fu = (float)Math.Max(0, Math.Min(1, u - iu)), fv = (float)Math.Max(0, Math.Min(1, v - iv));
+            int w = Cells + 1, c = Channels, p = (iv * w + iu) * c;
+            float w00 = (1 - fu) * (1 - fv) * weight, w10 = fu * (1 - fv) * weight, w01 = (1 - fu) * fv * weight, w11 = fu * fv * weight;
+            for (int k = 0; k < c; k++)
+                into[k] += _attr[p + k] * w00 + _attr[p + c + k] * w10 + _attr[p + w * c + k] * w01 + _attr[p + (w + 1) * c + k] * w11;
+        }
+
         /// <summary>Lowest and highest sample over the tiles a box of tangent coordinates touches (clamped to the patch).</summary>
         public void Range(double a0, double a1, double b0, double b1, out double min, out double max)
         {
@@ -115,13 +146,19 @@ namespace VolumetricAsteroids.Core
         private const double Inner = 0.7, Outer = 0.95;
         private readonly HeightPatch[] _patches; // finest first
         private readonly HeightField _global;
+        private readonly HeightPatch[] _faces; // channels over the whole body: one patch per cube face, or null
 
         public double Min { get; }
         public double Max { get; }
         public int Samples { get; }
 
-        public PlanetHeights(HeightField global, IList<HeightPatch> patches)
+        /// <summary>Channels carried per sample; see <see cref="Channels(Double3, float[])"/>.</summary>
+        public int ChannelCount { get; }
+
+        public PlanetHeights(HeightField global, IList<HeightPatch> patches, HeightPatch[] faces = null)
         {
+            _faces = faces;
+            ChannelCount = faces != null && faces.Length == 6 ? faces[0].Channels : 0;
             _global = global ?? throw new ArgumentNullException(nameof(global));
             _patches = new HeightPatch[patches?.Count ?? 0];
             double min = global.Min, max = global.Max;
@@ -138,16 +175,55 @@ namespace VolumetricAsteroids.Core
         /// mean radius); the cube map 'globalCells' per face edge. Calls height on the calling thread only.
         /// </summary>
         public static PlanetHeights Bake(Func<Double3, double> height, double radius, Double3 around, double finest, int cells, int levels, int globalCells)
+            => Bake((d, _) => height(d), 0, radius, around, finest, cells, levels, globalCells);
+
+        /// <summary>As above, and also takes that many channels per sample (sample fills its buffer with them).</summary>
+        public static PlanetHeights Bake(Func<Double3, float[], double> sample, int channels, double radius, Double3 around, double finest, int cells, int levels, int globalCells)
         {
-            var global = new HeightField(globalCells, height);
+            var scratch = new float[channels];
+            var global = new HeightField(globalCells, d => sample(d, scratch));
             var patches = new List<HeightPatch>();
             double step = finest / radius;
             for (int i = 0; i < levels; i++, step *= 2)
             {
                 if (step * cells * 0.5 > 1) break; // more than 45 degrees: the cube map does better
-                patches.Add(new HeightPatch(around, step, cells, height));
+                patches.Add(new HeightPatch(around, step, cells, sample, channels));
             }
-            return new PlanetHeights(global, patches);
+            HeightPatch[] faces = null;
+            if (channels > 0)
+            {
+                // a gnomonic patch 2 wide in tangent units is exactly a cube face
+                int fc = Math.Max(8, globalCells / 8 * 8);
+                faces = new HeightPatch[6];
+                for (int f = 0; f < 6; f++) faces[f] = new HeightPatch(FaceAxis(f), 2.0 / fc, fc, sample, channels);
+            }
+            return new PlanetHeights(global, patches, faces);
+        }
+
+        private static Double3 FaceAxis(int f) => f == 0 ? new Double3(1, 0, 0) : f == 1 ? new Double3(-1, 0, 0) : f == 2 ? new Double3(0, 1, 0)
+            : f == 3 ? new Double3(0, -1, 0) : f == 4 ? new Double3(0, 0, 1) : new Double3(0, 0, -1);
+
+        /// <summary>The channels along a direction, blended like the heights; zeros if none were taken.</summary>
+        public void Channels(Double3 d, float[] into)
+        {
+            for (int k = 0; k < into.Length; k++) into[k] = 0;
+            if (ChannelCount == 0) return;
+            float left = 1;
+            for (int i = 0; i < _patches.Length && left > 1e-6f; i++)
+            {
+                HeightPatch p = _patches[i];
+                if (!p.Project(d, out double a, out double b)) break;
+                float w = (float)Weight(p, a, b);
+                if (w <= 0) continue;
+                p.SampleChannels(a, b, into, left * w);
+                left *= 1 - w;
+            }
+            if (left <= 1e-6f) return;
+            double ax = Math.Abs(d.X), ay = Math.Abs(d.Y), az = Math.Abs(d.Z);
+            int face = ax >= ay && ax >= az ? (d.X > 0 ? 0 : 1) : ay >= az ? (d.Y > 0 ? 2 : 3) : (d.Z > 0 ? 4 : 5);
+            HeightPatch fp = _faces[face];
+            fp.Project(d, out double fa, out double fb);
+            fp.SampleChannels(fa, fb, into, left);
         }
 
         private static double Weight(HeightPatch p, double a, double b)

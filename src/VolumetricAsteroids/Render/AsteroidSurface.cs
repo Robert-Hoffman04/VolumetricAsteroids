@@ -10,6 +10,13 @@ using Debug = UnityEngine.Debug;
 
 namespace VolumetricAsteroids
 {
+    /// <summary>Gives a planet surface's vertices what the body's own terrain meshes carry. Called from worker threads.</summary>
+    public abstract class SurfacePaint
+    {
+        /// <param name="position">The vertex in the parent's frame.</param>
+        public abstract void Paint(Double3 position, Vector3 normal, out Color32 color, out Vector2 uv, out Vector2 uv2, out Vector2 uv3, out Vector2 uv4, out Vector4 tangent);
+    }
+
     /// <summary>
     /// Draws an asteroid's surface at several levels of detail. Pictures only: nothing here makes or changes a collider.
     /// For each new viewpoint all missing meshes are made in the background and uploaded hidden, within a time budget. Then
@@ -27,7 +34,8 @@ namespace VolumetricAsteroids
             public Vector2[] Uv;
             public Color32[] Colors;
             public int[] Triangles, Cut;
-            public Vector4[] Tangents; // only with Cut
+            public Vector4[] Tangents; // only with Cut or Paint
+            public Vector2[] Uv2, Uv3, Uv4; // only with Paint
             public Vector3 Origin;
             public Bounds Bounds;
         }
@@ -59,6 +67,7 @@ namespace VolumetricAsteroids
         private bool _full; // all at full detail: small enough that detail levels save nothing worth having
         private Material[] _outside, _both;
         private RockMaterial.Cut _cut;
+        private SurfacePaint _paint;
         private MaterialPropertyBlock _block;
         private int _pieces;
         private bool _ownCut; // a glowing rock's dug material is its own
@@ -278,7 +287,7 @@ namespace VolumetricAsteroids
                     string differs = "";
                     if (fresh != null)
                     {
-                        Made made = Convert(fresh, _cut);
+                        Made made = Convert(fresh, _cut, _paint);
                         var fm = new Mesh();
                         fm.vertices = made.Positions;
                         fm.subMeshCount = made.Cut != null ? 2 : 1;
@@ -382,13 +391,14 @@ namespace VolumetricAsteroids
         /// <summary>
         /// A planet's surface, drawn with the body's own terrain material on a layer. No dug-rock material: planets aren't dug yet.
         /// </summary>
-        public static AsteroidSurface CreatePlanet(Transform parent, LodSurface surface, double extent, int layer, Material material)
+        public static AsteroidSurface CreatePlanet(Transform parent, LodSurface surface, double extent, int layer, Material material, SurfacePaint paint = null)
         {
             var go = new GameObject("VolumetricPlanetSurface") { layer = layer };
             go.transform.SetParent(parent, false);
             var s = go.AddComponent<AsteroidSurface>();
             s._surface = surface; s._extent = extent; s._outside = new[] { material }; s._layer = layer;
             s._full = false;
+            s._paint = paint;
             s._block = new MaterialPropertyBlock();
             s._block.SetFloat(NoBatch, 1);
             s._both = s._outside;
@@ -508,6 +518,7 @@ namespace VolumetricAsteroids
             LodSurface surface = _surface;
             double extent = _extent, factor = _full ? double.PositiveInfinity : Settings.DetailDistance;
             RockMaterial.Cut cut = _cut;
+            SurfacePaint paint = _paint;
             var have = new HashSet<LodKey>(_shown.Keys);
             WorkQueue.Add(() =>
             {
@@ -530,7 +541,7 @@ namespace VolumetricAsteroids
                     foreach (LodKey k in wanted) if (!have.Contains(k)) missing.Add(k);
                     r.Wanted = wanted; r.Missing = missing.Count; r.Listed = true;
                     if (r.Digs.Length > 0) missing.Sort((a, b) => Away(surface, a, eyes[0]).CompareTo(Away(surface, b, eyes[0])));
-                    foreach (LodKey k in missing) WorkQueue.Add(() => Make(r, surface, k, cut), r.Digs.Length > 0);
+                    foreach (LodKey k in missing) WorkQueue.Add(() => Make(r, surface, k, cut, paint), r.Digs.Length > 0);
                 }
                 catch (Exception e) { r.Error = e; r.Listed = true; }
             });
@@ -542,18 +553,18 @@ namespace VolumetricAsteroids
             return (new Double3((k.Coord.X + 0.5) * size, (k.Coord.Y + 0.5) * size, (k.Coord.Z + 0.5) * size) - eye).LengthSquared;
         }
 
-        private static void Make(Request r, LodSurface surface, LodKey k, RockMaterial.Cut cut)
+        private static void Make(Request r, LodSurface surface, LodKey k, RockMaterial.Cut cut, SurfacePaint paint)
         {
             if (r.Cancelled || r.Error != null) return;
             try
             {
                 if (_mesher == null) _mesher = new LodMesher();
-                r.Done.Enqueue(Convert(_mesher.Build(surface, k), cut) ?? new Made { Key = k });
+                r.Done.Enqueue(Convert(_mesher.Build(surface, k), cut, paint) ?? new Made { Key = k });
             }
             catch (Exception e) { r.Error = e; }
         }
 
-        private static Made Convert(LodMesh m, RockMaterial.Cut cutMaterial)
+        private static Made Convert(LodMesh m, RockMaterial.Cut cutMaterial, SurfacePaint paint = null)
         {
             if (m == null) return null;
             int n = m.VertexCount;
@@ -578,7 +589,9 @@ namespace VolumetricAsteroids
             }
             int total = n + source.Count;
             var r = new Made { Key = m.Key, Positions = new Vector3[total], Normals = new Vector3[total], Uv = new Vector2[total], Colors = new Color32[total], Triangles = outside.ToArray() };
-            if (cut.Count > 0) { r.Cut = cut.ToArray(); r.Tangents = new Vector4[total]; }
+            if (cut.Count > 0 || paint != null) r.Tangents = new Vector4[total];
+            if (cut.Count > 0) r.Cut = cut.ToArray();
+            if (paint != null) { r.Uv2 = new Vector2[total]; r.Uv3 = new Vector2[total]; r.Uv4 = new Vector2[total]; }
             var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
             Vector3 hi = -lo;
             float s = 1 / RockMaterial.CutPeriod;
@@ -590,7 +603,11 @@ namespace VolumetricAsteroids
                 r.Normals[i] = At(m.Normals, v);
                 // the lowest band of stock's shader is black, so edges of dug rock stay out of it
                 float height = m.Open[v] < 0.99f ? Mathf.Max(m.Uv[2 * v + 1], RockMaterial.TintLow) : m.Uv[2 * v + 1];
-                if (i < n)
+                if (i < n && paint != null)
+                {
+                    paint.Paint(m.Origin + new Double3(p.x, p.y, p.z), r.Normals[i], out r.Colors[i], out r.Uv[i], out r.Uv2[i], out r.Uv3[i], out r.Uv4[i], out r.Tangents[i]);
+                }
+                else if (i < n)
                 {
                     r.Uv[i] = new Vector2(m.Uv[2 * v], height);
                     r.Colors[i] = new Color32(255, 255, 255, 255);
@@ -642,6 +659,7 @@ namespace VolumetricAsteroids
             // Not Clear(): it keeps the channels, and a reused mesh's left-over tangents, all zero, make stock's shader draw black.
             mesh.Clear(false);
             mesh.vertices = m.Positions; mesh.normals = m.Normals; mesh.uv = m.Uv; mesh.colors32 = m.Colors;
+            if (m.Uv2 != null) { mesh.uv2 = m.Uv2; mesh.uv3 = m.Uv3; mesh.uv4 = m.Uv4; mesh.tangents = m.Tangents; }
             if (m.Cut != null)
             {
                 mesh.tangents = m.Tangents;
