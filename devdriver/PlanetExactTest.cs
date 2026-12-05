@@ -1,0 +1,161 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using VolumetricAsteroids;
+using VolumetricAsteroids.Core;
+using VolumetricAsteroids.Core.Pqs;
+
+namespace VolumetricAsteroidsDev
+{
+    /// <summary>
+    /// Test oracle only: runs a PQS's own mod stack for one direction as it builds a quad's vertex (height mods, then vertex
+    /// mods), with every mod told its quad is being built. Main thread only; never used by the plugin.
+    /// </summary>
+    public sealed class VertexStack
+    {
+        private static readonly System.Reflection.MethodInfo MapCoords = typeof(PQS).GetMethod("BuildVertexMapCoords", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        private static readonly System.Reflection.FieldInfo Override = typeof(PQSMod).GetField("overrideQuadBuildCheck", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+        private readonly PQS _pqs;
+        private readonly PQSMod[] _mods;
+        private readonly Action<PQS.VertexBuildData> _coords;
+        private readonly PQS.VertexBuildData _data = new PQS.VertexBuildData();
+
+        public VertexStack(PQS pqs)
+        {
+            _pqs = pqs;
+            _mods = PlanetStack.Mods(pqs);
+            _coords = (Action<PQS.VertexBuildData>)Delegate.CreateDelegate(typeof(Action<PQS.VertexBuildData>), pqs, MapCoords);
+        }
+
+        public double Sample(Double3 d, float[] into)
+        {
+            PQS.VertexBuildData v = _data;
+            v.Reset();
+            v.directionFromCenter = new Vector3d(d.X, d.Y, d.Z).normalized;
+            v.vertHeight = _pqs.radius;
+            v.vertColor = Color.white;
+            v.u = v.v = v.u2 = v.v2 = v.u3 = v.v3 = v.u4 = v.v4 = 0;
+            v.allowScatter = false;
+            if (_pqs.reqVertexMapCoods) _coords(v);
+            foreach (PQSMod m in _mods) Override.SetValue(m, true);
+            // decals check no override flag: as while their quad is built (in range, building heights), with the per-vertex
+            // inclusion test PQS uses when it builds maps
+            bool maps = _pqs.isBuildingMaps;
+            _pqs.isBuildingMaps = true;
+            foreach (PQSMod m in _mods)
+                if (m is PQSMod_MapDecal || m is PQSMod_MapDecalTangent)
+                {
+                    m.GetType().GetField("quadActive", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(m, true);
+                    m.GetType().GetField("buildHeight", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).SetValue(m, true);
+                }
+            try
+            {
+                for (int i = 0; i < _mods.Length; i++) _mods[i].OnVertexBuildHeight(v);
+                for (int i = 0; i < _mods.Length; i++) _mods[i].OnVertexBuild(v);
+            }
+            finally { foreach (PQSMod m in _mods) Override.SetValue(m, false); _pqs.isBuildingMaps = maps; }
+            Color c = v.vertColor;
+            into[0] = c.r; into[1] = c.g; into[2] = c.b; into[3] = c.a;
+            into[4] = (float)v.u3; into[5] = (float)v.v3; into[6] = (float)v.u4; into[7] = (float)v.v4;
+            return v.vertHeight;
+        }
+    }
+
+    /// <summary>Milestone 3 exactness: our ported terrain against PQS's own vertex for the same direction, per body.</summary>
+    public class PlanetExactTest : DevTest
+    {
+        public string[] Only = new string[0];
+        private bool _done;
+        protected override bool Complete => _done;
+
+        protected override IEnumerator Run()
+        {
+            yield return new WaitForSecondsRealtime(5);
+            Game g = GamePersistence.CreateNewGame(Save, Game.Modes.SANDBOX, GameParameters.GetDefaultParameters(Game.Modes.SANDBOX,
+                GameParameters.Preset.Normal), "Squad/Flags/default", GameScenes.SPACECENTER, EditorFacility.VAB);
+            HighLogic.CurrentGame = g; HighLogic.SaveFolder = Save;
+            g.Start();
+            yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
+            yield return new WaitForSecondsRealtime(3);
+            var bodies = Planets.Survey().Where(v => v.Value == null).Select(v => v.Key).Where(b => Only.Length == 0 || Only.Contains(b.bodyName)).ToList();
+            int ported = 0;
+            foreach (CelestialBody b in bodies)
+            {
+                yield return null;
+                PqsStack stack = null; string why = null;
+                var w = System.Diagnostics.Stopwatch.StartNew();
+                try { stack = PlanetPort.Port(b.pqsController, out why); }
+                catch (Exception e) { why = "port threw " + e; }
+                if (stack == null) { Trace("EXEMPT " + b.bodyName + ": " + why); continue; }
+                ported++;
+                Trace(b.bodyName + ": ported " + stack.Mods.Count + " mods in " + S(Math.Round(w.Elapsed.TotalMilliseconds)) + " ms: " + string.Join(", ", stack.Mods.Select(m => m.Name).ToArray()));
+                Compare(b, stack);
+                PlanetPort.Forget();
+            }
+            Trace("ported " + ported + " of " + bodies.Count + " replaced bodies");
+            _done = true;
+        }
+
+        private static double Gauss(System.Random r) => Math.Sqrt(-2 * Math.Log(1 - r.NextDouble())) * Math.Cos(2 * Math.PI * r.NextDouble());
+
+        private void Compare(CelestialBody b, PqsStack stack)
+        {
+            PQS pqs = b.pqsController;
+            var oracle = new VertexStack(pqs);
+            var rng = new System.Random(b.bodyName.GetHashCode());
+            float[] a = new float[PqsStack.Channels], o = new float[PqsStack.Channels];
+            // "near the vessel": the launch pad on Kerbin, else a spot 25 degrees off the sub-solar point (where the planets test lands)
+            Vector3d spot;
+            if (b.bodyName == "Kerbin") spot = b.GetRelSurfaceNVector(-0.0972, -74.5577);
+            else { Vector3d sun = (FlattenSun(b)); spot = sun; }
+            Vector3 lp = pqs.transform.InverseTransformDirection(new Vector3((float)spot.x, (float)spot.y, (float)spot.z));
+            Double3 here = new Double3(lp.x, lp.y, lp.z).Normalized;
+            Double3 e1 = Double3.Cross(here, new Double3(0.6, 0.8, 0)).Normalized, e2 = Double3.Cross(here, e1);
+            foreach (var (label, n, span) in new[] { ("random", 10000, -1.0), ("near", 2000, 2000.0) })
+            {
+                double hw = 0, cw = 0, uvw = 0, sum = 0; Double3 worstDir = default; int bad = 0;
+                for (int i = 0; i < n; i++)
+                {
+                    Double3 d = span < 0 ? new Double3(Gauss(rng), Gauss(rng), Gauss(rng)).Normalized
+                        : (here + e1 * ((rng.NextDouble() * 2 - 1) * span / b.Radius) + e2 * ((rng.NextDouble() * 2 - 1) * span / b.Radius)).Normalized;
+                    double ho = oracle.Sample(d, o), ha = stack.Sample(d, a);
+                    double e = Math.Abs(ho - ha);
+                    if (e > hw) { hw = e; worstDir = d; }
+                    if (e > 0.001) bad++;
+                    sum += e;
+                    for (int k = 0; k < 4; k++) cw = Math.Max(cw, Math.Abs(a[k] - o[k]));
+                    for (int k = 4; k < 8; k++) uvw = Math.Max(uvw, Math.Abs(a[k] - o[k]));
+                }
+                Trace(b.bodyName + " " + label + " (" + n + "): height max " + S(hw.ToString("G3")) + " m mean " + S((sum / n).ToString("G3")) + " m, " + bad + " over 1 mm; colour max "
+                    + S(cw.ToString("G3")) + ", uv3/uv4 max " + S(uvw.ToString("G3")) + (hw > 0.001 ? " worst at " + worstDir.X.ToString("R") + "," + worstDir.Y.ToString("R") + "," + worstDir.Z.ToString("R") : ""));
+                Check(hw <= 0.001, b.bodyName + " " + label + ": heights within 1 mm of PQS");
+                Check(cw <= 1e-5f && uvw <= 1e-5f, b.bodyName + " " + label + ": colour and uv within 1e-5 of PQS");
+            }
+            // bounds: every sampled height inside the bound of a cone around it
+            int outside = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                Double3 c = new Double3(Gauss(rng), Gauss(rng), Gauss(rng)).Normalized;
+                double ang = Math.Pow(10, -6 + rng.NextDouble() * 6);
+                Interval iv = stack.Bound(new PqsCone(c, ang));
+                for (int k = 0; k < 10; k++)
+                {
+                    Double3 d = (c + new Double3(Gauss(rng), Gauss(rng), Gauss(rng)) * (ang * 0.5)).Normalized;
+                    if (Math.Acos(Math.Min(1, Double3.Dot(c, d))) > ang) continue;
+                    double h = stack.Height(d);
+                    if (h < iv.Lo - 1e-6 || h > iv.Hi + 1e-6) outside++;
+                }
+            }
+            Check(outside == 0, b.bodyName + ": heights inside their cone bounds (" + outside + " outside); body " + S(Math.Round(stack.Min)) + " to " + S(Math.Round(stack.Max)) + " m");
+        }
+
+        private static Vector3d FlattenSun(CelestialBody b)
+        {
+            Vector3d sun = (FlightGlobals.Bodies[0].position - b.position).normalized;
+            double lat = Math.Max(-70, Math.Min(70, b.GetLatitude(b.position + sun * b.Radius) + 25)), lon = b.GetLongitude(b.position + sun * b.Radius);
+            return b.GetRelSurfaceNVector(lat, lon);
+        }
+    }
+}

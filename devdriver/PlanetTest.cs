@@ -43,6 +43,9 @@ namespace VolumetricAsteroidsDev
             Check(Planets.Exempt(FlightGlobals.GetBodyByName("Minmus")) == null, "Minmus back once off the blacklist");
             List<string> modded = survey.Where(s => s.Value == null && !Stock.Contains(s.Key.bodyName)).Select(s => s.Key.bodyName).ToList();
             Trace("modded rocky bodies: " + string.Join(", ", modded.ToArray()));
+            string inv = PlanetStack.Inventory(survey.Where(v => v.Value == null).Select(v => v.Key), out _, out _);
+            foreach (string line in inv.Split('\n')) if (line.Length > 0) Trace(line.Replace("[VolumetricAsteroids] ", ""));
+            if (Only.Length == 1 && Only[0] == "inventory") { _done = true; yield break; }
 
             var bodies = Only.Length > 0 ? Only.ToList() : new List<string> { "Kerbin", "Mun", "Minmus", "Duna" };
             if (Only.Length == 0)
@@ -87,7 +90,7 @@ namespace VolumetricAsteroidsDev
                 && FlightGlobals.ActiveVessel.id == me && !FlightGlobals.ActiveVessel.packed, 180, "flight at " + name);
             yield return Until(() => PlanetTerrain.Instance != null && PlanetTerrain.Instance.Surface != null && PlanetTerrain.Instance.Surface.Ready, 240, name + " surface ready");
             PlanetTerrain t = PlanetTerrain.Instance;
-            Check(t.Body == b, name + ": terrain built for it (" + (t.Body != null ? t.Body.bodyName : "none") + "), sampled in " + S(Math.Round(t.BakeMs)) + " ms");
+            Check(t.Body == b, name + ": terrain built for it (" + (t.Body != null ? t.Body.bodyName : "none") + "), ported in " + S(Math.Round(t.PortMs)) + " ms");
             Measure(t, b);
             Probe(t, b);
             yield return new WaitForSecondsRealtime(3);
@@ -103,7 +106,7 @@ namespace VolumetricAsteroidsDev
             // the vessel stands on the PQS terrain: our frame must put it there
             Vector3 lv = pqs.transform.InverseTransformPoint(v.transform.position);
             var vd = new Double3(lv.x, lv.y, lv.z);
-            double vr = vd.Length, vh = Planets.Height(pqs, vd.Normalized), terrainAlt = b.TerrainAltitude(v.latitude, v.longitude, true) + b.Radius;
+            double vr = vd.Length, vh = pqs.GetSurfaceHeight(new Vector3d(vd.Normalized.X, vd.Normalized.Y, vd.Normalized.Z)), terrainAlt = b.TerrainAltitude(v.latitude, v.longitude, true) + b.Radius;
             Trace(b.bodyName + ": vessel " + S(Math.Round(vr - vh, 2)) + " m above PQS height in our frame; PQS height there vs TerrainAltitude " + S(Math.Round(vh - terrainAlt, 3)) + " m");
             Check(Math.Abs(vh - terrainAlt) < 0.5 && Math.Abs(vr - vh) < 30, b.bodyName + ": PQS frame matches the vessel's place");
             var rng = new System.Random(7);
@@ -115,7 +118,7 @@ namespace VolumetricAsteroidsDev
                 {
                     Double3 d = span < 0 ? new Double3(Gauss(rng), Gauss(rng), Gauss(rng)).Normalized
                         : (t.Around + e1 * ((rng.NextDouble() * 2 - 1) * span / b.Radius) + e2 * ((rng.NextDouble() * 2 - 1) * span / b.Radius)).Normalized;
-                    double truth = Planets.Height(pqs, d), ours = t.Heights.Sample(d);
+                    double truth = pqs.GetSurfaceHeight(new Vector3d(d.X, d.Y, d.Z)), ours = t.Stack.Height(d);
                     worst = Math.Max(worst, Math.Abs(ours - truth)); sum += Math.Abs(ours - truth);
                     if (span > 0 && span <= 5000)
                     {
@@ -228,7 +231,7 @@ namespace VolumetricAsteroidsDev
                 }
                 foreach (Double3 d in low.Values)
                 {
-                    ours.Add(d.Length - t.Heights.Sample(d)); stock.Add(d.Length - Planets.Height(pqs, d.Normalized));
+                    ours.Add(d.Length - t.Stack.Height(d)); stock.Add(d.Length - pqs.GetSurfaceHeight(new Vector3d(d.Normalized.X, d.Normalized.Y, d.Normalized.Z)));
                 }
             }
             string Stat(List<double> x) { if (x.Count == 0) return "none"; x.Sort(); return "median " + S(Math.Round(x[x.Count / 2], 2)) + " m, 10% " + S(Math.Round(x[x.Count / 10], 2)) + " m, min " + S(Math.Round(x[0], 2)) + " m"; }
