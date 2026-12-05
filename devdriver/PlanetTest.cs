@@ -188,7 +188,6 @@ namespace VolumetricAsteroidsDev
             foreach (float pitch in new[] { 0.35f, 0.08f })
             {
                 cam.camPitch = pitch; cam.camHdg = 0.6f;
-                t.HideStock = true; t.Surface.gameObject.SetActive(true);
                 yield return new WaitForSecondsRealtime(2);
                 yield return Until(() => !t.Surface.Busy, 60, "surface settles");
                 yield return new WaitForSecondsRealtime(1);
@@ -201,11 +200,6 @@ namespace VolumetricAsteroidsDev
                 yield return null;
                 ScreenCapture.CaptureScreenshot(tag + "-tinted.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(0.5f);
                 for (int i = 0; i < pieces.Count; i++) if (pieces[i] != null) pieces[i].sharedMaterials = was[i];
-                // stock alone
-                t.HideStock = false; t.Surface.gameObject.SetActive(false);
-                yield return new WaitForSecondsRealtime(2);
-                ScreenCapture.CaptureScreenshot(tag + "-stock.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
-                t.HideStock = true; t.Surface.gameObject.SetActive(true);
             }
             UnityEngine.Object.Destroy(tint);
             GameEvents.onShowUI.Fire();
@@ -245,22 +239,29 @@ namespace VolumetricAsteroidsDev
         }
     }
 
-    /// <summary>From the flight scene's first frame: per frame, the active body's PQ quads that are drawn (renderer on, not
-    /// forced off, mesh present).</summary>
+    /// <summary>From the flight scene's first frame: per frame, on every replaced body, the PQ quads that are drawn (renderer on,
+    /// not forced off, active) and those that exist at all (built).</summary>
     public class StockFrameWatch : MonoBehaviour
     {
-        public int Frames, FramesWithStock, Most, FirstClear = -1, LastWithStock = -1;
+        public int FirstQuads = -1, Frames, FramesWithStock, FramesWithQuads, Most, MostBuilt, FirstClear = -1, LastWithStock = -1, ActiveSpheres;
         private readonly List<PQ> _q = new List<PQ>();
         private void LateUpdate()
         {
-            if (!HighLogic.LoadedSceneIsFlight || FlightGlobals.currentMainBody == null || FlightGlobals.currentMainBody.pqsController == null) return;
+            if (!HighLogic.LoadedSceneIsFlight || FlightGlobals.Bodies == null) return;
             Frames++;
-            FlightGlobals.currentMainBody.pqsController.GetComponentsInChildren(false, _q);
-            int n = 0;
-            foreach (PQ q in _q) if (q.meshRenderer != null && q.meshRenderer.enabled && !q.meshRenderer.forceRenderingOff && q.gameObject.activeInHierarchy) n++;
+            int n = 0, built = 0;
+            foreach (CelestialBody b in FlightGlobals.Bodies)
+            {
+                if (b == null || b.pqsController == null || !PlanetSphere.Off(b.pqsController)) continue;
+                b.pqsController.GetComponentsInChildren(true, _q);
+                built += _q.Count;
+                foreach (PQ q in _q) if (q.meshRenderer != null && q.meshRenderer.enabled && !q.meshRenderer.forceRenderingOff && q.gameObject.activeInHierarchy) n++;
+                if (b.pqsController.isActive || b.pqsController.isAlive) ActiveSpheres++;
+            }
             if (n > 0) { FramesWithStock++; LastWithStock = Frames; } else if (FirstClear < 0) FirstClear = Frames;
-            Most = Math.Max(Most, n);
+            if (built > 0) { FramesWithQuads++; if (FirstQuads < 0) FirstQuads = Frames; }
+            Most = Math.Max(Most, n); MostBuilt = Math.Max(MostBuilt, built);
         }
-        public string Report() => Frames + " frames, " + FramesWithStock + " with stock quads drawn (most " + Most + " at once, last at frame " + LastWithStock + ")";
+        public string Report() => Frames + " frames; drawn PQ in " + FramesWithStock + " (most " + Most + "), built PQ in " + FramesWithQuads + " (first frame " + FirstQuads + ", scene " + HighLogic.LoadedScene + ", most " + MostBuilt + "), sphere active/alive in " + ActiveSpheres;
     }
 }

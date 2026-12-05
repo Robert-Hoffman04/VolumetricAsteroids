@@ -1,0 +1,335 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using UnityEngine;
+using VolumetricAsteroids.Core;
+
+namespace VolumetricAsteroids
+{
+    /// <summary>
+    /// A replaced body's ground for physics: full-resolution chunk meshes from our field as MeshColliders on PQS's layer with its
+    /// quad colliders' material, streamed around every loaded vessel as <see cref="AsteroidCollision"/> streams them around craft.
+    /// Each chunk sits at the world root, placed in doubles from the body's own position and rotation (what PQS places its quads
+    /// with), so that its vertices are within a chunk of its origin and every contact is exact to well under a centimetre.
+    /// </summary>
+    [DefaultExecutionOrder(9000)] // after the game has moved its frame of reference
+    public sealed class PlanetCollision : MonoBehaviour
+    {
+        public const int Layer = 15;
+        public float LoadRange = 40, KeepRange = 70, NearRange = 8;
+
+        private sealed class Entry
+        {
+            public ChunkMesh Surface;
+            public GameObject Object;
+            public Mesh Mesh;
+            public object Id;
+            public volatile bool Meshed, Baked, Dropped;
+            public bool Uploaded;
+            public volatile string Error;
+            public bool Settled => Object != null || (Meshed && Surface == null && Error == null);
+        }
+
+        public CelestialBody Body;
+        public DensityField Field;
+        /// <summary>PQSMod_QuadMeshColliders' physics material (its type is named differently in the two Unity versions).</summary>
+        public UnityEngine.Object Material;
+        private static readonly System.Reflection.PropertyInfo SharedMaterial = typeof(Collider).GetProperty("sharedMaterial");
+        /// <summary>Highest the ground reaches from the centre, metres.</summary>
+        public double Top;
+        public Action<Exception> Failed;
+        public int Chunks, Triangles, SyncBuilds;
+        /// <summary>Largest difference between a collider's place from doubles and where the frame shift had moved it, metres.</summary>
+        public double LargestDrift;
+
+        private readonly Dictionary<ChunkCoord, Entry> _entries = new Dictionary<ChunkCoord, Entry>();
+        private readonly Queue<Entry> _upload = new Queue<Entry>(), _attach = new Queue<Entry>();
+        private readonly HashSet<ChunkCoord> _anchors = new HashSet<ChunkCoord>();
+        private readonly List<Entry> _orphans = new List<Entry>();
+        private readonly List<KeyValuePair<ChunkCoord, Entry>> _placed = new List<KeyValuePair<ChunkCoord, Entry>>();
+        [ThreadStatic] private static SurfaceNets _nets;
+
+        public static PlanetCollision Create(CelestialBody body, DensityField field, double top)
+        {
+            var go = new GameObject("VolumetricPlanetCollision");
+            var c = go.AddComponent<PlanetCollision>();
+            c.Body = body; c.Field = field; c.Top = top;
+            var mat = typeof(PQSMod_QuadMeshColliders).GetField("physicsMaterial");
+            foreach (PQSMod_QuadMeshColliders m in body.pqsController.GetComponentsInChildren<PQSMod_QuadMeshColliders>(true))
+                if (mat.GetValue(m) is UnityEngine.Object o && o != null) { c.Material = o; break; }
+            GameEvents.onFloatingOriginShift.Add(c.OnShift);
+            return c;
+        }
+
+        private void OnDestroy()
+        {
+            GameEvents.onFloatingOriginShift.Remove(OnShift);
+            foreach (Entry e in _entries.Values) Drop(e);
+            _entries.Clear();
+        }
+
+        // ---- where things are ----
+
+        /// <summary>A world point in the body's frame (that of the field), from the body's double position and rotation.</summary>
+        public Double3 Local(Vector3 world)
+        {
+            Vector3d d = QuaternionD.Inverse(Body.rotation) * ((Vector3d)world - Body.position);
+            return new Double3(d.x, d.y, d.z);
+        }
+
+        private Vector3d World(Double3 local) => Body.position + Body.rotation * new Vector3d(local.X, local.Y, local.Z);
+
+        private void Place(ChunkCoord c, Entry e, bool measure)
+        {
+            double s = Field.ChunkSize;
+            Vector3d w = World(new Double3(c.X * s, c.Y * s, c.Z * s));
+            Transform t = e.Object.transform;
+            if (measure) LargestDrift = Math.Max(LargestDrift, (w - (Vector3d)t.position).magnitude);
+            Vector3 p = w;
+            Quaternion q = Body.rotation;
+            if (t.position != p) t.position = p;
+            if (t.rotation != q) t.rotation = q;
+        }
+
+        private void OnShift(Vector3d offset, Vector3d nonFrame)
+        {
+            Vector3 o = offset;
+            foreach (var k in _entries) if (k.Value.Object != null) k.Value.Object.transform.position -= o;
+        }
+
+        private void PlaceAll(bool measure)
+        {
+            foreach (var k in _entries) if (k.Value.Object != null) Place(k.Key, k.Value, measure);
+        }
+
+        // ---- building ----
+
+        private static void MeshJob(Entry e, DensityField field, ChunkCoord c)
+        {
+            if (e.Dropped) return;
+            try { e.Surface = (_nets ?? (_nets = new SurfaceNets())).Build(field, c); }
+            catch (Exception x) { e.Error = x.ToString(); }
+            e.Meshed = true;
+        }
+
+        private void MakeMesh(Entry e)
+        {
+            var v = new Vector3[e.Surface.Steps.Length / 3];
+            for (int i = 0; i < v.Length; i++) v[i] = new Vector3(e.Surface.Local(3 * i), e.Surface.Local(3 * i + 1), e.Surface.Local(3 * i + 2));
+            e.Mesh = new Mesh { vertices = v, triangles = e.Surface.Triangles };
+            e.Id = PhysicsCompat.Id(e.Mesh);
+            e.Uploaded = true;
+        }
+
+        private static void BakeJob(Entry e)
+        {
+            try { PhysicsCompat.BakeMesh(e.Id, false); }
+            catch (Exception x) { e.Error = x.ToString(); }
+            e.Baked = true;
+        }
+
+        private void Attach(Entry e, ChunkCoord c)
+        {
+            var go = new GameObject("planet chunk") { layer = Layer };
+            go.SetActive(false);
+            e.Object = go;
+            Place(c, e, false);
+            MeshCollider mc = go.AddComponent<MeshCollider>();
+            if (Material != null) SharedMaterial.SetValue(mc, Material, null);
+            mc.sharedMesh = e.Mesh;
+            go.SetActive(true);
+            Chunks++; Triangles += (int)e.Mesh.GetIndexCount(0) / 3;
+        }
+
+        private void Drop(Entry e)
+        {
+            e.Dropped = true;
+            if (e.Object != null) { Chunks--; Triangles -= (int)e.Mesh.GetIndexCount(0) / 3; Destroy(e.Object); e.Object = null; }
+            if (e.Mesh != null && (!e.Uploaded || e.Baked)) Destroy(e.Mesh);
+            else if (e.Mesh != null) _orphans.Add(e); // being baked on another thread
+        }
+
+        private void BuildNow(Entry e, ChunkCoord c)
+        {
+            if (!e.Meshed) MeshJob(e, Field, c);
+            if (e.Error != null) throw new InvalidOperationException(e.Error);
+            if (e.Surface == null) return;
+            if (!e.Uploaded) MakeMesh(e);
+            else while (!e.Baked) System.Threading.Thread.Sleep(0);
+            e.Baked = true;
+            Attach(e, c);
+            SyncBuilds++;
+        }
+
+        // ---- streaming ----
+
+        private double DistanceToChunk(ChunkCoord c, Double3 p)
+        {
+            double s = Field.ChunkSize;
+            double dx = Math.Max(0, Math.Max(c.X * s - p.X, p.X - (c.X + 1) * s)), dy = Math.Max(0, Math.Max(c.Y * s - p.Y, p.Y - (c.Y + 1) * s)),
+                dz = Math.Max(0, Math.Max(c.Z * s - p.Z, p.Z - (c.Z + 1) * s));
+            return Math.Sqrt(dx * dx + dy * dy + dz * dz);
+        }
+
+        private IEnumerable<ChunkCoord> Around(Double3 p, double reach)
+        {
+            ChunkCoord lo = Field.ChunkAt(p - new Double3(reach, reach, reach)), hi = Field.ChunkAt(p + new Double3(reach, reach, reach));
+            for (int z = lo.Z; z <= hi.Z; z++)
+                for (int y = lo.Y; y <= hi.Y; y++)
+                    for (int x = lo.X; x <= hi.X; x++)
+                        yield return new ChunkCoord(x, y, z);
+        }
+
+        /// <summary>Every part of every loaded vessel, and loose objects, by place and velocity in the world.</summary>
+        private static void Points(Action<Vector3, Vector3> act)
+        {
+            for (int v = 0; v < FlightGlobals.VesselsLoaded.Count; v++)
+            {
+                Vessel vessel = FlightGlobals.VesselsLoaded[v];
+                Vector3 vel = vessel.rootPart != null && vessel.rootPart.rb != null && !vessel.packed ? vessel.rootPart.rb.velocity : Vector3.zero;
+                for (int i = 0; i < vessel.parts.Count; i++) act(vessel.parts[i].transform.position, vel);
+            }
+            foreach (physicalObject o in FlightGlobals.physicalObjects) if (o != null && o.rb != null) act(o.transform.position, o.rb.velocity);
+        }
+
+        /// <summary>Whether every chunk this close to every loaded part has its collider.</summary>
+        public bool ReadyAroundVessels()
+        {
+            bool all = true;
+            Points((w, _) => { Double3 p = Local(w); if (all && p.Length < Top + 1000) all = Exists(p, NearRange); });
+            return all;
+        }
+
+        public bool Exists(Double3 p, double reach)
+        {
+            foreach (ChunkCoord k in Around(p, reach))
+                if (DistanceToChunk(k, p) <= reach && Field.MayHaveSurface(k) && !(_entries.TryGetValue(k, out Entry e) && e.Settled)) return false;
+            return true;
+        }
+
+        /// <summary>Builds now what is missing this close.</summary>
+        public void Ensure(Double3 p, double reach)
+        {
+            foreach (ChunkCoord k in Around(p, reach))
+            {
+                if (_entries.TryGetValue(k, out Entry e) && e.Settled) continue;
+                if (DistanceToChunk(k, p) > reach) continue;
+                if (e != null && !e.Meshed) e.Dropped = true;
+                if (e == null || !e.Meshed) _entries[k] = e = new Entry();
+                if (e.Uploaded && !e.Baked && e.Object == null && e.Surface != null)
+                {
+                    var fresh = new Entry { Surface = e.Surface, Meshed = true };
+                    e.Dropped = true; _orphans.Add(e);
+                    _entries[k] = e = fresh;
+                }
+                if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
+                BuildNow(e, k);
+            }
+        }
+
+        /// <summary>Everything near every vessel, at once (scene start).</summary>
+        public void EnsureAll() => Points((w, v) => { Double3 p = Local(w); if (p.Length < Top + 1000) Ensure(p, NearRange); });
+
+        private void FixedUpdate()
+        {
+            try { Step(); }
+            catch (Exception e) { enabled = false; if (Failed == null) throw; Failed(e); }
+        }
+
+        private void LateUpdate() { if (Body != null && Field != null) PlaceAll(false); }
+
+        private void Step()
+        {
+            if (Body == null || Field == null) return;
+            PlaceAll(true);
+            for (int i = _orphans.Count - 1; i >= 0; i--) if (_orphans[i].Baked) { Destroy(_orphans[i].Mesh); _orphans.RemoveAt(i); }
+            var now = new HashSet<ChunkCoord>();
+            var ensured = new HashSet<ChunkCoord>();
+            bool changed = false;
+            double s = Field.ChunkSize, far = Top + LoadRange + 1000;
+            Points((w, vel) =>
+            {
+                Double3 p = Local(w);
+                if (p.Length > far) return; // high above the ground: nothing to stream
+                Vector3d rel = QuaternionD.Inverse(Body.rotation) * (Vector3d)vel;
+                ChunkCoord c = Field.ChunkAt(p);
+                if (now.Add(c) && !_anchors.Contains(c)) changed = true;
+                Double3 ahead = p + new Double3(rel.x, rel.y, rel.z) * Math.Min(1, 200 / Math.Max(1, rel.magnitude));
+                ChunkCoord a = Field.ChunkAt(ahead);
+                if (now.Add(a) && !_anchors.Contains(a)) changed = true;
+                // what it could touch within a few steps must exist now; once per chunk of parts
+                if (ensured.Add(c)) Ensure(new Double3((c.X + 0.5) * s, (c.Y + 0.5) * s, (c.Z + 0.5) * s), NearRange + 0.87 * s + Math.Min(rel.magnitude * 0.1, 30));
+            });
+            if (changed || now.Count != _anchors.Count) { _anchors.Clear(); _anchors.UnionWith(now); Request(); }
+            for (int n = 0; n < 8 && _upload.Count > 0 && _upload.Peek().Meshed && FrameBudget.Left;)
+            {
+                Entry e = _upload.Dequeue();
+                if (e.Dropped || e.Object != null || e.Uploaded) continue;
+                if (e.Error != null) throw new InvalidOperationException(e.Error);
+                if (e.Surface == null) continue;
+                using (FrameBudget.Use()) MakeMesh(e);
+                Entry job = e;
+                WorkQueue.Add(() => BakeJob(job));
+                _attach.Enqueue(e);
+                n++;
+            }
+            for (int n = 0; n < 8 && _attach.Count > 0 && _attach.Peek().Baked && FrameBudget.Left; n++)
+            {
+                Entry e = _attach.Dequeue();
+                if (e.Error != null && !e.Dropped) throw new InvalidOperationException(e.Error);
+                if (!e.Dropped && e.Object == null) using (FrameBudget.Use()) Attach(e, e.Surface.Coord);
+            }
+        }
+
+        private void Request()
+        {
+            double s = Field.ChunkSize;
+            int n = (int)Math.Ceiling(LoadRange / s);
+            var wanted = new List<KeyValuePair<double, ChunkCoord>>();
+            foreach (ChunkCoord a in _anchors)
+            {
+                if (!Field.MayHaveSurface(a) && !NearSurface(a, n)) continue;
+                var p = new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s);
+                for (int z = -n; z <= n; z++)
+                    for (int y = -n; y <= n; y++)
+                        for (int x = -n; x <= n; x++)
+                        {
+                            var k = new ChunkCoord(a.X + x, a.Y + y, a.Z + z);
+                            double d = DistanceToChunk(k, p);
+                            if (d > LoadRange || _entries.ContainsKey(k)) continue;
+                            var e = new Entry();
+                            _entries.Add(k, e);
+                            if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
+                            wanted.Add(new KeyValuePair<double, ChunkCoord>(d, k));
+                        }
+            }
+            wanted.Sort((x, y) => x.Key.CompareTo(y.Key));
+            foreach (var k in wanted)
+            {
+                Entry e = _entries[k.Value];
+                ChunkCoord c = k.Value;
+                _upload.Enqueue(e);
+                DensityField field = Field;
+                WorkQueue.Add(() => MeshJob(e, field, c));
+            }
+            List<ChunkCoord> gone = null;
+            foreach (ChunkCoord k in _entries.Keys)
+            {
+                bool keep = false;
+                foreach (ChunkCoord a in _anchors)
+                    if (DistanceToChunk(k, new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s)) < KeepRange) { keep = true; break; }
+                if (!keep) (gone ?? (gone = new List<ChunkCoord>())).Add(k);
+            }
+            if (gone != null) foreach (ChunkCoord k in gone) { Drop(_entries[k]); _entries.Remove(k); }
+        }
+
+        /// <summary>Whether a chunk this many chunks from an anchor could have ground: the anchor's height against the field's bounds.</summary>
+        private bool NearSurface(ChunkCoord a, int n)
+        {
+            double s = Field.ChunkSize;
+            var p = new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s);
+            foreach (ChunkCoord k in Around(p, (n + 1) * s)) if (Field.MayHaveSurface(k)) return true;
+            return false;
+        }
+    }
+}

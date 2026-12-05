@@ -99,21 +99,53 @@ namespace VolumetricAsteroids
         /// <summary>Time to read the mods' parameters and maps.</summary>
         public double PortMs { get; private set; }
 
-        private void Awake() { Instance = this; }
+        public PlanetCollision Collision { get; private set; }
+        /// <summary>When the loading picture went (real time since scene start, s); negative while it is held.</summary>
+        public float ShownAt = -1;
+        private float _start;
+        private readonly List<PQSSurfaceObject> _cities = new List<PQSSurfaceObject>();
+
+        private void Awake()
+        {
+            Instance = this;
+            _start = Time.realtimeSinceStartup;
+            PlanetSphere.Holding = Holding;
+            if (!Settings.Planets) return;
+            // whatever an earlier scene built on a replaced body goes before the first frame is drawn
+            foreach (CelestialBody b in FlightGlobals.Bodies)
+                if (b != null && b.pqsController != null && PlanetSphere.Off(b.pqsController)) PlanetSphere.Shut(b.pqsController);
+        }
+
+        /// <summary>Whether the scene must stay behind the loading picture: our ground is not drawn, or not solid under every
+        /// loaded vessel, yet. Never longer than a minute.</summary>
+        private bool Holding()
+        {
+            if (!Settings.Planets || Time.realtimeSinceStartup - _start > 180) return false;
+            if (FlightGlobals.ActiveVessel == null) return true;
+            if (Planets.Exempt(FlightGlobals.ActiveVessel.mainBody) != null || PlanetSphere.Stack(FlightGlobals.ActiveVessel.mainBody.pqsController, out _) == null) return false;
+            string wait = Body != FlightGlobals.ActiveVessel.mainBody ? "body" : Surface == null || !Surface.Ready ? "surface" : Collision == null || !Collision.ReadyAroundVessels() ? "colliders" : null;
+            if (wait != null && Time.frameCount % 60 == 0) Debug.Log("[VolumetricAsteroids] loading picture held: waiting for " + wait + (Surface != null ? ", surface busy " + Surface.Busy + " budget used " + FrameBudget.Used.ToString("F1") : ""));
+            return wait != null;
+        }
 
         private IEnumerator Start()
         {
-            var survey = new List<KeyValuePair<CelestialBody, string>>();
-            while (!FlightGlobals.ready || FlightGlobals.ActiveVessel == null) yield return null;
+            while (!FlightGlobals.ready || FlightGlobals.ActiveVessel == null) { if (Settings.Planets) OrbitPhysicsManager.HoldVesselUnpack(2); yield return null; }
             if (!Settings.Planets) { Debug.Log("[VolumetricAsteroids] planets off in the settings: no body changed"); yield break; }
             Debug.Log("[VolumetricAsteroids] planets " + Planets.Describe(Planets.Survey()));
             GameEvents.onDominantBodyChange.Add(OnBody);
             Build(FlightGlobals.ActiveVessel.mainBody);
+            if (Collision != null) Collision.EnsureAll();
+            // vessels stay packed, and the loading picture up, until the ground is there
+            while (Holding()) { OrbitPhysicsManager.HoldVesselUnpack(2); if (Collision != null) Collision.EnsureAll(); yield return null; }
+            ShownAt = Time.realtimeSinceStartup - _start;
+            PlanetSphere.ReleaseMask();
+            Debug.Log("[VolumetricAsteroids] planet ground ready " + ShownAt.ToString("F1") + " s after scene start");
         }
 
         private void OnBody(GameEvents.FromToAction<CelestialBody, CelestialBody> a) => Build(a.to);
 
-        /// <summary>Samples the body around the active vessel and starts drawing it; clears what was there. False if it is exempt.</summary>
+        /// <summary>Starts our terrain, colliders and sites on a body; clears what was there. False if it keeps stock's.</summary>
         public bool Build(CelestialBody b)
         {
             Clear();
@@ -123,51 +155,63 @@ namespace VolumetricAsteroids
             Vessel v = FlightGlobals.ActiveVessel;
             Vector3 local = pqs.transform.InverseTransformPoint(v != null ? v.transform.position : b.transform.position + Vector3.up);
             Around = new Double3(local.x, local.y, local.z).Normalized;
-            var watch = Stopwatch.StartNew();
-            Stack = PlanetPort.Port(pqs, out string unported);
-            PortMs = watch.Elapsed.TotalMilliseconds;
+            Stack = PlanetSphere.Stack(pqs, out string unported);
+            PortMs = PlanetSphere.PortMs.TryGetValue(pqs, out double ms) ? ms : 0;
             if (Stack == null) { Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " keeps its terrain: " + unported); return false; }
+            PlanetSphere.Shut(pqs);
             Body = b;
             PlanetQueries.Register(pqs, Stack);
             Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel);
             var lod = new LodSurface { Field = Field, LowestRadius = Stack.Min, HighestRadius = Stack.Max, OriginStep = 1000 };
             Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Stack.Max + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
             Surface.Failed = e => Debug.LogException(e);
+            float built = Time.realtimeSinceStartup;
+            Surface.First = () => Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " surface first shown " + (Time.realtimeSinceStartup - built).ToString("F1") + " s after it was started");
+            Collision = PlanetCollision.Create(b, Field, Stack.Max + 4 * Planets.Voxel);
+            Collision.Failed = e => Debug.LogException(e);
+            StartSites(pqs);
             Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": " + Stack.Mods.Count + " mods ported in " + PortMs.ToString("F0") + " ms, heights " + Stack.Min.ToString("F0") + " to "
-                + Stack.Max.ToString("F0") + " m from the centre, material " + (pqs.surfaceMaterial != null ? pqs.surfaceMaterial.shader.name : "none"));
+                + Stack.Max.ToString("F0") + " m from the centre, material " + (pqs.surfaceMaterial != null ? pqs.surfaceMaterial.shader.name : "none") + ", " + _cities.Count + " sites, collider material "
+                + (Collision.Material != null ? Collision.Material.name : "none"));
             return true;
         }
 
-        /// <summary>Stock's quads are not drawn where ours are (all of the body). PQS keeps running: scatter, cities and colliders
-        /// still come from it.</summary>
-        public bool HideStock = true;
-        private readonly List<PQ> _quads = new List<PQ>();
-        private bool _hidden;
+        // ---- sites (PQSCity, PQSCity2): what PQS's update loop does for them, with the sphere off ----
 
-        private void LateUpdate()
+        private void StartSites(PQS pqs)
         {
-            if (Body == null || Body.pqsController == null) return;
-            bool hide = HideStock && Surface != null && Surface.Ready;
-            if (!hide && !_hidden) return;
-            Body.pqsController.GetComponentsInChildren(true, _quads);
-            foreach (PQ q in _quads) if (q.meshRenderer != null && q.meshRenderer.forceRenderingOff != hide) q.meshRenderer.forceRenderingOff = hide;
-            _hidden = hide;
+            _cities.Clear();
+            foreach (PQSSurfaceObject o in pqs.GetComponentsInChildren<PQSSurfaceObject>(true))
+                if ((o is PQSCity || o is PQSCity2) && o.sphere == pqs) _cities.Add(o);
+            Target();
+            foreach (PQSSurfaceObject c in _cities)
+                try { ((PQSMod)c).OnPostSetup(); } catch (Exception e) { Debug.LogException(e); }
+            UpdateSites();
         }
 
-        private void ShowStock()
+        private void Target()
         {
-            if (!_hidden || Body == null || Body.pqsController == null) return;
-            Body.pqsController.GetComponentsInChildren(true, _quads);
-            foreach (PQ q in _quads) if (q.meshRenderer != null) q.meshRenderer.forceRenderingOff = false;
-            _hidden = false;
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (Body != null && v != null && Body.pqsController.target != v.transform) Body.pqsController.SetTarget(v.transform);
         }
+
+        private void UpdateSites()
+        {
+            Target();
+            foreach (PQSSurfaceObject c in _cities)
+                if (c != null) try { ((PQSMod)c).OnUpdateFinished(); } catch (Exception e) { Debug.LogException(e); }
+        }
+
+        private void Update() { if (Body != null && _cities.Count > 0) UpdateSites(); }
 
         public void Clear()
         {
-            ShowStock();
+            foreach (PQSSurfaceObject c in _cities) if (c != null) try { ((PQSMod)c).OnSphereInactive(); } catch (Exception e) { Debug.LogException(e); }
+            _cities.Clear();
             if (Body != null) PlanetQueries.Unregister(Body.pqsController);
             if (Surface != null) { Surface.Stop(); Destroy(Surface.gameObject); }
-            Surface = null; Field = null; Stack = null; Body = null;
+            if (Collision != null) Destroy(Collision.gameObject);
+            Surface = null; Field = null; Stack = null; Body = null; Collision = null;
         }
 
         private void OnDestroy()
@@ -175,6 +219,7 @@ namespace VolumetricAsteroids
             GameEvents.onDominantBodyChange.Remove(OnBody);
             Clear();
             if (Instance == this) Instance = null;
+            if (PlanetSphere.Holding == (Func<bool>)Holding) PlanetSphere.Holding = null;
         }
     }
 }

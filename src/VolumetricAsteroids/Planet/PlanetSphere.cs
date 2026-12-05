@@ -1,0 +1,139 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Reflection;
+using HarmonyLib;
+using UnityEngine;
+using VolumetricAsteroids.Core.Pqs;
+using Debug = UnityEngine.Debug;
+
+namespace VolumetricAsteroids
+{
+    /// <summary>
+    /// In flight a replaced body's PQS sphere never starts, activates or builds a quad: every way in (PSystemSetup's ForceStart and
+    /// ResetAndWait, PQSMod_CelestialBodyTransform's ActivateSphere, rebuilds) is turned away. The component stays, with its mods set up
+    /// once (their parameters are what we port and what KSP reads: radiusMax, minLevel...). Outside flight stock runs as before.
+    /// </summary>
+    public static class PlanetSphere
+    {
+        private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+        private static readonly MethodInfo SetupMods = typeof(PQS).GetMethod("SetupMods", Any);
+        private static readonly MethodInfo SetupDelegates = typeof(PQS).GetMethod("SetupBuildDelegates", Any);
+        private static readonly FieldInfo ModsField = typeof(PQS).GetField("mods", Any);
+
+        /// <summary>Port per sphere, kept for the session: null if the body keeps its terrain.</summary>
+        private static readonly Dictionary<PQS, PqsStack> Ported = new Dictionary<PQS, PqsStack>();
+        private static readonly Dictionary<PQS, string> Why = new Dictionary<PQS, string>();
+        public static readonly Dictionary<PQS, double> PortMs = new Dictionary<PQS, double>();
+
+        /// <summary>From the moment the flight scene is asked for until another scene is.</summary>
+        public static bool Flight { get; private set; }
+        public static long Refused, Resets;
+
+        public static void Hook()
+        {
+            GameEvents.onGameSceneLoadRequested.Add(s => { Flight = s == GameScenes.FLIGHT; if (Flight) ShutAll(); });
+            GameEvents.onLevelWasLoaded.Add(s => Flight = s == GameScenes.FLIGHT);
+        }
+
+        /// <summary>Whether this sphere is ours now: in flight, planets on, the body replaced and its mods ported.</summary>
+        public static bool Off(PQS pqs)
+        {
+            if (pqs == null || !Flight || !Settings.Planets) return false;
+            return Stack(pqs, out _) != null;
+        }
+
+        /// <summary>The body's ported stack, made once per session (parameters read once); null and why if it keeps its terrain.</summary>
+        public static PqsStack Stack(PQS pqs, out string why)
+        {
+            if (Ported.TryGetValue(pqs, out PqsStack s)) { Why.TryGetValue(pqs, out why); return s; }
+            CelestialBody b = pqs.GetComponentInParent<CelestialBody>();
+            why = b != null && b.pqsController != pqs ? "not the body's terrain sphere" : Planets.Exempt(b);
+            if (why == null)
+            {
+                Prepare(pqs);
+                var w = Stopwatch.StartNew();
+                s = PlanetPort.Port(pqs, out why);
+                PortMs[pqs] = w.Elapsed.TotalMilliseconds;
+            }
+            Ported[pqs] = s; Why[pqs] = why;
+            Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + (s != null ? ": ours, stock PQS stays off in flight" : ": stock (" + why + ")"));
+            return s;
+        }
+
+        /// <summary>Reads the mods' parameters the way StartSphere does, without its quads: the mod list and each mod's OnSetup,
+        /// then the build requirements and radii. Only when the sphere has never been set up.</summary>
+        private static void Prepare(PQS pqs)
+        {
+            if (ModsField.GetValue(pqs) != null) return;
+            pqs.minLevel = Mathf.Max(Mathf.Min(pqs.minLevel, pqs.maxLevel - 1), 2);
+            pqs.maxLevel = Mathf.Max(pqs.maxLevel, pqs.minLevel + 1);
+            SetupMods.Invoke(pqs, null);
+            SetupDelegates.Invoke(pqs, new object[] { false });
+            Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + ": mods set up without starting it");
+        }
+
+        /// <summary>Every replaced body's sphere, at once (the flight scene is asked for: the loading picture is up).</summary>
+        public static void ShutAll()
+        {
+            if (!Settings.Planets || FlightGlobals.Bodies == null) return;
+            foreach (CelestialBody b in FlightGlobals.Bodies)
+                if (b != null && b.pqsController != null && Off(b.pqsController)) Shut(b.pqsController);
+        }
+
+        /// <summary>Takes down what an earlier scene built (its quads) and keeps the sphere from building again.</summary>
+        public static void Shut(PQS pqs)
+        {
+            pqs.isDisabled = true;
+            if (pqs.isStarted || pqs.isAlive || pqs.quads != null) { pqs.ResetSphere(); Resets++; }
+            pqs.isActive = false;
+        }
+
+        private static bool Refuse(PQS pqs)
+        {
+            if (!Off(pqs)) return true;
+            Refused++;
+            Shut(pqs);
+            return false;
+        }
+
+        [HarmonyPatch(typeof(PQS), "StartSphere")]
+        public static class StartSpherePatch { public static bool Prefix(PQS __instance) => Refuse(__instance); }
+
+        [HarmonyPatch(typeof(PQS), nameof(PQS.ForceStart))]
+        public static class ForceStartPatch { public static bool Prefix(PQS __instance) => Refuse(__instance); }
+
+        [HarmonyPatch(typeof(PQS), nameof(PQS.StartUpSphere))]
+        public static class StartUpPatch { public static bool Prefix(PQS __instance) => Refuse(__instance); }
+
+        [HarmonyPatch(typeof(PQS), nameof(PQS.ResetAndWait))]
+        public static class ResetAndWaitPatch { public static bool Prefix(PQS __instance) => Refuse(__instance); }
+
+        [HarmonyPatch(typeof(PQS), nameof(PQS.RebuildSphere))]
+        public static class RebuildPatch { public static bool Prefix(PQS __instance) => Refuse(__instance); }
+
+        [HarmonyPatch(typeof(PQS), nameof(PQS.ActivateSphere))]
+        public static class ActivatePatch { public static bool Prefix(PQS __instance) => Refuse(__instance); }
+
+        [HarmonyPatch(typeof(PQS), nameof(PQS.EnableSphere))]
+        public static class EnablePatch { public static bool Prefix(PQS __instance) => Refuse(__instance); }
+
+        [HarmonyPatch(typeof(PQS), "UpdateQuadsInit")]
+        public static class QuadsInitPatch { public static bool Prefix(PQS __instance) => Refuse(__instance); }
+
+        /// <summary>The flight scene's loading picture stays until our surface and colliders around the vessels are there.</summary>
+        public static Func<bool> Holding;
+
+        [HarmonyPatch(typeof(LoadingBufferMask), "Hide")]
+        public static class MaskPatch
+        {
+            public static bool Prefix() => !(Flight && HighLogic.LoadedSceneIsFlight && Holding != null && Holding());
+        }
+
+        public static void ReleaseMask()
+        {
+            var inst = typeof(LoadingBufferMask).GetField("Instance", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+            if (inst != null) typeof(LoadingBufferMask).GetMethod("Hide", Any).Invoke(inst, null);
+        }
+    }
+}

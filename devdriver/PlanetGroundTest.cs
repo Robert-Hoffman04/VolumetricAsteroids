@@ -1,0 +1,269 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using VolumetricAsteroids;
+
+namespace VolumetricAsteroidsDev
+{
+    /// <summary>
+    /// Planets milestone 4: stock PQS off on replaced bodies with our colliders and sites. Kerbal X on the pad (sits, launches),
+    /// Bug-E Buggy on Kerbin grass (settles, drives, vessel switch), Two-Stage Lander landed on the Mun (still, no jitter), and a
+    /// probe falling from Kerbin's SOI into the Mun's. Each scene: per frame from its start, drawn and built PQ quads on replaced
+    /// bodies. Words: any of pad rover mun soi (default all).
+    /// </summary>
+    public class PlanetGroundTest : DevTest
+    {
+        public string[] Only = new string[0];
+        private bool _done;
+        protected override bool Complete => _done;
+        private bool Want(string w) => Only.Length == 0 || Only.Contains(w);
+        private StockFrameWatch _watch;
+        private static string Ships => KSPUtil.ApplicationRootPath + "Ships/";
+
+        protected override IEnumerator Run()
+        {
+            yield return new WaitForSecondsRealtime(5);
+            Game g = GamePersistence.CreateNewGame(Save, Game.Modes.SANDBOX, GameParameters.GetDefaultParameters(Game.Modes.SANDBOX,
+                GameParameters.Preset.Normal), "Squad/Flags/default", GameScenes.SPACECENTER, EditorFacility.VAB);
+            HighLogic.CurrentGame = g; HighLogic.SaveFolder = Save;
+            g.Start();
+            yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
+            yield return new WaitForSecondsRealtime(3);
+            if (Want("pad")) yield return Guarded(Pad(), "pad");
+            if (Want("rover")) yield return Guarded(Rover(), "rover");
+            if (Want("mun")) yield return Guarded(Mun(), "mun");
+            if (Want("soi")) yield return Guarded(Soi(), "soi");
+            _done = true;
+        }
+
+        // ---- helpers ----
+
+        private void Watch()
+        {
+            if (_watch != null) UnityEngine.Object.Destroy(_watch.gameObject);
+            _watch = new GameObject("planet frame watch").AddComponent<StockFrameWatch>();
+            UnityEngine.Object.DontDestroyOnLoad(_watch.gameObject);
+        }
+
+        private void Frames(string what)
+        {
+            Trace(what + " frame check: " + _watch.Report() + "; spheres refused " + PlanetSphere.Refused + ", reset " + PlanetSphere.Resets);
+            Check(_watch.FramesWithStock == 0 && _watch.FramesWithQuads == 0 && _watch.ActiveSpheres == 0 && _watch.Frames > 0,
+                what + ": no PQ quad drawn or built, no replaced sphere active, in any of " + _watch.Frames + " frames from scene start");
+        }
+
+        private void Launch(string craft, string site)
+        {
+            string path = Ships + craft + ".craft";
+            ConfigNode cn = ConfigNode.Load(path);
+            VesselCrewManifest m = VesselCrewManifest.FromConfigNode(cn);
+            m = HighLogic.CurrentGame.CrewRoster.DefaultCrewForVessel(cn, m);
+            Watch();
+            FlightDriver.StartWithNewLaunch(path, "Squad/Flags/default", site, m);
+        }
+
+        private IEnumerator Ready(string what)
+        {
+            yield return Until(() => HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && FlightGlobals.ActiveVessel != null && !FlightGlobals.ActiveVessel.packed
+                && PlanetTerrain.Instance != null && PlanetTerrain.Instance.ShownAt >= 0, 240, what + " flight ready");
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Trace(what + ": ground ready " + S(Math.Round(t.ShownAt, 1)) + " s after scene start; body " + (t.Body != null ? t.Body.bodyName : "none") + "; colliders "
+                + (t.Collision != null ? t.Collision.Chunks + " chunks, " + t.Collision.Triangles + " triangles" : "none"));
+        }
+
+        /// <summary>The vessel's lowest point over the ground for a while: how much it moves and whether it ever sinks.</summary>
+        private IEnumerator Still(string what, float seconds, double maxSpeed, double maxJitter)
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            double lo = double.MaxValue, hi = double.MinValue, fastest = 0;
+            float end = Time.time + seconds;
+            while (Time.time < end)
+            {
+                yield return new WaitForFixedUpdate();
+                if (v == null) break;
+                double h = v.altitude - v.terrainAltitude;
+                lo = Math.Min(lo, h); hi = Math.Max(hi, h);
+                fastest = Math.Max(fastest, v.srf_velocity.magnitude);
+            }
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Trace(what + ": over " + seconds + " s height over terrain " + S(Math.Round(lo, 3)) + " to " + S(Math.Round(hi, 3)) + " m, fastest " + S(Math.Round(fastest, 3))
+                + " m/s, situation " + v.situation + ", collider drift " + S(Math.Round(t.Collision.LargestDrift, 4)) + " m");
+            Check(v.situation == Vessel.Situations.LANDED || v.situation == Vessel.Situations.PRELAUNCH, what + ": landed (" + v.situation + ")");
+            Check(fastest < maxSpeed && hi - lo < maxJitter && lo > -2, what + ": sits still (speed under " + maxSpeed + " m/s, height moves under " + maxJitter + " m, never below ground)");
+        }
+
+        private string Under(Vessel v)
+        {
+            Vector3 up = (v.CoMD - v.mainBody.position).normalized;
+            if (!Physics.Raycast(v.CoMD + up * 2, -up, out RaycastHit hit, 50, 1 << 15)) return "nothing";
+            return hit.collider.name + " (" + S(Math.Round(hit.distance - 2, 2)) + " m below the centre of mass)";
+        }
+
+        private IEnumerator Shot(string name, float pitch, float hdg, float dist)
+        {
+            GameEvents.onHideUI.Fire();
+            FlightCamera cam = FlightCamera.fetch;
+            cam.SetDistance(dist); cam.camPitch = pitch; cam.camHdg = hdg;
+            yield return new WaitForSecondsRealtime(3);
+            yield return Until(() => !PlanetTerrain.Instance.Surface.Busy, 60, "surface settles");
+            ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-" + name + ".png");
+            yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
+            GameEvents.onShowUI.Fire();
+        }
+
+        private static ConfigNode Node(Vessel v)
+        {
+            var n = new ConfigNode("VESSEL");
+            v.BackupVessel().Save(n);
+            return n;
+        }
+
+        private static void PlaceLanded(ConfigNode n, CelestialBody b, double lat, double lon, double above)
+        {
+            double terrain = b.TerrainAltitude(lat, lon, true);
+            n.SetValue("sit", "LANDED"); n.SetValue("landed", "True"); n.SetValue("splashed", "False");
+            n.SetValue("lat", S(lat)); n.SetValue("lon", S(lon)); n.SetValue("alt", S(terrain + above)); n.SetValue("hgt", S(above), true);
+            ConfigNode on = n.GetNode("ORBIT");
+            on.ClearData();
+            new OrbitSnapshot(new Orbit(0, 0, b.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), b)).Save(on);
+        }
+
+        private IEnumerator Fly(List<ConfigNode> vessels, int focus, string what)
+        {
+            Game g = HighLogic.CurrentGame.Updated();
+            g.flightState.protoVessels.Clear();
+            var ids = new List<Guid>();
+            foreach (ConfigNode n in vessels) ids.Add(g.AddVessel(n).vesselRef.id);
+            GamePersistence.SaveGame(g, "persistent", Save, SaveMode.OVERWRITE);
+            Game g2 = GamePersistence.LoadGame("persistent", Save, true, false);
+            Watch();
+            FlightDriver.StartAndFocusVessel(g2, g2.flightState.protoVessels.FindIndex(p => p.vesselID == ids[focus]));
+            yield return new WaitForSecondsRealtime(2);
+            yield return Ready(what);
+        }
+
+        // ---- scenarios ----
+
+        private IEnumerator Pad()
+        {
+            Launch("VAB/Kerbal X", "LaunchPad");
+            yield return Ready("pad");
+            Vessel v = FlightGlobals.ActiveVessel;
+            Trace("pad: under the vessel " + Under(v));
+            var ksc = UnityEngine.Object.FindObjectsOfType<PQSCity>().Where(c => c.sphere == v.mainBody.pqsController).ToList();
+            int shown = ksc.Sum(c => c.GetComponentsInChildren<Renderer>(false).Count(r => r.enabled));
+            Trace("pad: " + ksc.Count + " PQSCity sites, " + shown + " renderers shown: " + string.Join(", ", ksc.Select(c => c.name).ToArray()));
+            Check(shown > 0, "pad: KSC drawn with the sphere off");
+            yield return Still("pad", 8, 0.3, 0.1);
+            yield return Shot("pad-ksc", 0.1f, 2.4f, 60);
+            Frames("pad");
+            // lift-off
+            double start = v.altitude;
+            v.OnFlyByWire += s => s.mainThrottle = 1;
+            FlightInputHandler.state.mainThrottle = 1;
+            KSP.UI.Screens.StageManager.ActivateNextStage();
+            float end = Time.time + 20;
+            while (Time.time < end && v != null && v.altitude - start < 1000) yield return null;
+            Trace("pad: climbed " + S(Math.Round(v.altitude - start, 1)) + " m after staging, vertical speed " + S(Math.Round(v.verticalSpeed, 1)) + " m/s");
+            Check(v.altitude - start > 100 && v.verticalSpeed > 5, "pad: launches");
+        }
+
+        private IEnumerator Rover()
+        {
+            Launch("SPH/Bug-E Buggy", "Runway");
+            yield return Ready("runway");
+            Vessel v = FlightGlobals.ActiveVessel;
+            double above = v.altitude - v.terrainAltitude;
+            Trace("runway: buggy " + S(Math.Round(above, 2)) + " m over terrain; under " + Under(v));
+            ConfigNode rover = Node(v);
+            CelestialBody k = v.mainBody;
+            const double lat = -0.0486, lon = -74.78; // grass west of the space center
+            PlaceLanded(rover, k, lat, lon, Math.Max(0.3, above));
+            ConfigNode probe = ProtoVessel.CreateVesselNode("grass probe", VesselType.Probe, new Orbit(0, 0, k.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), k), 0,
+                new[] { ProtoVessel.CreatePartNode("probeCoreCube", NewPartId()) });
+            PlaceLanded(probe, k, lat + 0.0008, lon, 0.5);
+            yield return Fly(new List<ConfigNode> { rover, probe }, 0, "rover");
+            v = FlightGlobals.ActiveVessel;
+            Trace("rover: under " + Under(v));
+            Check(Under(v).StartsWith("planet chunk"), "rover: stands on our planet colliders");
+            yield return Still("rover", 8, 0.3, 0.1);
+            Frames("rover settle");
+            // drive
+            FlightInputCallback drive = s => { s.wheelThrottle = 1; s.wheelSteer = 0.1f; };
+            v.OnFlyByWire += drive;
+            ActionGroups(v);
+            Vector3d from = v.GetWorldPos3D();
+            double lo = double.MaxValue, hi = double.MinValue, fastest = 0;
+            float end = Time.time + 12;
+            while (Time.time < end)
+            {
+                yield return new WaitForFixedUpdate();
+                double h = v.altitude - v.terrainAltitude; lo = Math.Min(lo, h); hi = Math.Max(hi, h);
+                fastest = Math.Max(fastest, v.srf_velocity.magnitude);
+            }
+            double moved = (v.GetWorldPos3D() - from).magnitude;
+            Trace("rover: drove " + S(Math.Round(moved, 1)) + " m, top speed " + S(Math.Round(fastest, 1)) + " m/s, height over terrain " + S(Math.Round(lo, 2)) + " to " + S(Math.Round(hi, 2)) + " m; under " + Under(v));
+            Check(moved > 10 && lo > -1 && hi < 3, "rover: drives on the grass without sinking or flying off");
+            v.OnFlyByWire -= drive;
+            yield return Shot("rover-grass", 0.25f, 0.8f, 18);
+            // vessel switch to the probe beside it
+            Vessel p = FlightGlobals.VesselsLoaded.FirstOrDefault(x => x.vesselName == "grass probe");
+            if (Check(p != null, "rover: the probe beside it is loaded"))
+            {
+                FlightGlobals.SetActiveVessel(p);
+                yield return new WaitForSecondsRealtime(3);
+                yield return Still("switched to probe", 5, 0.3, 0.1);
+            }
+            Frames("rover + switch");
+        }
+
+        private static void ActionGroups(Vessel v)
+        {
+            v.ActionGroups.SetGroup(KSPActionGroup.Brakes, false);
+        }
+
+        private IEnumerator Mun()
+        {
+            Launch("VAB/Two-Stage Lander", "LaunchPad");
+            yield return Ready("lander on the pad");
+            Vessel v = FlightGlobals.ActiveVessel;
+            double above = v.altitude - v.terrainAltitude;
+            ConfigNode n = Node(v);
+            CelestialBody mun = FlightGlobals.GetBodyByName("Mun");
+            Vector3d sun = (FlightGlobals.Bodies[0].position - mun.position).normalized;
+            Vector3d under = mun.position + sun * mun.Radius;
+            double lat = Math.Max(-60, Math.Min(60, mun.GetLatitude(under) + 20)), lon = mun.GetLongitude(under);
+            PlaceLanded(n, mun, lat, lon, Math.Max(0.5, above) + 0.3);
+            yield return Fly(new List<ConfigNode> { n }, 0, "mun");
+            v = FlightGlobals.ActiveVessel;
+            Trace("mun: under " + Under(v));
+            Check(Under(v).StartsWith("planet chunk"), "mun: stands on our planet colliders");
+            yield return Still("mun settle", 6, 1.5, 1.0);
+            yield return Still("mun", 10, 0.05, 0.02);
+            yield return Shot("mun-lander", 0.2f, 0.6f, 25);
+            Frames("mun");
+        }
+
+        private IEnumerator Soi()
+        {
+            CelestialBody kerbin = FlightGlobals.GetBodyByName("Kerbin"), mun = FlightGlobals.GetBodyByName("Mun");
+            double ut = Planetarium.GetUniversalTime();
+            Vector3d r = mun.orbit.getRelativePositionAtUT(ut), vel = mun.orbit.getOrbitalVelocityAtUT(ut);
+            Vector3d dir = r.normalized;
+            var o = new Orbit();
+            o.UpdateFromStateVectors(r + dir * (mun.sphereOfInfluence + 4000), vel - dir * 800, kerbin, ut);
+            ConfigNode n = ProtoVessel.CreateVesselNode("soi probe", VesselType.Probe, o, 0, new[] { ProtoVessel.CreatePartNode("probeCoreCube", NewPartId()) });
+            yield return Fly(new List<ConfigNode> { n }, 0, "soi");
+            Vessel v = FlightGlobals.ActiveVessel;
+            Check(v.mainBody == kerbin, "soi: starts in Kerbin's SOI (" + v.mainBody.bodyName + ")");
+            yield return Until(() => FlightGlobals.ActiveVessel.mainBody == mun, 60, "Mun SOI");
+            yield return new WaitForSecondsRealtime(3);
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Check(t.Body == mun, "soi: our terrain moved to the Mun (" + (t.Body != null ? t.Body.bodyName : "none") + ")");
+            Check(!kerbin.pqsController.isActive && !kerbin.pqsController.isAlive && !mun.pqsController.isActive && !mun.pqsController.isAlive, "soi: neither sphere started");
+            Frames("soi");
+        }
+    }
+}
