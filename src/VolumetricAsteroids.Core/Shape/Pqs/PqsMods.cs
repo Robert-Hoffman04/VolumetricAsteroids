@@ -58,6 +58,8 @@ namespace VolumetricAsteroids.Core.Pqs
         public virtual bool ChangesHeight => false;
         public virtual bool Paints => false;
         public virtual void Height(PqsVertex v) { }
+        /// <summary>As <see cref="Height"/> when only the height is wanted (no colour pass follows): may skip what is kept for it.</summary>
+        public virtual void HeightOnly(PqsVertex v) => Height(v);
         public virtual void Paint(PqsVertex v) { }
         /// <summary>Heights after this mod over a cone, given heights before it there.</summary>
         public virtual Interval Bound(PqsCone c, Interval h) => h;
@@ -724,6 +726,39 @@ namespace VolumetricAsteroids.Core.Pqs
         public override int SlotCount => _lc.Length + 1;
         public override bool ChangesHeight => _altersHeight;
         public override bool Paints => _createColors;
+
+        /// <summary>Only the classes that change the real height can change it, and only where their weight is above 0: if none
+        /// is there, nothing else is worked out.</summary>
+        public override void HeightOnly(PqsVertex v)
+        {
+            double vHeight = _useHeightMap ? (double)_heightMap.Sample(v.U, v.V) : (v.Height - _sphere.Radius) / (double)_vHeightMax;
+            vHeight += (double)_altBlend * _alt.Value(v.Dir);
+            if (vHeight > 1.0) vHeight = 1.0;
+            double vLat = -1, vLon = -1;
+            for (int i = 0; i < _lc.Length; i++)
+            {
+                PqsLandClass lc = _lc[i];
+                if (lc.MinimumRealHeight == 0 && lc.AlterRealHeight == 0) continue;
+                double alt = PqsLandClass.Lerp(lc.Alt, vHeight);
+                if (alt == 0.0) continue;
+                if (vLat < 0)
+                {
+                    vLat = v.V + (double)_latBlend * _lat.Value(v.Dir);
+                    if (vLat > 1.0) vLat = 1.0; else if (vLat < 0.0) vLat = 0.0;
+                    double sx = _wrapLongitude && v.U < 0.0 ? v.U + 1.0 : v.U;
+                    vLon = sx + (double)_lonBlend * _lon.Value(v.Dir);
+                    if (vLon > 1.0) vLon = 1.0; else if (vLon < 0.0) vLon = 0.0;
+                }
+                double lat = PqsLandClass.Lerp(lc.Lat, vLat);
+                if (lc.LatitudeDouble) lat = Math.Max(PqsLandClass.Lerp(lc.LatDouble, vLat), lat);
+                double delta = alt * lat * PqsLandClass.Lerp(lc.Lon, vLon);
+                if (delta == 0.0) continue;
+                double dt = lc.CoverageBlend;
+                if (delta * lc.Coverage.Normalized(v.Dir) * dt + delta * (1.0 - dt) == 0.0) continue;
+                Height(v); // this class is there: the whole of it
+                return;
+            }
+        }
 
         public override void Height(PqsVertex v)
         {

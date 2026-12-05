@@ -97,7 +97,7 @@ namespace VolumetricAsteroids.Core.Pqs
             PqsVertex v = Vertex();
             Start(v, d);
             // mods that only paint (or keep what they found for painting) cannot change a later mod's height
-            for (int i = 0; i < _heightOnly.Length; i++) _heightOnly[i].Height(v);
+            for (int i = 0; i < _heightOnly.Length; i++) _heightOnly[i].HeightOnly(v);
             return v.Height;
         }
 
@@ -111,7 +111,7 @@ namespace VolumetricAsteroids.Core.Pqs
             {
                 double x = b.X[i], y = b.Y[i], z = b.Z[i];
                 Start(v, new Double3(x, y, z));
-                for (int k = 0; k < mods.Length; k++) mods[k].Height(v);
+                for (int k = 0; k < mods.Length; k++) mods[k].HeightOnly(v);
                 double s = v.Height - Math.Sqrt(x * x + y * y + z * z);
                 if (s > b.D[i]) b.D[i] = s;
             }

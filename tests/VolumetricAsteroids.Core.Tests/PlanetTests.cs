@@ -249,4 +249,34 @@ public class PlanetTests
             Assert.Equal(0, outside);
         }
     }
+
+    private static int IntValue(int x, int y, int z, int seed) { unchecked { int n = (1619 * x + 31337 * y + 6971 * z + 1013 * seed) & 0x7FFFFFFF; n = (n >> 13) ^ n; return (n * (n * n * 60493 + 19990303) + 1376312589) & 0x7FFFFFFF; } }
+    private static double VN(int x, int y, int z, int seed) => 1.0 - (double)IntValue(x, y, z, seed) / 1073741824.0;
+    private static double VoronoiReference(double f, double disp, int seed, bool dist, double x, double y, double z)
+    {
+        x *= f; y *= f; z *= f;
+        int xi = !(x > 0.0) ? (int)x - 1 : (int)x, yi = !(y > 0.0) ? (int)y - 1 : (int)y, zi = !(z > 0.0) ? (int)z - 1 : (int)z;
+        double best = 2147483647.0, cx = 0, cy = 0, cz = 0;
+        for (int i = zi - 2; i <= zi + 2; i++) for (int j = yi - 2; j <= yi + 2; j++) for (int k = xi - 2; k <= xi + 2; k++)
+        {
+            double px = k + VN(k, j, i, seed), py = j + VN(k, j, i, seed + 1), pz = i + VN(k, j, i, seed + 2);
+            double d = (px - x) * (px - x) + (py - y) * (py - y) + (pz - z) * (pz - z);
+            if (!(d < best)) continue; best = d; cx = px; cy = py; cz = pz;
+        }
+        double v = dist ? Math.Sqrt((cx - x) * (cx - x) + (cy - y) * (cy - y) + (cz - z) * (cz - z)) * 1.7320508075688772 - 1.0 : 0.0;
+        int x2 = !(cx > 0.0) ? (int)cx - 1 : (int)cx, y2 = !(cy > 0.0) ? (int)cy - 1 : (int)cy, z2 = !(cz > 0.0) ? (int)cz - 1 : (int)cz;
+        return v + disp * VN(x2, y2, z2, 0);
+    }
+
+    [Fact]
+    public void VoronoiPruningIsExact()
+    {
+        var n = new PqsVoronoi(37, 0.7, 5, true);
+        var rng = new Random(1);
+        for (int i = 0; i < 200000; i++)
+        {
+            Double3 p = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1).Normalized;
+            Assert.Equal(VoronoiReference(37, 0.7, 5, true, p.X, p.Y, p.Z), n.Value(p));
+        }
+    }
 }

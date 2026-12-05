@@ -475,16 +475,31 @@ namespace VolumetricAsteroids.Core.Pqs
             u0 = lo - 2; u1 = hi + 2; c0 = hi - 2; c1 = lo + 2;
         }
 
+        /// <summary>Least squared distance along an axis from a coordinate to a seed of cell k (the seed lies in (k - 1, k + 1]).</summary>
+        private static double Gap(int k, double x) { double g = Math.Max(0, Math.Max(k - 1 - x, x - (k + 1))); return g * g; }
+
         public override double Value(double x, double y, double z)
         {
             const double Sqrt3 = 1.7320508075688772;
             x *= _frequency; y *= _frequency; z *= _frequency;
             int xi = !(x > 0.0) ? (int)x - 1 : (int)x, yi = !(y > 0.0) ? (int)y - 1 : (int)y, zi = !(z > 0.0) ? (int)z - 1 : (int)z;
             double best = 2147483647.0, cx = 0, cy = 0, cz = 0;
+            // a probe: the own cell's seed. A cell whose seed (within one of its corner, per axis) is certainly farther than
+            // that can be neither the nearest nor change which one is found first, so it is not looked at.
+            double probe;
+            {
+                double dx = (double)xi + ValueNoise(xi, yi, zi, _seed) - x, dy = (double)yi + ValueNoise(xi, yi, zi, _seed + 1) - y, dz = (double)zi + ValueNoise(xi, yi, zi, _seed + 2) - z;
+                probe = (dx * dx + dy * dy + dz * dz) * (1 + 1e-9) + 1e-12;
+            }
             for (int i = zi - 2; i <= zi + 2; i++)
+            {
+                double lz = Gap(i, z); if (lz > probe) continue;
                 for (int j = yi - 2; j <= yi + 2; j++)
+                {
+                    double ly = lz + Gap(j, y); if (ly > probe) continue;
                     for (int k = xi - 2; k <= xi + 2; k++)
                     {
+                        if (ly + Gap(k, x) > probe) continue;
                         double px = (double)k + ValueNoise(k, j, i, _seed);
                         double py = (double)j + ValueNoise(k, j, i, _seed + 1);
                         double pz = (double)i + ValueNoise(k, j, i, _seed + 2);
@@ -493,6 +508,8 @@ namespace VolumetricAsteroids.Core.Pqs
                         if (!(d < best)) continue;
                         best = d; cx = px; cy = py; cz = pz;
                     }
+                }
+            }
             double v;
             if (_distance)
             {

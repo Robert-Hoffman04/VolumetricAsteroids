@@ -117,12 +117,14 @@ namespace VolumetricAsteroidsDev
             Double3 e1 = Double3.Cross(here, new Double3(0.6, 0.8, 0)).Normalized, e2 = Double3.Cross(here, e1), f1x = e1, f2x = e2;
             foreach (var (label, n, span) in new[] { ("random", 10000, -1.0), ("near", 2000, 2000.0) })
             {
+                int heightOnlyDiff = 0;
                 double hw = 0, cw = 0, uvw = 0, sum = 0; Double3 worstDir = default, worstC = default; int bad = 0; float[] ca = null, co = null;
                 for (int i = 0; i < n; i++)
                 {
                     Double3 d = span < 0 ? new Double3(Gauss(rng), Gauss(rng), Gauss(rng)).Normalized
                         : (here + e1 * ((rng.NextDouble() * 2 - 1) * span / b.Radius) + e2 * ((rng.NextDouble() * 2 - 1) * span / b.Radius)).Normalized;
                     double ho = oracle.Sample(d, o), ha = stack.Sample(d, a);
+                    if (stack.Height(d) != ha) heightOnlyDiff++;
                     double e = Math.Abs(ho - ha);
                     if (e > hw) { hw = e; worstDir = d; }
                     if (e > 0.001) bad++;
@@ -143,6 +145,7 @@ namespace VolumetricAsteroidsDev
                 if (cw > 1e-5) Trace("  worst colour at " + worstC.X.ToString("R") + "," + worstC.Y.ToString("R") + "," + worstC.Z.ToString("R") + " ours " + string.Join(" ", ca.Take(4).Select(x => x.ToString("G6")).ToArray()) + " PQS " + string.Join(" ", co.Take(4).Select(x => x.ToString("G6")).ToArray())
                     + " decal angles " + string.Join(" ", PlanetStack.Mods(b.pqsController).Where(m => m is PQSMod_MapDecal || m is PQSMod_MapDecalTangent).Select(m => { var p = (Vector3d)m.GetType().GetField("posNorm", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(m); return (Math.Acos(Math.Min(1, worstC.X * p.x + worstC.Y * p.y + worstC.Z * p.z)) * 180 / Math.PI).ToString("F3") + "/" + ((double)m.GetType().GetField("inclusionAngle", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(m) * 180 / Math.PI).ToString("F3"); }).ToArray()));
                 Check(hw <= 0.001, b.bodyName + " " + label + ": heights within 1 mm of PQS");
+                Check(heightOnlyDiff == 0, b.bodyName + " " + label + ": the height-only path gives the same heights (" + heightOnlyDiff + " differ)");
                 Check(cw <= 1e-5f && uvw <= 1e-5f, b.bodyName + " " + label + ": colour and uv within 1e-5 of PQS");
             }
             // bounds: every sampled height inside the bound of a cone around it, over many cones at several sizes; and how tight
@@ -198,7 +201,7 @@ namespace VolumetricAsteroidsDev
                 for (int i = 0; i < n; i++)
                 {
                     sw.Restart(); stack.Begin(pv, dirs[i]); ticks[mods.Count] += sw.ElapsedTicks;
-                    for (int k = 0; k < mods.Count; k++) { sw.Restart(); mods[k].Height(pv); ticks[k] += sw.ElapsedTicks; }
+                    for (int k = 0; k < mods.Count; k++) { sw.Restart(); mods[k].HeightOnly(pv); ticks[k] += sw.ElapsedTicks; }
                 }
                 var all = System.Diagnostics.Stopwatch.StartNew();
                 var blk = new SampleBlock();
