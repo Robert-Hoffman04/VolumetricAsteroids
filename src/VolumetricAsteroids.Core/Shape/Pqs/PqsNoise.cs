@@ -29,8 +29,9 @@ namespace VolumetricAsteroids.Core.Pqs
     public sealed class PqsSimplex : PqsNoise
     {
         private static readonly int[] Grad = { 1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1, 0, 1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, -1, 0, 1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1 };
-        // one lattice kernel's value is at most 0.95 and its slope at most 7.42 (32 * sqrt 2 * max of (0.6-r^2)^3 (0.6+7r^2)); four overlap
-        private const double KernelSlope = 7.43, KernelMax = 0.946;
+        // one lattice kernel's slope is at most 7.42 (32 * sqrt 2 * max of (0.6-r^2)^3 (0.6+7r^2)); four overlap. The sum's value
+        // stays within Gustavson's documented [-1, 1] for the factor 32 (taken with 5% to spare; the in-game check tests it)
+        private const double KernelSlope = 7.43, ValueMax = 1.05;
         private readonly int[] _perm;
         public readonly double Octaves, Persistence, Frequency;
         private readonly double _slope;
@@ -46,8 +47,8 @@ namespace VolumetricAsteroids.Core.Pqs
         }
 
         public override double Slope => _slope;
-        public override double Lowest => -4 * KernelMax;
-        public override double Highest => 4 * KernelMax;
+        public override double Lowest => -ValueMax;
+        public override double Highest => ValueMax;
 
         private static int FastFloor(double x) => !(x > 0.0) ? (int)x - 1 : (int)x;
 
@@ -92,7 +93,10 @@ namespace VolumetricAsteroids.Core.Pqs
         private static double Dot(int g, double x, double y, double z) => (double)Grad[g * 3] * x + (double)Grad[g * 3 + 1] * y + (double)Grad[g * 3 + 2] * z;
 
         /// <summary>Simplex.noise: octaves over the amplitude sum.</summary>
-        public override double Value(double x, double y, double z)
+        public override double Value(double x, double y, double z) => Value(x, y, z, Persistence);
+
+        /// <summary>As if its persistence had been set to this (some mods change it per vertex).</summary>
+        public double Value(double x, double y, double z, double persistence)
         {
             double total = 0.0, amplitude = 1.0, f = Frequency, maxAmplitude = 0.0;
             for (double itr = 0.0; itr < Octaves; itr += 1.0)
@@ -100,7 +104,7 @@ namespace VolumetricAsteroids.Core.Pqs
                 total += Single(x * f, y * f, z * f) * amplitude;
                 f *= 2.0;
                 maxAmplitude += amplitude;
-                amplitude *= Persistence;
+                amplitude *= persistence;
             }
             return total / maxAmplitude;
         }
@@ -126,7 +130,15 @@ namespace VolumetricAsteroids.Core.Pqs
             Quality = quality;
             double longest = 0;
             for (int i = 0; i < 256; i++) longest = Math.Max(longest, Math.Sqrt(vectors[i * 4] * vectors[i * 4] + vectors[i * 4 + 1] * vectors[i * 4 + 1] + vectors[i * 4 + 2] * vectors[i * 4 + 2]));
-            OctaveMax = 2.12 * longest * Math.Sqrt(3) * 1.000001;
+            // the value is 2.12 times a blend (weights >= 0, sum 1) of v.d over the cell's corners, so by Jensen at most
+            // 2.12 |v|max sqrt(sum of weighted |d|^2) = 2.12 |v|max sqrt(sum over axes of (1-s) x^2 + s (1-x)^2), s the blend curve
+            double worst = 0;
+            for (int i = 0; i <= 100000; i++)
+            {
+                double x = i / 100000.0, sc = quality == PqsNoiseQuality.Low ? x : quality == PqsNoiseQuality.Standard ? S3(x) : S5(x);
+                worst = Math.Max(worst, (1 - sc) * x * x + sc * (1 - x) * (1 - x));
+            }
+            OctaveMax = 2.12 * longest * Math.Sqrt(3 * (worst + 1e-4)) * 1.000001;
             double curve = quality == PqsNoiseQuality.Low ? 1 : quality == PqsNoiseQuality.Standard ? 1.5 : 1.875;
             // per axis: the gradient term plus the blend's slope times the most two corners differ; a vector's length is at most sqrt 3 of that
             OctaveSlope = Math.Sqrt(3) * (2.12 * longest + curve * 2 * OctaveMax) * 1.000001;

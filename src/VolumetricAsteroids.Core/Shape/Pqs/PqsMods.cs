@@ -321,7 +321,7 @@ namespace VolumetricAsteroids.Core.Pqs
             _vor = vor; _s = s; _crater = crater; _jitterCurve = jitterCurve; _deformation = deformation; _jitter = jitter; _jitterHeight = jitterHeight;
             _rFactor = rFactor; _rOffset = rOffset; _opacity = opacity; _debug = debug; _rampT = rampTimes; _rampC = rampColors; _alphaT = alphaTimes; _alphaA = alphas; _fixed = fixedMode; Name = "VoronoiCraters";
             _jitterAll = jitterCurve.Range(vor.Lowest, vor.Highest);
-            double jm = Math.Abs(4 * 0.946 * jitter) * Math.Max(Math.Abs(_jitterAll.Lo), Math.Abs(_jitterAll.Hi)) * 1.0001;
+            double jm = Math.Abs(1.05 * jitter) * Math.Max(Math.Abs(_jitterAll.Lo), Math.Abs(_jitterAll.Hi)) * 1.0001;
             _craterAll = crater.Range(vor.Lowest - jm, vor.Highest + jm);
             _jitterMax = jm;
         }
@@ -472,6 +472,124 @@ namespace VolumetricAsteroids.Core.Pqs
         }
     }
 
+    /// <summary>PQSMod_VertexPlanet (procedural continents, as on Minmus): height and land-class colours.</summary>
+    public sealed class PqsVertexPlanet : PqsMod
+    {
+        public PqsSimplex Continental, Ruggedness, Smoothing, SharpnessMap, TerrainType;
+        public PqsRidged Sharpness;
+        public double ContinentalPersistance, ContinentalDeformity, RuggednessPersistance, RuggednessDeformity, SmoothingPersistance, SharpnessDeformity, SharpnessMapDeformity, TerrainTypeDeformity;
+        public double Deformity, ColorDeformity, OceanLevel, OceanStep, OceanDepth, ShapeStart, ShapeEnd, RidgesMin, RidgesMax, RidgeBalance, Radius;
+        public bool OceanSnap, BuildHeightColors;
+        public double[] FractalStart, FractalEnd, NoiseAmount; public bool[] LerpToNext; public float[] BaseColor, NoiseColor; public PqsSimplex[] ColorNoise;
+        private Interval _range;
+
+        public PqsVertexPlanet() { Name = "VertexPlanet"; }
+
+        /// <summary>Call once filled: works out the height range (and refuses persistences it cannot bound).</summary>
+        public void Setup()
+        {
+            const double K = 1.05;
+            Interval c2h = new Interval((Smoothing.Lowest + 1) * 0.5, (Smoothing.Highest + 1) * 0.5);
+            double pLo = ContinentalPersistance - SmoothingPersistance * Math.Max(c2h.Hi, c2h.Lo), pHi = ContinentalPersistance - SmoothingPersistance * Math.Min(c2h.Lo, c2h.Hi);
+            if (!(Math.Min(pLo, pHi) > 0) || !(RuggednessPersistance > 0)) throw new NotSupportedException("persistence may turn negative");
+            // continental height before ocean / land: every term at its widest
+            Interval cont = new Interval((-K + 1) * 0.5, (K + 1) * 0.5);
+            Interval sv = new Interval((Sharpness.Lowest + 1) * 0.5, (Sharpness.Highest + 1) * 0.5);
+            Interval lerpT = Add(c2h, sv); lerpT = new Interval(lerpT.Lo * 0.5, lerpT.Hi * 0.5);
+            // Lerp(a, b, t) = b t + a (1 - t)
+            Interval w = Add(Mul(new Interval(SharpnessDeformity * RidgeBalance, SharpnessDeformity * RidgeBalance), lerpT), Mul(new Interval(SharpnessDeformity, SharpnessDeformity), new Interval(1 - lerpT.Hi, 1 - lerpT.Lo)));
+            sv = Mul(sv, w);
+            Interval smv = new Interval(0, SharpnessMapDeformity); if (SharpnessMapDeformity < 0) smv = new Interval(SharpnessMapDeformity, 0);
+            sv = Add(sv, Mul(sv, smv));
+            double cd = 1 + SharpnessDeformity * SharpnessMapDeformity;
+            Interval ch = Scale(Add(cont, sv), 1 / cd);
+            Interval delta = Scale(new Interval(ch.Lo - OceanLevel, ch.Hi - OceanLevel), 1 / (1 - OceanLevel));
+            Interval ocean = OceanSnap ? new Interval(-OceanStep, -OceanStep) : new Interval(Math.Min(delta.Lo * OceanDepth, 0) - OceanStep, Math.Max(0, Math.Min(delta.Hi, 0) * OceanDepth) - OceanStep);
+            Interval d = new Interval(Math.Max(0, delta.Lo), Math.Max(0, delta.Hi));
+            Interval rh = Mul(Mul(new Interval((-K + 1) * 0.5, (K + 1) * 0.5), d), d);
+            Interval land = Scale(Add(Scale(d, ContinentalDeformity), Scale(rh, RuggednessDeformity)), 1 / (ContinentalDeformity + RuggednessDeformity));
+            // cubic Hermite 0 -> 1 with tangents: bound each basis over t in land
+            Interval t = land, t2 = Mul(t, t), t3 = Mul(t2, t);
+            Interval h01 = Add(Scale(t3, -2), Scale(t2, 3)), h10 = Add(Add(t3, Scale(t2, -2)), t), h11 = Add(t3, Scale(t2, -1));
+            Interval herm = Add(Add(h01, Scale(h10, ShapeStart)), Scale(h11, ShapeEnd));
+            Interval vh = Hull(ocean, herm);
+            _range = Pad(Scale(new Interval(vh.Lo - 1e-5, vh.Hi + 1e-5), Deformity));
+        }
+
+        public override int SlotCount => 1;
+        public override bool ChangesHeight => true;
+        public override bool Paints => true;
+
+        private static double L(double v2, double v1, double dt) => v1 * dt + v2 * (1.0 - dt);
+
+        public override void Height(PqsVertex v)
+        {
+            Double3 d = v.Dir;
+            double cDef = 1.0;
+            double c2h = Smoothing.Normalized(d);
+            double pers = ContinentalPersistance - SmoothingPersistance * c2h;
+            double ch = (Continental.Value(d.X, d.Y, d.Z, pers) + 1.0) * 0.5;
+            double sv = (Sharpness.Value(d) + 1.0) * 0.5;
+            sv *= L(SharpnessDeformity, SharpnessDeformity * RidgeBalance, (c2h + sv) * 0.5);
+            double smv = (SharpnessMap.Value(d.X, d.Y, d.Z) + 1.0) * 0.5;
+            smv = smv < RidgesMin ? RidgesMin : smv > RidgesMax ? RidgesMax : smv;
+            smv = (smv - RidgesMin) / (RidgesMax - RidgesMin) * SharpnessMapDeformity;
+            sv += L(0.0, sv, smv);
+            ch += sv;
+            cDef += SharpnessDeformity * SharpnessMapDeformity;
+            ch /= cDef;
+            double delta = (ch - OceanLevel) / (1.0 - OceanLevel);
+            double vh, pre;
+            if (ch < OceanLevel)
+            {
+                vh = OceanSnap ? 0.0 - OceanStep : delta * OceanDepth - OceanStep;
+                pre = vh;
+            }
+            else
+            {
+                double rp = RuggednessPersistance * delta;
+                double rh = (Ruggedness.Value(d.X, d.Y, d.Z, rp) + 1.0) * 0.5 * delta * delta;
+                ch = delta * ContinentalDeformity + rh * RuggednessDeformity;
+                ch /= ContinentalDeformity + RuggednessDeformity;
+                pre = ch;
+                double t2 = ch * ch, t3 = t2 * ch;
+                ch = 0.0 * (2.0 * t3 - 3.0 * t2 + 1.0) + ShapeStart * (t3 - 2.0 * t2 + ch) + 1.0 * (-2.0 * t3 + 3.0 * t2) + ShapeEnd * (t3 - t2);
+                vh = ch;
+            }
+            v.Height += Math.Round(vh, 5) * Deformity;
+            v.Slots[Slot] = pre;
+        }
+
+        public override void Paint(PqsVertex v)
+        {
+            float num = (float)((v.Height - Radius) / ColorDeformity);
+            if (BuildHeightColors) { v.R = num; v.G = num; v.B = num; return; }
+            double pre = v.Slots[Slot];
+            double d1 = TerrainType.Normalized(v.Dir);
+            float th = (float)((pre + d1 * TerrainTypeDeformity) * (double)num);
+            th = th < 0f ? 0f : th > 1f ? 1f : th;
+            int sel = 0;
+            for (int i = 0; i < FractalStart.Length; i++) if ((double)th >= FractalStart[i] && (double)th <= FractalEnd[i]) { sel = i; break; }
+            Color(sel, v.Dir, out float r, out float g, out float b, out float a);
+            if (LerpToNext[sel] && sel + 1 < FractalStart.Length)
+            {
+                Color(sel + 1, v.Dir, out float r2, out float g2, out float b2, out float a2);
+                float t = (float)(((double)th - FractalStart[sel]) / (FractalEnd[sel] - FractalStart[sel]));
+                r = Lerp(r, r2, t); g = Lerp(g, g2, t); b = Lerp(b, b2, t); a = Lerp(a, a2, t);
+            }
+            v.R = r; v.G = g; v.B = b; v.A = (float)pre;
+        }
+
+        private void Color(int i, Double3 d, out float r, out float g, out float b, out float a)
+        {
+            float t = (float)(NoiseAmount[i] * ColorNoise[i].Normalized(d));
+            int p = i * 4;
+            r = Lerp(BaseColor[p], NoiseColor[p], t); g = Lerp(BaseColor[p + 1], NoiseColor[p + 1], t); b = Lerp(BaseColor[p + 2], NoiseColor[p + 2], t); a = Lerp(BaseColor[p + 3], NoiseColor[p + 3], t);
+        }
+
+        public override Interval Bound(PqsCone c, Interval h) => Add(h, _range);
+    }
+
     /// <summary>One of PQSLandControl's land classes: its weights by height, latitude and longitude, coverage noise, colours.</summary>
     public sealed class PqsLandClass
     {
@@ -506,9 +624,12 @@ namespace VolumetricAsteroids.Core.Pqs
         private readonly bool _useHeightMap, _createColors; private readonly PqsMap _heightMap; private readonly float _vHeightMax, _altBlend, _latBlend, _lonBlend;
         private readonly PqsSimplex _alt, _lat, _lon;
         private readonly bool _altersHeight;
+        /// <summary>Kopernicus's transpiler: longitude sx below 0 read as sx + 1.</summary>
+        private readonly bool _wrapLongitude;
         public PqsLandControl(PqsLandClass[] lc, PqsSphere sphere, bool useHeightMap, PqsMap heightMap, float vHeightMax, float altitudeBlend, PqsSimplex altitude,
-            float latitudeBlend, PqsSimplex latitude, float longitudeBlend, PqsSimplex longitude, bool createColors)
+            float latitudeBlend, PqsSimplex latitude, float longitudeBlend, PqsSimplex longitude, bool createColors, bool wrapLongitude = false)
         {
+            _wrapLongitude = wrapLongitude;
             _lc = lc; _sphere = sphere; _useHeightMap = useHeightMap; _heightMap = heightMap; _vHeightMax = vHeightMax; _altBlend = altitudeBlend; _alt = altitude;
             _latBlend = latitudeBlend; _lat = latitude; _lonBlend = longitudeBlend; _lon = longitude; _createColors = createColors; Name = "PQSLandControl";
             foreach (var c in lc) if (c.MinimumRealHeight != 0 || c.AlterRealHeight != 0) _altersHeight = true;
@@ -527,7 +648,8 @@ namespace VolumetricAsteroids.Core.Pqs
             if (vHeight > 1.0) vHeight = 1.0;
             double vLat = v.V + (double)_latBlend * _lat.Value(v.Dir);
             if (vLat > 1.0) vLat = 1.0; else if (vLat < 0.0) vLat = 0.0;
-            double vLon = v.U + (double)_lonBlend * _lon.Value(v.Dir);
+            double sx = _wrapLongitude && v.U < 0.0 ? v.U + 1.0 : v.U;
+            double vLon = sx + (double)_lonBlend * _lon.Value(v.Dir);
             if (vLon > 1.0) vLon = 1.0; else if (vLon < 0.0) vLon = 0.0;
             double total = 0.0;
             for (int i = 0; i < _lc.Length; i++)

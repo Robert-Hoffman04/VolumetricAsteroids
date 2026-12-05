@@ -98,6 +98,19 @@ namespace VolumetricAsteroids.Core.Pqs
             return v.Height;
         }
 
+        /// <summary>For tests: the colour after each painting mod, by name.</summary>
+        public List<string> PaintSteps(Double3 d)
+        {
+            var r = new List<string>();
+            PqsVertex v = Vertex();
+            Start(v, d);
+            for (int i = 0; i < _heightMods.Length; i++) _heightMods[i].Height(v);
+            r.Add("start " + v.R + " " + v.G + " " + v.B + " " + v.A);
+            for (int i = 0; i < _paintMods.Length; i++) { _paintMods[i].Paint(v); r.Add(_paintMods[i].Name + " " + v.R + " " + v.G + " " + v.B + " " + v.A); }
+            r.Add("slots " + string.Join(" ", Array.ConvertAll(v.Slots, x => x.ToString("G6"))));
+            return r;
+        }
+
         /// <summary>Lowest and highest height over a cone of directions.</summary>
         public Interval Bound(PqsCone c)
         {

@@ -29,6 +29,7 @@ namespace VolumetricAsteroidsDev
             _coords = (Action<PQS.VertexBuildData>)Delegate.CreateDelegate(typeof(Action<PQS.VertexBuildData>), pqs, MapCoords);
         }
 
+        public List<string> Steps;
         public double Sample(Double3 d, float[] into)
         {
             PQS.VertexBuildData v = _data;
@@ -53,7 +54,8 @@ namespace VolumetricAsteroidsDev
             try
             {
                 for (int i = 0; i < _mods.Length; i++) _mods[i].OnVertexBuildHeight(v);
-                for (int i = 0; i < _mods.Length; i++) _mods[i].OnVertexBuild(v);
+                if (Steps != null) Steps.Add("start " + v.vertColor);
+                for (int i = 0; i < _mods.Length; i++) { _mods[i].OnVertexBuild(v); if (Steps != null && PlanetStack.Paint(_mods[i].GetType())) Steps.Add(_mods[i].GetType().Name + " " + v.vertColor.ToString("G6")); }
             }
             finally { foreach (PQSMod m in _mods) Override.SetValue(m, false); _pqs.isBuildingMaps = maps; }
             Color c = v.vertColor;
@@ -115,7 +117,7 @@ namespace VolumetricAsteroidsDev
             Double3 e1 = Double3.Cross(here, new Double3(0.6, 0.8, 0)).Normalized, e2 = Double3.Cross(here, e1);
             foreach (var (label, n, span) in new[] { ("random", 10000, -1.0), ("near", 2000, 2000.0) })
             {
-                double hw = 0, cw = 0, uvw = 0, sum = 0; Double3 worstDir = default; int bad = 0;
+                double hw = 0, cw = 0, uvw = 0, sum = 0; Double3 worstDir = default, worstC = default; int bad = 0; float[] ca = null, co = null;
                 for (int i = 0; i < n; i++)
                 {
                     Double3 d = span < 0 ? new Double3(Gauss(rng), Gauss(rng), Gauss(rng)).Normalized
@@ -125,11 +127,21 @@ namespace VolumetricAsteroidsDev
                     if (e > hw) { hw = e; worstDir = d; }
                     if (e > 0.001) bad++;
                     sum += e;
-                    for (int k = 0; k < 4; k++) cw = Math.Max(cw, Math.Abs(a[k] - o[k]));
+                    for (int k = 0; k < 4; k++) if (Math.Abs(a[k] - o[k]) > cw) { cw = Math.Abs(a[k] - o[k]); worstC = d; ca = (float[])a.Clone(); co = (float[])o.Clone(); }
                     for (int k = 4; k < 8; k++) uvw = Math.Max(uvw, Math.Abs(a[k] - o[k]));
                 }
                 Trace(b.bodyName + " " + label + " (" + n + "): height max " + S(hw.ToString("G3")) + " m mean " + S((sum / n).ToString("G3")) + " m, " + bad + " over 1 mm; colour max "
                     + S(cw.ToString("G3")) + ", uv3/uv4 max " + S(uvw.ToString("G3")) + (hw > 0.001 ? " worst at " + worstDir.X.ToString("R") + "," + worstDir.Y.ToString("R") + "," + worstDir.Z.ToString("R") : ""));
+                if (cw > 1e-5)
+                {
+                    oracle.Steps = new List<string>(); oracle.Sample(worstC, o);
+                    Trace("  PQS steps: " + string.Join(" | ", oracle.Steps.ToArray())); oracle.Steps = null;
+                    var lcm = b.pqsController.GetComponentsInChildren<PQSLandControl>(true).FirstOrDefault();
+                    if (lcm != null) Trace("  PQS land deltas: " + string.Join(" ", lcm.landClasses.Select(c => c.landClassName + "=" + c.delta.ToString("G6") + "(a" + c.altDelta.ToString("G4") + ",la" + c.latDelta.ToString("G4") + ",lo" + c.lonDelta.ToString("G4") + ",nb" + c.noiseBlend + ",cb" + c.coverageBlend + ")").ToArray()));
+                    Trace("  our steps: " + string.Join(" | ", stack.PaintSteps(worstC).ToArray()));
+                }
+                if (cw > 1e-5) Trace("  worst colour at " + worstC.X.ToString("R") + "," + worstC.Y.ToString("R") + "," + worstC.Z.ToString("R") + " ours " + string.Join(" ", ca.Take(4).Select(x => x.ToString("G6")).ToArray()) + " PQS " + string.Join(" ", co.Take(4).Select(x => x.ToString("G6")).ToArray())
+                    + " decal angles " + string.Join(" ", PlanetStack.Mods(b.pqsController).Where(m => m is PQSMod_MapDecal || m is PQSMod_MapDecalTangent).Select(m => { var p = (Vector3d)m.GetType().GetField("posNorm", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(m); return (Math.Acos(Math.Min(1, worstC.X * p.x + worstC.Y * p.y + worstC.Z * p.z)) * 180 / Math.PI).ToString("F3") + "/" + ((double)m.GetType().GetField("inclusionAngle", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).GetValue(m) * 180 / Math.PI).ToString("F3"); }).ToArray()));
                 Check(hw <= 0.001, b.bodyName + " " + label + ": heights within 1 mm of PQS");
                 Check(cw <= 1e-5f && uvw <= 1e-5f, b.bodyName + " " + label + ": colour and uv within 1e-5 of PQS");
             }

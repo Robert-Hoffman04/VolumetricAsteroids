@@ -115,6 +115,21 @@ namespace VolumetricAsteroids
 
         private static double[] Range(PQSLandControl.LerpRange r) => new[] { r.startStart, r.startEnd, r.endStart, r.endEnd, r.startDelta, r.endDelta };
 
+        /// <summary>Harmony patches (by declaring type) on a method of a type or the base that declares it.</summary>
+        private static List<string> Patched(Type t, string method)
+        {
+            var r = new List<string>();
+            MethodInfo mi = t.GetMethod(method, Any, null, new[] { typeof(PQS.VertexBuildData) }, null);
+            if (mi == null) return r;
+            HarmonyLib.Patches info = HarmonyLib.Harmony.GetPatchInfo(mi);
+            if (info == null) return r;
+            foreach (var p in info.Prefixes.Concat(info.Postfixes).Concat(info.Transpilers).Concat(info.Finalizers)) r.Add(p.PatchMethod.DeclaringType?.FullName ?? "?");
+            return r;
+        }
+
+        /// <summary>Patches on mod vertex methods whose effect the ports include.</summary>
+        private static readonly HashSet<string> KnownPatches = new HashSet<string> { "Kopernicus.Patches.PQSLandControl_OnVertexBuildHeight" };
+
         /// <summary>The ported mod, or throws NotSupportedException if there is none.</summary>
         public static PqsMod Mod(PQSMod m, PqsSphere sphere)
         {
@@ -122,6 +137,9 @@ namespace VolumetricAsteroids
             string n = t.Name;
             if (Inert.Contains(n)) return new PqsNoOp(n);
             if (!PlanetStack.Height(t) && !PlanetStack.Paint(t)) return new PqsNoOp(n);
+            foreach (string method in new[] { "OnVertexBuildHeight", "OnVertexBuild" })
+                foreach (string p in Patched(t, method))
+                    if (!KnownPatches.Contains(p)) throw new NotSupportedException(method + " patched by " + p);
             switch (m)
             {
                 case PQSMod_VertexSimplexHeightAbsolute a when t == typeof(PQSMod_VertexSimplexHeightAbsolute):
@@ -158,6 +176,28 @@ namespace VolumetricAsteroids
                 case PQSMod_MapDecalTangent a when t == typeof(PQSMod_MapDecalTangent):
                     return Decal(a, true, a.radius, a.heightMap, a.heightMapDeformity, a.cullBlack, a.useAlphaHeightSmoothing, a.absolute, a.absoluteOffset, a.colorMap,
                         a.smoothHeight, a.smoothColor, a.removeScatter, a.DEBUG_HighlightInclusion, sphere);
+                case PQSMod_VertexPlanet a when t == typeof(PQSMod_VertexPlanet):
+                {
+                    if (a.continentalSharpness.noise is not LibNoise.RidgedMultifractal sharp) throw new NotSupportedException("sharpness noise");
+                    var smoothing = F<PQSMod_VertexPlanet.SimplexWrapper>(a, "continentalSmoothing");
+                    var lc = a.landClasses;
+                    var vp = new PqsVertexPlanet
+                    {
+                        Continental = Simplex(a.continental.simplex), Ruggedness = Simplex(a.continentalRuggedness.simplex), Smoothing = Simplex(smoothing.simplex),
+                        SharpnessMap = Simplex(a.continentalSharpnessMap.simplex), TerrainType = Simplex(a.terrainType.simplex), Sharpness = Ridged(sharp),
+                        ContinentalPersistance = a.continental.persistance, ContinentalDeformity = a.continental.deformity, RuggednessPersistance = a.continentalRuggedness.persistance,
+                        RuggednessDeformity = a.continentalRuggedness.deformity, SmoothingPersistance = smoothing.persistance, SharpnessDeformity = a.continentalSharpness.deformity,
+                        SharpnessMapDeformity = a.continentalSharpnessMap.deformity, TerrainTypeDeformity = a.terrainType.deformity,
+                        Deformity = a.deformity, ColorDeformity = a.colorDeformity, OceanLevel = a.oceanLevel, OceanStep = a.oceanStep, OceanDepth = a.oceanDepth, OceanSnap = a.oceanSnap,
+                        ShapeStart = a.terrainShapeStart, ShapeEnd = a.terrainShapeEnd, RidgesMin = a.terrainRidgesMin, RidgesMax = a.terrainRidgesMax, RidgeBalance = a.terrainRidgeBalance,
+                        Radius = sphere.Radius, BuildHeightColors = a.buildHeightColors,
+                        FractalStart = lc.Select(x => x.fractalStart).ToArray(), FractalEnd = lc.Select(x => x.fractalEnd).ToArray(), NoiseAmount = lc.Select(x => x.colorNoiseAmount).ToArray(),
+                        LerpToNext = lc.Select(x => x.lerpToNext).ToArray(), BaseColor = lc.SelectMany(x => Rgba(x.baseColor)).ToArray(), NoiseColor = lc.SelectMany(x => Rgba(x.colorNoise)).ToArray(),
+                        ColorNoise = lc.Select(x => Simplex(x.colorNoiseMap.simplex)).ToArray(),
+                    };
+                    vp.Setup();
+                    return vp;
+                }
                 case PQSMod_VoronoiCraters a when t == typeof(PQSMod_VoronoiCraters):
                 {
                     var v = F<LibNoise.Voronoi>(a, "voronoi");
@@ -185,7 +225,8 @@ namespace VolumetricAsteroids
                         };
                     }
                     return new PqsLandControl(lcs, sphere, a.useHeightMap, a.useHeightMap ? HeightMap(a.heightMap) : null, a.vHeightMax, a.altitudeBlend, Simplex(a.altitudeSimplex),
-                        a.latitudeBlend, Simplex(a.latitudeSimplex), a.longitudeBlend, Simplex(a.longitudeSimplex), a.createColors);
+                        a.latitudeBlend, Simplex(a.latitudeSimplex), a.longitudeBlend, Simplex(a.longitudeSimplex), a.createColors,
+                        Patched(typeof(PQSLandControl), "OnVertexBuildHeight").Contains("Kopernicus.Patches.PQSLandControl_OnVertexBuildHeight"));
                 }
                 case PQSMod_VertexColorMap a when t == typeof(PQSMod_VertexColorMap):
                     return new PqsColorMap(ColorMap(a.vertexColorMap), 1f, false);
@@ -243,7 +284,12 @@ namespace VolumetricAsteroids
                 catch (Exception e) { missing.Add(m.GetType().Name + " (" + e.GetType().Name + ": " + e.Message + ")"); }
             }
             if (missing.Count > 0) { why = "unported: " + string.Join(", ", missing.Distinct().ToArray()); return null; }
-            return new PqsStack(sphere, mods);
+            var stack = new PqsStack(sphere, mods);
+            // a bound far wider than the body (some mods' noise is only boundable very loosely) would make every node near the
+            // body look like surface: keep the game's terrain until there is a usable bound
+            if (!(stack.Min > -sphere.Radius) || !(stack.Max < sphere.Radius * 4))
+            { why = "no usable height bound (" + stack.Min.ToString("G3") + " to " + stack.Max.ToString("G3") + " m)"; return null; }
+            return stack;
         }
 
         /// <summary>Drops cached map copies (scene change).</summary>
