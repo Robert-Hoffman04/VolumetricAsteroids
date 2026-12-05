@@ -37,7 +37,22 @@ namespace VolumetricAsteroids.Core.Pqs
             }
             _heightMods = h.ToArray(); _heightOnly = only.ToArray(); _paintMods = p.ToArray(); _slots = slot;
             Interval all = Bound(new PqsCone(new Double3(0, 1, 0), Math.PI));
-            Min = all.Lo; Max = all.Hi;
+            // the whole body as cones covering the cube's faces (each cell of a face is a convex patch of directions, inside the
+            // cap out to its farthest corner): the hull of their bounds, never wider than the one bound of everything
+            double lo = double.MaxValue, hi = double.MinValue;
+            const int N = 24;
+            for (int f = 0; f < 6; f++)
+                for (int i = 0; i < N; i++)
+                    for (int j = 0; j < N; j++)
+                    {
+                        Double3 Dir(double a, double b) { double x = -1 + 2 * a / N, y = -1 + 2 * b / N; Double3 v = f / 2 == 0 ? new Double3(1, x, y) : f / 2 == 1 ? new Double3(x, 1, y) : new Double3(x, y, 1); return (f % 2 == 0 ? v : v * -1).Normalized; }
+                        Double3 c = Dir(i + 0.5, j + 0.5);
+                        double ang = 0;
+                        for (int k = 0; k < 4; k++) ang = Math.Max(ang, Math.Acos(Math.Max(-1, Math.Min(1, Double3.Dot(c, Dir(i + k % 2, j + k / 2))))));
+                        Interval b = Bound(new PqsCone(c, ang * 1.000001 + 1e-9));
+                        lo = Math.Min(lo, b.Lo); hi = Math.Max(hi, b.Hi);
+                    }
+            Min = Math.Max(all.Lo, lo); Max = Math.Min(all.Hi, hi);
         }
 
         private PqsVertex Vertex()
@@ -86,6 +101,27 @@ namespace VolumetricAsteroids.Core.Pqs
             return v.Height;
         }
 
+        /// <summary>For a block of points: rock density height - distance, kept where it is above what the block has. One vertex
+        /// for all of them (the thread-static lookup is not free under Mono).</summary>
+        public void Densities(SampleBlock b)
+        {
+            PqsVertex v = Vertex();
+            PqsMod[] mods = _heightOnly;
+            for (int i = 0; i < b.Count; i++)
+            {
+                double x = b.X[i], y = b.Y[i], z = b.Z[i];
+                Start(v, new Double3(x, y, z));
+                for (int k = 0; k < mods.Length; k++) mods[k].Height(v);
+                double s = v.Height - Math.Sqrt(x * x + y * y + z * z);
+                if (s > b.D[i]) b.D[i] = s;
+            }
+        }
+
+        /// <summary>Per height mod, for profiling: the mods that change height, in order.</summary>
+        public IReadOnlyList<PqsMod> HeightMods => _heightOnly;
+        public PqsVertex NewVertex() { var v = new PqsVertex(); v.Slots = new double[_slots]; return v; }
+        public void Begin(PqsVertex v, Double3 d) => Start(v, d);
+
         /// <summary>Height and the vertex attributes: colour RGBA, then u3, v3, u4, v4.</summary>
         public double Sample(Double3 d, float[] into)
         {
@@ -120,21 +156,78 @@ namespace VolumetricAsteroids.Core.Pqs
         }
     }
 
-    /// <summary>For <see cref="DensityField.Near"/>: the density within a ball from the height at its centre's direction, allowing
-    /// the surface to rise or fall up to <see cref="Slope"/> metres per metre across it. The ported mods' own bounds hold for any
-    /// cone and are loose for small ones, which made most nodes near the ground empty ones that were sampled in full.</summary>
+    /// <summary>
+    /// For <see cref="DensityField.Near"/>: the density within a ball from the stack's own proven cone bounds, refined. The
+    /// ball's cone of directions is split (in the tangent plane at its axis, where every square is a convex patch of
+    /// directions) into smaller cones while a piece cannot be told to lie wholly above or below the surface; each piece pairs
+    /// the heights over it with the distances from the centre that the ball reaches along it. Nothing is assumed about slopes:
+    /// every piece's heights come from <see cref="PqsStack.Bound"/>.
+    /// </summary>
     public static class PlanetNear
     {
-        /// <summary>Steeper than any slope of the stock bodies' terrain, with room to spare.</summary>
-        public const double Slope = 4;
+        /// <summary>Most halvings of the cone's square (4^n pieces at most, few in practice).</summary>
+        public const int Depth = 5;
 
-        public static Func<Double3, double, Interval> For(PqsStack stack) => (c, r) =>
+        public static Func<Double3, double, Interval> For(PqsStack stack, double band = 0) => (c, r) => Bound(stack, c, r, band);
+
+        /// <summary>Statistics (approximate under threads): cone bounds taken.</summary>
+        public static long Cones;
+
+        /// <summary>The density over the ball. Decides only whether it may straddle [-band, band] (the surface test): an
+        /// enclosure in all cases, the hull of the pieces when no piece straddles, else the ball's single-cone bound.</summary>
+        public static Interval Bound(PqsStack stack, Double3 c, double r, double band)
         {
             double l = c.Length;
-            if (!(l - r > stack.Min * 0.5)) return new Interval(double.NegativeInfinity, double.PositiveInfinity);
-            double h = stack.Height(c), m = Slope * r * h / (l - r) + 1;
-            return new Interval(h - m - (l + r), h + m - (l - r));
-        };
+            var all = new Interval(double.NegativeInfinity, double.PositiveInfinity);
+            if (!(l - r > stack.Min * 0.5)) return all;
+            double sinA = Math.Min(1, r / l), A = Math.Asin(sinA);
+            Double3 ax = c * (1 / l);
+            Interval h = stack.Bound(new PqsCone(ax, A)); Cones++;
+            var whole = new Interval(h.Lo - (l + r), h.Hi - (l - r));
+            if (!(whole.Lo <= band && whole.Hi >= -band) || A > 1.0) return whole;
+            Double3 e1 = Double3.Cross(ax, Math.Abs(ax.X) < 0.6 ? new Double3(1, 0, 0) : new Double3(0, 1, 0)).Normalized, e2 = Double3.Cross(ax, e1);
+            double t = Math.Tan(A) * 1.000001 + 1e-12;
+            double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
+            bool straddle = false;
+            for (int q = 0; q < 4 && !straddle; q++)
+                Piece(stack, ax, e1, e2, l, r, band, q % 2 == 0 ? -t : 0, q % 2 == 0 ? 0 : t, q / 2 == 0 ? -t : 0, q / 2 == 0 ? 0 : t, 1, ref lo, ref hi, ref straddle);
+            if (straddle || lo > hi) return whole;
+            return new Interval(Math.Max(lo, whole.Lo), Math.Min(hi, whole.Hi));
+        }
+
+        private static void Piece(PqsStack stack, Double3 ax, Double3 e1, Double3 e2, double l, double r, double band,
+            double x0, double x1, double y0, double y1, int depth, ref double lo, ref double hi, ref bool straddle)
+        {
+            // nearest point of the square to the axis (the plane's origin): its angle is the least of the piece
+            double nx = Math.Max(x0, Math.Min(0, x1)), ny = Math.Max(y0, Math.Min(0, y1));
+            double tmin = Math.Sqrt(nx * nx + ny * ny), sinT = tmin / Math.Sqrt(1 + tmin * tmin), cosT = 1 / Math.Sqrt(1 + tmin * tmin);
+            double ls = l * sinT;
+            if (ls >= r) return; // no ray of the piece meets the ball
+            double chord = Math.Sqrt(r * r - ls * ls);
+            // along a ray at angle T from the axis the ball spans l cos T -+ sqrt(r^2 - l^2 sin^2 T): its widest at the least T
+            double dmin = l * cosT - chord, dmax = l * cosT + chord;
+            // the piece as a cone: around its centre's direction, out to its farthest corner (the gnomonic image of a cap is convex)
+            double mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5;
+            Double3 d = (ax + e1 * mx + e2 * my).Normalized;
+            double ang = 0;
+            for (int k = 0; k < 4; k++)
+            {
+                Double3 corner = (ax + e1 * (k % 2 == 0 ? x0 : x1) + e2 * (k / 2 == 0 ? y0 : y1)).Normalized;
+                ang = Math.Max(ang, Math.Acos(Math.Max(-1, Math.Min(1, Double3.Dot(d, corner)))));
+            }
+            ang = ang * 1.000001 + 1e-12;
+            Interval h = stack.Bound(new PqsCone(d, ang)); Cones++;
+            double a = h.Lo - Math.Max(0, dmax), b = h.Hi - Math.Max(0, dmin);
+            if (!(a <= band && b >= -band))
+            {
+                if (a < lo) lo = a;
+                if (b > hi) hi = b;
+                return;
+            }
+            if (depth >= Depth) { straddle = true; return; }
+            for (int q = 0; q < 4 && !straddle; q++)
+                Piece(stack, ax, e1, e2, l, r, band, q % 2 == 0 ? x0 : mx, q % 2 == 0 ? mx : x1, q / 2 == 0 ? y0 : my, q / 2 == 0 ? my : y1, depth + 1, ref lo, ref hi, ref straddle);
+        }
     }
 
     /// <summary>Rock below a planet's surface: density = height(direction) - distance from the centre.</summary>
@@ -145,12 +238,7 @@ namespace VolumetricAsteroids.Core.Pqs
 
         public override void Apply(SampleBlock b)
         {
-            for (int i = 0; i < b.Count; i++)
-            {
-                var p = new Double3(b.X[i], b.Y[i], b.Z[i]);
-                double s = _stack.Height(p) - p.Length;
-                if (s > b.D[i]) b.D[i] = s;
-            }
+            _stack.Densities(b);
         }
 
         public override Interval Bound(Interval incoming, Double3 c, double r)

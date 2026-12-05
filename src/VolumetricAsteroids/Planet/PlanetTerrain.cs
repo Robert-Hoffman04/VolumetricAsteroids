@@ -108,6 +108,8 @@ namespace VolumetricAsteroids
         private float _start;
         /// <summary>Finest level of the first build, the one the loading picture waits for (2^n m cells).</summary>
         public static int FirstFloor = 4;
+        /// <summary>Finest level of the ocean: it is a sphere, 2^6 m cells sag 64^2 / 8 R (under 1 mm on Kerbin) from it.</summary>
+        public static int OceanFloor = 6;
         private readonly List<PQSSurfaceObject> _cities = new List<PQSSurfaceObject>();
 
         private void Awake()
@@ -166,7 +168,7 @@ namespace VolumetricAsteroids
             PlanetSphere.Shut(pqs);
             Body = b;
             PlanetQueries.Register(pqs, Stack);
-            Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel) { Near = PlanetNear.For(Stack) };
+            Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel) { Near = PlanetNear.For(Stack, Planets.Voxel / DensityField.PerVoxel) };
             var lod = new LodSurface { Field = Field, LowestRadius = Stack.Min, HighestRadius = Stack.Max, OriginStep = 1000 };
             Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Stack.Max + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
             Surface.Failed = e => Debug.LogException(e);
@@ -197,6 +199,7 @@ namespace VolumetricAsteroids
             Ocean = AsteroidSurface.CreatePlanet(ocean.transform, lod, stack.Max + 4 * Planets.Voxel, 15, ocean.surfaceMaterial, new PlanetPaint(ocean, stack));
             Ocean.Failed = e => Debug.LogException(e);
             Ocean.FirstFloor = FirstFloor;
+            Ocean.MinFloor = OceanFloor;
             OceanSphere = ocean;
         }
 

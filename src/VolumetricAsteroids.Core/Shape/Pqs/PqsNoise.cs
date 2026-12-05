@@ -16,7 +16,7 @@ namespace VolumetricAsteroids.Core.Pqs
         public abstract double Highest { get; }
 
         /// <summary>The values within a distance of a point.</summary>
-        public Interval Near(Double3 p, double distance)
+        public virtual Interval Near(Double3 p, double distance)
         {
             if (!(distance < (Highest - Lowest) / Math.Max(Slope, 1e-300))) return new Interval(Lowest, Highest);
             double v = Value(p), r = Slope * distance;
@@ -109,6 +109,52 @@ namespace VolumetricAsteroids.Core.Pqs
             return total / maxAmplitude;
         }
 
+        /// <summary>Per octave: its value at the point plus or minus its own slope times the distance, never past its own range;
+        /// summed with the octave weights. Each term is a proven bound of that octave, so the sum is one of the noise.</summary>
+        public override Interval Near(Double3 p, double distance)
+        {
+            double lo = 0, hi = 0, amplitude = 1.0, f = Frequency, maxAmplitude = 0.0;
+            for (double itr = 0.0; itr < Octaves; itr += 1.0)
+            {
+                Interval o = Octave(p, f, distance);
+                if (amplitude >= 0) { lo += o.Lo * amplitude; hi += o.Hi * amplitude; } else { lo += o.Hi * amplitude; hi += o.Lo * amplitude; }
+                f *= 2.0; maxAmplitude += amplitude; amplitude *= Persistence;
+            }
+            if (!(maxAmplitude > 0)) return base.Near(p, distance);
+            double m = 1e-12 * (Math.Abs(lo) + Math.Abs(hi)) + 1e-15;
+            return new Interval(Math.Max(Lowest, lo / maxAmplitude - m), Math.Min(Highest, hi / maxAmplitude + m));
+        }
+
+        /// <summary>One octave's values within a distance of a point.</summary>
+        private Interval Octave(Double3 p, double f, double distance)
+        {
+            double r = 4 * KernelSlope * Math.Abs(f) * distance;
+            if (!(r < 2 * ValueMax)) return new Interval(-ValueMax, ValueMax);
+            double v = Single(p.X * f, p.Y * f, p.Z * f);
+            return new Interval(Math.Max(-ValueMax, v - r), Math.Min(ValueMax, v + r));
+        }
+
+        /// <summary>As <see cref="Near"/>, for a persistence anywhere in a range (not below 0): the octaves' weighted sum over the
+        /// sum of the weights, on intervals.</summary>
+        public Interval Near(Double3 p, double distance, Interval persistence)
+        {
+            double pl = Math.Max(0, persistence.Lo), ph = Math.Max(pl, persistence.Hi);
+            double nl = 0, nh = 0, al = 1, ah = 1, sl = 0, sh = 0, f = Frequency;
+            for (double itr = 0.0; itr < Octaves; itr += 1.0)
+            {
+                Interval o = Octave(p, f, distance);
+                // weight in [al, ah], both >= 0
+                nl += Math.Min(o.Lo * al, o.Lo * ah); nh += Math.Max(o.Hi * al, o.Hi * ah);
+                sl += al; sh += ah;
+                f *= 2.0; al *= pl; ah *= ph;
+            }
+            if (!(sl > 0)) return new Interval(Lowest, Highest);
+            // numerator over a positive denominator
+            double lo = Math.Min(nl / sl, nl / sh), hi = Math.Max(nh / sl, nh / sh);
+            double m = 1e-9 * (1 + Math.Abs(lo) + Math.Abs(hi));
+            return new Interval(Math.Max(Lowest, lo - m), Math.Min(Highest, hi + m));
+        }
+
         /// <summary>Simplex.noiseNormalized.</summary>
         public double Normalized(Double3 p) => (Value(p.X, p.Y, p.Z) + 1.0) * 0.5;
     }
@@ -142,6 +188,16 @@ namespace VolumetricAsteroids.Core.Pqs
             double curve = quality == PqsNoiseQuality.Low ? 1 : quality == PqsNoiseQuality.Standard ? 1.5 : 1.875;
             // per axis: the gradient term plus the blend's slope times the most two corners differ; a vector's length is at most sqrt 3 of that
             OctaveSlope = Math.Sqrt(3) * (2.12 * longest + curve * 2 * OctaveMax) * 1.000001;
+        }
+
+        /// <summary>One octave (coherent noise at a scaled point): its value plus or minus its slope times the scaled distance,
+        /// within its range.</summary>
+        protected Interval OctaveNear(double x, double y, double z, double scaledDistance, int seed)
+        {
+            double r = OctaveSlope * scaledDistance;
+            if (!(r < 2 * OctaveMax)) return new Interval(-OctaveMax, OctaveMax);
+            double v = Coherent(x, y, z, seed);
+            return new Interval(Math.Max(-OctaveMax, v - r), Math.Min(OctaveMax, v + r));
         }
 
         private static double Lerp(double n0, double n1, double a) => (1.0 - a) * n0 + a * n1;
@@ -210,6 +266,20 @@ namespace VolumetricAsteroids.Core.Pqs
             }
             return v;
         }
+        public override Interval Near(Double3 p, double distance)
+        {
+            double lo = 0, hi = 0, amp = 1.0, x = p.X * _frequency, y = p.Y * _frequency, z = p.Z * _frequency, d = distance * Math.Abs(_frequency);
+            for (int i = 0; i < _octaves; i++)
+            {
+                long s = (_seed + i) & 0xFFFFFFFFu;
+                Interval o = OctaveNear(x, y, z, d, (int)s);
+                if (amp >= 0) { lo += o.Lo * amp; hi += o.Hi * amp; } else { lo += o.Hi * amp; hi += o.Lo * amp; }
+                x *= _lacunarity; y *= _lacunarity; z *= _lacunarity; d *= Math.Abs(_lacunarity);
+                amp *= _persistence;
+            }
+            double m = 1e-12 * (Math.Abs(lo) + Math.Abs(hi)) + 1e-15;
+            return new Interval(Math.Max(Lowest, lo - m), Math.Min(Highest, hi + m));
+        }
     }
 
     public sealed class PqsBillow : PqsGradientNoise
@@ -239,6 +309,23 @@ namespace VolumetricAsteroids.Core.Pqs
                 amp *= _persistence;
             }
             return v + 0.5;
+        }
+        public override Interval Near(Double3 p, double distance)
+        {
+            double lo = 0, hi = 0, amp = 1.0, x = p.X * _frequency, y = p.Y * _frequency, z = p.Z * _frequency, d = distance * Math.Abs(_frequency);
+            for (int i = 0; i < _octaves; i++)
+            {
+                long s = (_seed + i) & 0xFFFFFFFFu;
+                Interval o = OctaveNear(x, y, z, d, (int)s);
+                // 2 |n| - 1
+                double a0 = o.Lo <= 0 && o.Hi >= 0 ? 0 : Math.Min(Math.Abs(o.Lo), Math.Abs(o.Hi)), a1 = Math.Max(Math.Abs(o.Lo), Math.Abs(o.Hi));
+                double nl = 2 * a0 - 1, nh = 2 * a1 - 1;
+                if (amp >= 0) { lo += nl * amp; hi += nh * amp; } else { lo += nh * amp; hi += nl * amp; }
+                x *= _lacunarity; y *= _lacunarity; z *= _lacunarity; d *= Math.Abs(_lacunarity);
+                amp *= _persistence;
+            }
+            double m = 1e-12 * (Math.Abs(lo) + Math.Abs(hi)) + 1e-15;
+            return new Interval(Math.Max(Lowest, lo + 0.5 - m), Math.Min(Highest, hi + 0.5 + m));
         }
     }
 
@@ -285,6 +372,28 @@ namespace VolumetricAsteroids.Core.Pqs
             }
             return v * 1.25 - 1.0;
         }
+        /// <summary>The same recurrence on intervals: each octave's coherent noise within its slope bound, then |n|, square,
+        /// weight and clamp as the generator does (all monotone pieces, taken at their ends).</summary>
+        public override Interval Near(Double3 p, double distance)
+        {
+            double x = p.X * _frequency, y = p.Y * _frequency, z = p.Z * _frequency, d = distance * Math.Abs(_frequency);
+            double lo = 0, hi = 0, wl = 1, wh = 1;
+            for (int i = 0; i < _octaves; i++)
+            {
+                long s = (_seed + i) & 0x7FFFFFFF;
+                Interval o = OctaveNear(x, y, z, d, (int)s);
+                double n0 = o.Lo <= 0 && o.Hi >= 0 ? 0 : Math.Min(Math.Abs(o.Lo), Math.Abs(o.Hi)), n1 = Math.Max(Math.Abs(o.Lo), Math.Abs(o.Hi));
+                double a0 = 1 - n1, a1 = 1 - n0; // 1 - |n|
+                double q0 = a0 <= 0 && a1 >= 0 ? 0 : Math.Min(a0 * a0, a1 * a1), q1 = Math.Max(a0 * a0, a1 * a1);
+                double sl = q0 * wl, sh = q1 * wh; // both factors are never negative
+                wl = Math.Max(0, Math.Min(1, sl * 2)); wh = Math.Max(0, Math.Min(1, sh * 2));
+                double k = _weights[i];
+                if (k >= 0) { lo += sl * k; hi += sh * k; } else { lo += sh * k; hi += sl * k; }
+                x *= _lacunarity; y *= _lacunarity; z *= _lacunarity; d *= Math.Abs(_lacunarity);
+            }
+            double m = 1e-12 * (Math.Abs(lo) + Math.Abs(hi)) + 1e-15;
+            return new Interval(Math.Max(Lowest, lo * 1.25 - 1 - m), Math.Min(Highest, hi * 1.25 - 1 + m));
+        }
     }
 
     /// <summary>LibNoise's Voronoi (KSP's copy): distance to the nearest jittered lattice point plus that cell's value.</summary>
@@ -308,6 +417,63 @@ namespace VolumetricAsteroids.Core.Pqs
             }
         }
         private static double ValueNoise(int x, int y, int z, int seed) => 1.0 - (double)IntValue(x, y, z, seed) / 1073741824.0;
+
+        /// <summary>
+        /// Exact enclosure over a ball: a point's result is the nearest seed of the 5x5x5 cells around its own cell (cell
+        /// index floor(x) or floor(x) - 1, as the generator rounds). Every such window, for every point of the ball, lies in the
+        /// union box; cells in every window lie in the common box. A seed can be a point's nearest only if its least distance
+        /// to the ball is at most the largest distance to the ball of some seed in every window. Each candidate contributes its
+        /// distance range (capped by that largest distance) and its own cell value.
+        /// </summary>
+        public override Interval Near(Double3 p, double distance)
+        {
+            const double Sqrt3 = 1.7320508075688772;
+            double f = Math.Abs(_frequency), rho = distance * f;
+            if (!(rho < 2) || !(f > 0)) return new Interval(Lowest, Highest);
+            double qx = p.X * _frequency, qy = p.Y * _frequency, qz = p.Z * _frequency;
+            rho = rho * 1.000001 + 1e-9;
+            Cells(qx, rho, out int ux0, out int ux1, out int cx0, out int cx1);
+            Cells(qy, rho, out int uy0, out int uy1, out int cy0, out int cy1);
+            Cells(qz, rho, out int uz0, out int uz1, out int cz0, out int cz1);
+            int nx = ux1 - ux0 + 1, ny = uy1 - uy0 + 1, nz = uz1 - uz0 + 1, n = nx * ny * nz;
+            var dc = new double[n]; var dv = new double[n];
+            double best = double.MaxValue;
+            for (int i = uz0, idx = 0; i <= uz1; i++)
+                for (int j = uy0; j <= uy1; j++)
+                    for (int k = ux0; k <= ux1; k++, idx++)
+                    {
+                        double px = (double)k + ValueNoise(k, j, i, _seed), py = (double)j + ValueNoise(k, j, i, _seed + 1), pz = (double)i + ValueNoise(k, j, i, _seed + 2);
+                        double dx = px - qx, dy = py - qy, dz = pz - qz, c = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+                        dc[idx] = c;
+                        int x2 = !(px > 0.0) ? (int)px - 1 : (int)px, y2 = !(py > 0.0) ? (int)py - 1 : (int)py, z2 = !(pz > 0.0) ? (int)pz - 1 : (int)pz;
+                        dv[idx] = ValueNoise(x2, y2, z2, 0);
+                        if (k >= cx0 && k <= cx1 && j >= cy0 && j <= cy1 && i >= cz0 && i <= cz1) best = Math.Min(best, c + rho);
+                    }
+            if (best == double.MaxValue) return new Interval(Lowest, Highest);
+            double lo = double.MaxValue, hi = double.MinValue;
+            for (int idx = 0; idx < n; idx++)
+            {
+                double dmin = Math.Max(0, dc[idx] - rho);
+                if (dmin > best * (1 + 1e-12) + 1e-12) continue;
+                double dmax = Math.Min(dc[idx] + rho, best);
+                double a = _displacement * dv[idx];
+                double l = _distance ? dmin * Sqrt3 - 1.0 + a : a, h = _distance ? dmax * Sqrt3 - 1.0 + a : a;
+                if (l < lo) lo = l;
+                if (h > hi) hi = h;
+            }
+            double m = 1e-9 * (1 + Math.Abs(lo) + Math.Abs(hi));
+            return new Interval(lo - m, hi + m);
+        }
+
+        /// <summary>Along one axis, for coordinates in [q - rho, q + rho]: the union and the common part of the search windows
+        /// (the cell index is floor(x), or floor(x) - 1 where x is a whole number not above 0).</summary>
+        private static void Cells(double q, double rho, out int u0, out int u1, out int c0, out int c1)
+        {
+            double a = q - rho, b = q + rho;
+            int lo = (int)Math.Floor(a), hi = (int)Math.Floor(b);
+            if (Math.Ceiling(a) <= Math.Min(0, b)) lo--; // a whole number not above 0 in the range
+            u0 = lo - 2; u1 = hi + 2; c0 = hi - 2; c1 = lo + 2;
+        }
 
         public override double Value(double x, double y, double z)
         {

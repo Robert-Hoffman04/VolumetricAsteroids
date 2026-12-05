@@ -74,6 +74,10 @@ namespace VolumetricAsteroids.Core.Pqs
         /// <summary>Rounding slack for a value computed in single precision.</summary>
         protected static Interval Pad(Interval a) { double m = 1e-6 * Math.Max(1, Math.Max(Math.Abs(a.Lo), Math.Abs(a.Hi))); return new Interval(a.Lo - m, a.Hi + m); }
 
+        /// <summary>Rounding slack for a height computed in double precision (whole radii: a relative pad there would be
+        /// tens of centimetres, a floor under every small cone's bound).</summary>
+        protected static Interval PadAbs(Interval a) => new Interval(a.Lo - 1e-6, a.Hi + 1e-6);
+
         protected static float Lerp(float a, float b, float t) { t = t < 0f ? 0f : t > 1f ? 1f : t; return a + (b - a) * t; }
         protected static void LerpColor(PqsVertex v, float r, float g, float b, float a, float t)
         {
@@ -127,7 +131,7 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsVertexVoronoi(PqsVoronoi v, double deformation) { _v = v; _deformation = deformation; Name = "VertexVoronoi"; }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v) { Double3 d = v.Dir; v.Height += _v.Value(d.X, d.Y, d.Z) * _deformation; }
-        public override Interval Bound(PqsCone c, Interval h) => Add(h, Pad(Scale(new Interval(_v.Lowest, _v.Highest), _deformation)));
+        public override Interval Bound(PqsCone c, Interval h) => Add(h, Pad(Scale(_v.Near(c.Dir, c.Chord), _deformation)));
     }
 
     /// <summary>PQSMod_VertexHeightOffset.</summary>
@@ -183,7 +187,7 @@ namespace VolumetricAsteroids.Core.Pqs
             if (_rDelta < 0) rel = new Interval(rel.Hi, rel.Lo);
             if (rel.Hi < _start || rel.Lo > _end) return h;
             Interval t = Scale(new Interval(Math.Max(rel.Lo, _start) - _start, Math.Min(rel.Hi, _end) - _start), _hDeltaR);
-            t = new Interval(Math.Min(0, t.Lo), Math.Max(0, t.Hi)); // outside the band it adds nothing
+            if (rel.Lo < _start || rel.Hi > _end) t = new Interval(Math.Min(0, t.Lo), Math.Max(0, t.Hi)); // outside the band it adds nothing
             Interval n = Clamp(_n.Near(c.Dir, c.Chord), -1, 1);
             Interval add = Mul(Scale(new Interval((n.Lo + 1) * 0.5, (n.Hi + 1) * 0.5), _deformity), t);
             return Add(h, Pad(add));
@@ -218,7 +222,8 @@ namespace VolumetricAsteroids.Core.Pqs
             Interval a = _add.Near(c.Dir, c.Chord), b = _sub.Near(c.Dir, c.Chord);
             Interval r = Clamp(new Interval(a.Lo - b.Hi, a.Hi - b.Lo), -1, 1);
             Interval add = Mul(Scale(new Interval((r.Lo + 1) * 0.5, (r.Hi + 1) * 0.5), _deformity), s);
-            return Add(h, Pad(Hull(add, new Interval(0, 0))));
+            // where s is 0 the mod adds nothing, which the formula gives too
+            return Add(h, Pad(add));
         }
 
         internal static Interval CurveTime(Interval h, double rMin, double start, double end, double hDeltaR)
@@ -258,7 +263,8 @@ namespace VolumetricAsteroids.Core.Pqs
             a = new Interval(Math.Max(_ridgedMinimum, a.Lo), Math.Max(_ridgedMinimum, a.Hi));
             Interval r = Clamp(Mul(a, s), -1, 1);
             Interval add = Mul(Scale(r, _deformity), _curve.Range(t.Lo, t.Hi));
-            return Add(h, Pad(Hull(add, new Interval(0, 0))));
+            // where s is 0 the mod adds nothing, which the formula gives too
+            return Add(h, Pad(add));
         }
     }
 
@@ -282,7 +288,7 @@ namespace VolumetricAsteroids.Core.Pqs
             c.MapBox(out double u0, out double u1, out double v0, out double v1);
             Interval m = _map.Range(u0, u1, v0, v1);
             Interval t = Scale(new Interval(Math.Max(m.Lo, _start) - _start, Math.Min(m.Hi, _end) - _start), _hDeltaR);
-            t = Hull(t, new Interval(0, 0));
+            if (m.Lo < _start || m.Hi > _end) t = Hull(t, new Interval(0, 0)); // outside the band it adds nothing
             Interval n = _s.Near(c.Dir, c.Chord);
             return Add(h, Pad(Mul(Scale(new Interval((n.Lo + 1) * 0.5, (n.Hi + 1) * 0.5), _deformity), t)));
         }
@@ -313,7 +319,7 @@ namespace VolumetricAsteroids.Core.Pqs
             // a blend of the flat radius and the height, plus the tangent terms (|t^3 - 2t^2 + t| and |t^3 - t^2| are at most 4/27)
             double lo = Math.Min(h.Lo, _flatR), hi = Math.Max(h.Hi, _flatR);
             double tang = 4.0 / 27 * (Math.Abs(_smoothStart) + Math.Abs(_smoothEnd));
-            return Pad(new Interval(lo - tang, hi + tang));
+            return PadAbs(new Interval(lo - tang, hi + tang));
         }
     }
 
@@ -380,11 +386,19 @@ namespace VolumetricAsteroids.Core.Pqs
 
         public override Interval Bound(PqsCone c, Interval h)
         {
-            // r = vorH + jitter; the crater curve over every r it can reach (Voronoi jumps between cells, so no local slope)
-            Interval hh = _craterAll;
-            Interval add = new Interval(hh.Lo, hh.Hi);
-            double jh = Math.Abs(_jitterHeight) * _jitterMax * Math.Max(Math.Abs(hh.Lo), Math.Abs(hh.Hi));
-            return Add(h, Pad(Scale(new Interval(add.Lo - jh, add.Hi + jh), _deformation)));
+            // the generator's steps on intervals: vorH (the Voronoi over the cone, exact candidates), jtt = simplex * jitter *
+            // curve(vorH), r = vorH + jtt, crater(r), then crater * (1 + jitterHeight * jtt); single-precision steps padded
+            Interval vor = Pad(_vor.Near(c.Dir, c.Chord));
+            Interval spx = Pad(_s.Near(c.Dir, c.Chord));
+            Interval jtt = Pad(Mul(Scale(spx, _jitter), _jitterCurve.Range(vor.Lo, vor.Hi)));
+            Interval r = Pad(Add(vor, jtt));
+            Interval hc = _crater.Range(r.Lo, r.Hi);
+            Interval add = Pad(Mul(hc, new Interval(1 + Math.Min(_jitterHeight * jtt.Lo, _jitterHeight * jtt.Hi), 1 + Math.Max(_jitterHeight * jtt.Lo, _jitterHeight * jtt.Hi))));
+            // never wider than the whole-body range worked out at start
+            double jh = Math.Abs(_jitterHeight) * _jitterMax * Math.Max(Math.Abs(_craterAll.Lo), Math.Abs(_craterAll.Hi));
+            double lo = Math.Max(add.Lo, _craterAll.Lo - jh), hi = Math.Min(add.Hi, _craterAll.Hi + jh);
+            if (lo <= hi) add = new Interval(lo, hi);
+            return Add(h, Pad(Scale(add, _deformation)));
         }
     }
 
@@ -469,16 +483,32 @@ namespace VolumetricAsteroids.Core.Pqs
             double a = Math.Acos(Math.Max(-1, Math.Min(1, Double3.Dot(c.Dir, _pos))));
             if (a - c.Angle > _inclusion) return h;
             Interval m = _height.All(0);
+            if (!c.All && c.Angle < 0.5)
+            {
+                // u, v are linear in the direction (a rotation, scaled): within the chord times that scale of the cone's own,
+                // plus single-precision rounding of the direction and the rotation
+                double qx = _qx, qy = _qy, qz = _qz, qw = _qw, n1 = qx * 2, n2 = qy * 2, n3 = qz * 2;
+                double n4 = qx * n1, n5 = qy * n2, n6 = qz * n3, n7 = qx * n2, n8 = qx * n3, n9 = qy * n3, n10 = qw * n1, n11 = qw * n2, n12 = qw * n3;
+                Double3 d = c.Dir;
+                double ax = 1 - (n5 + n6), ay = n7 - n12, az = n8 + n11, bx = n8 - n11, by = n9 + n10, bz = 1 - (n4 + n5);
+                double rx = ax * d.X + ay * d.Y + az * d.Z, rz = bx * d.X + by * d.Y + bz * d.Z;
+                double k = _sphereRadius / _radius * 0.5, gx = Math.Sqrt(ax * ax + ay * ay + az * az), gz = Math.Sqrt(bx * bx + by * by + bz * bz);
+                double du = ((c.Chord + 1e-6) * gx + 1e-5) * k + 1e-5, dv = ((c.Chord + 1e-6) * gz + 1e-5) * k + 1e-5;
+                double u0 = (rx * _sphereRadius / _radius + 1) * 0.5, v0 = (rz * _sphereRadius / _radius + 1) * 0.5;
+                double a0 = Math.Max(0, u0 - du), a1 = Math.Min(1, u0 + du), b0 = Math.Max(0, v0 - dv), b1 = Math.Min(1, v0 + dv);
+                if (a0 > a1 || b0 > b1) return h; // the cone is off the map: the mod leaves it
+                if (a1 - a0 < 0.5 && b1 - b0 < 0.5) m = _height.Range(a0, a1, b0, b1, 0);
+            }
             double lo = Math.Min(0, Math.Min(_deformity * m.Lo, _deformity * m.Hi)), hi = Math.Max(0, Math.Max(_deformity * m.Lo, _deformity * m.Hi));
             if (_tangent)
             {
                 double cosMin = Math.Cos(Math.Min(Math.PI / 2 * 0.999, _inclusion));
                 lo /= cosMin; hi /= cosMin;
                 Interval t = _absolute ? new Interval(_sphereRadius + _absoluteOffset + lo, _sphereRadius + _absoluteOffset + hi) : new Interval(lo, hi);
-                return Pad(Hull(h, t));
+                return PadAbs(Hull(h, t));
             }
-            if (_absolute) return Pad(Hull(h, new Interval(_sphereRadius + _absoluteOffset + lo, _sphereRadius + _absoluteOffset + hi)));
-            return Pad(new Interval(h.Lo + lo, h.Hi + hi));
+            if (_absolute) return PadAbs(Hull(h, new Interval(_sphereRadius + _absoluteOffset + lo, _sphereRadius + _absoluteOffset + hi)));
+            return PadAbs(new Interval(h.Lo + lo, h.Hi + hi));
         }
     }
 
@@ -502,28 +532,59 @@ namespace VolumetricAsteroids.Core.Pqs
             Interval c2h = new Interval((Smoothing.Lowest + 1) * 0.5, (Smoothing.Highest + 1) * 0.5);
             double pLo = ContinentalPersistance - SmoothingPersistance * Math.Max(c2h.Hi, c2h.Lo), pHi = ContinentalPersistance - SmoothingPersistance * Math.Min(c2h.Lo, c2h.Hi);
             if (!(Math.Min(pLo, pHi) > 0) || !(RuggednessPersistance > 0)) throw new NotSupportedException("persistence may turn negative");
-            // continental height before ocean / land: every term at its widest
-            Interval cont = new Interval((-K + 1) * 0.5, (K + 1) * 0.5);
-            Interval sv = new Interval((Sharpness.Lowest + 1) * 0.5, (Sharpness.Highest + 1) * 0.5);
+            _range = Range(new Interval(Smoothing.Lowest, Smoothing.Highest), new Interval(-K, K), new Interval(Sharpness.Lowest, Sharpness.Highest),
+                new Interval(SharpnessMap.Lowest, SharpnessMap.Highest), new Interval(-K, K));
+        }
+
+        /// <summary>The height this mod adds, from enclosures of its noises' values (the continental and ruggedness ones over
+        /// any persistence they may get): the generator's own steps on intervals.</summary>
+        private Interval Delta(Interval smoothing, Interval continental, Interval sharpness, Interval sharpnessMap)
+        {
+            Range(smoothing, continental, sharpness, sharpnessMap, new Interval(-1.05, 1.05), out Interval delta);
+            return delta;
+        }
+
+        private Interval Range(Interval smoothing, Interval continental, Interval sharpness, Interval sharpnessMap, Interval ruggedness) => Range(smoothing, continental, sharpness, sharpnessMap, ruggedness, out _);
+
+        private Interval Range(Interval smoothing, Interval continental, Interval sharpness, Interval sharpnessMap, Interval ruggedness, out Interval deltaOut)
+        {
+            Interval c2h = new Interval((smoothing.Lo + 1) * 0.5, (smoothing.Hi + 1) * 0.5);
+            Interval cont = new Interval((continental.Lo + 1) * 0.5, (continental.Hi + 1) * 0.5);
+            Interval sv = new Interval((sharpness.Lo + 1) * 0.5, (sharpness.Hi + 1) * 0.5);
             Interval lerpT = Add(c2h, sv); lerpT = new Interval(lerpT.Lo * 0.5, lerpT.Hi * 0.5);
             // Lerp(a, b, t) = b t + a (1 - t)
             Interval w = Add(Mul(new Interval(SharpnessDeformity * RidgeBalance, SharpnessDeformity * RidgeBalance), lerpT), Mul(new Interval(SharpnessDeformity, SharpnessDeformity), new Interval(1 - lerpT.Hi, 1 - lerpT.Lo)));
             sv = Mul(sv, w);
-            Interval smv = new Interval(0, SharpnessMapDeformity); if (SharpnessMapDeformity < 0) smv = new Interval(SharpnessMapDeformity, 0);
+            double m0 = Math.Max(RidgesMin, Math.Min(RidgesMax, (sharpnessMap.Lo + 1) * 0.5)), m1 = Math.Max(RidgesMin, Math.Min(RidgesMax, (sharpnessMap.Hi + 1) * 0.5));
+            Interval smv = RidgesMax > RidgesMin ? Scale(new Interval((m0 - RidgesMin) / (RidgesMax - RidgesMin), (m1 - RidgesMin) / (RidgesMax - RidgesMin)), SharpnessMapDeformity)
+                : Scale(new Interval(0, 1), SharpnessMapDeformity);
             sv = Add(sv, Mul(sv, smv));
             double cd = 1 + SharpnessDeformity * SharpnessMapDeformity;
             Interval ch = Scale(Add(cont, sv), 1 / cd);
             Interval delta = Scale(new Interval(ch.Lo - OceanLevel, ch.Hi - OceanLevel), 1 / (1 - OceanLevel));
+            deltaOut = delta;
+            bool wet = ch.Lo < OceanLevel, dry = ch.Hi >= OceanLevel;
             Interval ocean = OceanSnap ? new Interval(-OceanStep, -OceanStep) : new Interval(Math.Min(delta.Lo * OceanDepth, 0) - OceanStep, Math.Max(0, Math.Min(delta.Hi, 0) * OceanDepth) - OceanStep);
             Interval d = new Interval(Math.Max(0, delta.Lo), Math.Max(0, delta.Hi));
-            Interval rh = Mul(Mul(new Interval((-K + 1) * 0.5, (K + 1) * 0.5), d), d);
+            Interval rh = Mul(Mul(new Interval((ruggedness.Lo + 1) * 0.5, (ruggedness.Hi + 1) * 0.5), d), d);
             Interval land = Scale(Add(Scale(d, ContinentalDeformity), Scale(rh, RuggednessDeformity)), 1 / (ContinentalDeformity + RuggednessDeformity));
             // cubic Hermite 0 -> 1 with tangents: bound each basis over t in land
-            Interval t = land, t2 = Mul(t, t), t3 = Mul(t2, t);
-            Interval h01 = Add(Scale(t3, -2), Scale(t2, 3)), h10 = Add(Add(t3, Scale(t2, -2)), t), h11 = Add(t3, Scale(t2, -1));
-            Interval herm = Add(Add(h01, Scale(h10, ShapeStart)), Scale(h11, ShapeEnd));
-            Interval vh = Hull(ocean, herm);
-            _range = Pad(Scale(new Interval(vh.Lo - 1e-5, vh.Hi + 1e-5), Deformity));
+            // as one cubic: (s + e - 2) t^3 + (3 - 2 s - e) t^2 + s t, its extremes over t in land at the ends and where its slope is 0
+            Interval herm = Cubic(ShapeStart + ShapeEnd - 2, 3 - 2 * ShapeStart - ShapeEnd, ShapeStart, land);
+            Interval vh = wet && dry ? Hull(ocean, herm) : wet ? ocean : herm;
+            return Pad(Scale(new Interval(vh.Lo - 1e-5, vh.Hi + 1e-5), Deformity));
+        }
+
+        private static Interval Cubic(double a, double b, double c, Interval t)
+        {
+            double P(double x) => ((a * x + b) * x + c) * x;
+            double lo = Math.Min(P(t.Lo), P(t.Hi)), hi = Math.Max(P(t.Lo), P(t.Hi));
+            void Take(double x) { if (x > t.Lo && x < t.Hi) { double v = P(x); lo = Math.Min(lo, v); hi = Math.Max(hi, v); } }
+            double qa = 3 * a, qb = 2 * b;
+            if (Math.Abs(qa) < 1e-15) { if (Math.Abs(qb) > 1e-15) Take(-c / qb); }
+            else { double disc = qb * qb - 4 * qa * c; if (disc >= 0) { double r = Math.Sqrt(disc); Take((-qb + r) / (2 * qa)); Take((-qb - r) / (2 * qa)); } }
+            double m = 1e-12 * (1 + Math.Abs(lo) + Math.Abs(hi)) * (1 + Math.Abs(a) + Math.Abs(b) + Math.Abs(c)) * (1 + Math.Abs(t.Lo) + Math.Abs(t.Hi)) * (1 + Math.Abs(t.Lo) + Math.Abs(t.Hi));
+            return new Interval(lo - m, hi + m);
         }
 
         public override int SlotCount => 1;
@@ -597,7 +658,22 @@ namespace VolumetricAsteroids.Core.Pqs
             r = Lerp(BaseColor[p], NoiseColor[p], t); g = Lerp(BaseColor[p + 1], NoiseColor[p + 1], t); b = Lerp(BaseColor[p + 2], NoiseColor[p + 2], t); a = Lerp(BaseColor[p + 3], NoiseColor[p + 3], t);
         }
 
-        public override Interval Bound(PqsCone c, Interval h) => Add(h, _range);
+        public override Interval Bound(PqsCone c, Interval h)
+        {
+            if (c.All) return Add(h, _range);
+            Double3 p = c.Dir; double k = c.Chord;
+            Interval sm = Smoothing.Near(p, k);
+            Interval c2h = new Interval((sm.Lo + 1) * 0.5, (sm.Hi + 1) * 0.5);
+            // persistence = continental - smoothing persistence * c2h (Setup made sure it stays above 0)
+            Interval pers = new Interval(ContinentalPersistance - SmoothingPersistance * (SmoothingPersistance >= 0 ? c2h.Hi : c2h.Lo), ContinentalPersistance - SmoothingPersistance * (SmoothingPersistance >= 0 ? c2h.Lo : c2h.Hi));
+            Interval cont = Continental.Near(p, k, pers), sharp = Sharpness.Near(p, k), map = SharpnessMap.Near(p, k);
+            // ruggedness persistence = its own times delta, delta >= 0 where it is used: from the land delta this cone can reach
+            Interval dl = Delta(sm, cont, sharp, map);
+            Interval rug = Ruggedness.Near(p, k, new Interval(RuggednessPersistance * Math.Max(0, dl.Lo), RuggednessPersistance * Math.Max(0, dl.Hi)));
+            Interval r = Range(sm, cont, sharp, map, rug);
+            double lo = Math.Max(r.Lo, _range.Lo), hi = Math.Min(r.Hi, _range.Hi);
+            return Add(h, lo <= hi ? new Interval(lo, hi) : r);
+        }
     }
 
     /// <summary>One of PQSLandControl's land classes: its weights by height, latitude and longitude, coverage noise, colours.</summary>
@@ -717,6 +793,80 @@ namespace VolumetricAsteroids.Core.Pqs
 
         public override Interval Bound(PqsCone c, Interval h)
         {
+            Interval g = Global(h);
+            if (!_altersHeight || c.All) return g;
+            Interval l = Local(c, h);
+            double lo = Math.Max(l.Lo, g.Lo), hi = Math.Min(l.Hi, g.Hi);
+            return lo <= hi ? new Interval(lo, hi) : g;
+        }
+
+        /// <summary>For tests: each class's real-height changes.</summary>
+        public string Describe() { var b = new System.Text.StringBuilder(); foreach (var c in _lc) b.Append(" min " + c.MinimumRealHeight + " alter " + c.AlterRealHeight + ";"); return b.ToString(); }
+
+        /// <summary>The trapezoid weight over an interval: each linear piece at the ends of its part inside (one-sided limits too).</summary>
+        private static Interval LerpRange(double[] r, Interval p)
+        {
+            double lo = double.MaxValue, hi = double.MinValue;
+            void Take(double v) { if (v < lo) lo = v; if (v > hi) hi = v; }
+            void Piece(double d0, double d1, Func<double, double> f) { double a = Math.Max(p.Lo, d0), b = Math.Min(p.Hi, d1); if (a <= b) { Take(f(a)); Take(f(b)); } }
+            Piece(double.NegativeInfinity, r[0], x => 0); Piece(r[3], double.PositiveInfinity, x => 0);
+            Piece(r[0], r[1], x => (x - r[0]) * r[4]); Piece(r[1], r[2], x => 1); Piece(r[2], r[3], x => 1 - (x - r[2]) * r[5]);
+            if (lo > hi) return new Interval(0, 0);
+            double m = 1e-9 * (1 + Math.Abs(lo) + Math.Abs(hi));
+            return new Interval(lo - m, hi + m);
+        }
+
+        /// <summary>The class weights' steps on intervals over the cone, normalised as shares, then the height changes in order.</summary>
+        private Interval Local(PqsCone c, Interval h)
+        {
+            c.MapBox(out double u0, out double u1, out double v0, out double v1);
+            Double3 d = c.Dir; double k = c.Chord;
+            Interval vh = _useHeightMap ? _heightMap.Range(u0, u1, v0, v1) : Scale(new Interval(h.Lo - _sphere.Radius, h.Hi - _sphere.Radius), 1.0 / _vHeightMax);
+            vh = Add(vh, Scale(_alt.Near(d, k), _altBlend));
+            vh = new Interval(Math.Min(1, vh.Lo), Math.Min(1, vh.Hi));
+            Interval vlat = Clamp(Add(new Interval(Math.Max(0, v0), Math.Min(1, v1)), Scale(_lat.Near(d, k), _latBlend)), 0, 1);
+            Interval u = (u1 - u0 < 0.5 && u0 >= -0.25 && u1 <= 0.75) ? new Interval(u0, u1) : new Interval(-0.25, 0.75);
+            if (_wrapLongitude && u.Lo < 0) u = u.Hi < 0 ? new Interval(u.Lo + 1, u.Hi + 1) : new Interval(0, 1);
+            Interval vlon = Clamp(Add(u, Scale(_lon.Near(d, k), _lonBlend)), 0, 1);
+            int n = _lc.Length;
+            var dl = new double[n]; var dh = new double[n];
+            for (int i = 0; i < n; i++)
+            {
+                PqsLandClass lc = _lc[i];
+                Interval a = LerpRange(lc.Alt, vh), la = LerpRange(lc.Lat, vlat), lo = LerpRange(lc.Lon, vlon);
+                if (lc.LatitudeDouble) { Interval l2 = LerpRange(lc.LatDouble, vlat); la = new Interval(Math.Max(la.Lo, l2.Lo), Math.Max(la.Hi, l2.Hi)); }
+                Interval del = Mul(Mul(a, la), lo);
+                Interval cov = _lc[i].Coverage.Near(d, k);
+                double dt = lc.CoverageBlend;
+                Interval f = new Interval((cov.Lo + 1) * 0.5 * dt + (1 - dt), (cov.Hi + 1) * 0.5 * dt + (1 - dt));
+                if (dt < 0) f = new Interval(f.Hi, f.Lo);
+                del = Mul(del, f);
+                if (del.Lo < -1e-6) return Global(h); // shares of possibly negative weights: no local bound
+                dl[i] = Math.Max(0, del.Lo); dh[i] = del.Hi;
+            }
+            double sumL = 0, sumH = 0;
+            for (int i = 0; i < n; i++) { sumL += dl[i]; sumH += dh[i]; }
+            Interval r = h;
+            for (int i = 0; i < n; i++)
+            {
+                if (!(dh[i] > 0)) continue;
+                double restL = sumL - dl[i], restH = sumH - dh[i];
+                double sLo = dl[i] + restH > 0 ? dl[i] / (dl[i] + restH) : 0, sHi = dh[i] + restL > 0 ? dh[i] / (dh[i] + restL) : 1;
+                sLo = Math.Max(0, sLo - 1e-9); sHi = Math.Min(1, sHi + 1e-9);
+                PqsLandClass lc = _lc[i];
+                if (lc.MinimumRealHeight != 0 && r.Lo - _sphere.Radius < lc.MinimumRealHeight)
+                {
+                    Interval reset = Add(new Interval(_sphere.Radius, _sphere.Radius), Scale(new Interval(sLo, sHi), lc.MinimumRealHeight));
+                    // certainly present and certainly below: certainly reset
+                    r = dl[i] > 0 && r.Hi - _sphere.Radius < lc.MinimumRealHeight ? reset : Hull(r, reset);
+                }
+                r = Add(r, Hull(Scale(new Interval(sLo, sHi), lc.AlterRealHeight), new Interval(0, 0)));
+            }
+            return PadAbs(r);
+        }
+
+        private Interval Global(Interval h)
+        {
             if (!_altersHeight) return h;
             // weights are shares of one: at most the sum of positive changes is added, the negative ones taken
             double up = 0, down = 0, floor = double.MaxValue, ceil = double.MinValue;
@@ -727,7 +877,7 @@ namespace VolumetricAsteroids.Core.Pqs
             }
             Interval r = h;
             if (floor != double.MaxValue) r = Hull(r, new Interval(floor, ceil));
-            return Pad(new Interval(r.Lo + down, r.Hi + up));
+            return PadAbs(new Interval(r.Lo + down, r.Hi + up));
         }
     }
 

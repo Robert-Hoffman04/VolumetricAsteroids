@@ -219,6 +219,22 @@ namespace VolumetricAsteroids.Core.Pqs
                         if (v > hi) hi = v;
                     }
                 if (py1 >= Height - 1) { lo = Math.Min(lo, _row0Min[channel]); hi = Math.Max(hi, _row0Max[channel]); }
+                else if (px1 - px0 <= 8 && py1 - py0 <= 8)
+                {
+                    // bilinear blending changes by at most the largest step between neighbouring pixels per pixel moved, along
+                    // each axis: from the value at the box's centre
+                    double gx = 0, gy = 0;
+                    for (int y = py0; y <= py1; y++)
+                        for (int x = px0; x <= px1; x++)
+                        {
+                            float v = _px[(y * Width + ((x % Width) + Width) % Width) * Channels + channel];
+                            if (x < px1) gx = Math.Max(gx, Math.Abs(_px[(y * Width + (((x + 1) % Width) + Width) % Width) * Channels + channel] - v));
+                            if (y < py1) gy = Math.Max(gy, Math.Abs(_px[((y + 1) * Width + ((x % Width) + Width) % Width) * Channels + channel] - v));
+                        }
+                    double c = Sample((u0 + u1) * 0.5, (v0 + v1) * 0.5, channel);
+                    double r = gx * Width * (u1 - u0) * 0.5 + gy * Height * (v1 - v0) * 0.5 + 1e-5 * (Math.Abs(lo) + Math.Abs(hi) + 1e-3);
+                    return new Interval(Math.Max(lo, c - r), Math.Min(hi, c + r));
+                }
                 return new Interval(lo, hi);
             }
             int ty0 = py0 / Tile, ty1 = py1 / Tile;

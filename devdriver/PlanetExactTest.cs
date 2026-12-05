@@ -114,7 +114,7 @@ namespace VolumetricAsteroidsDev
             else { Vector3d sun = (FlattenSun(b)); spot = sun; }
             Vector3 lp = pqs.transform.InverseTransformDirection(new Vector3((float)spot.x, (float)spot.y, (float)spot.z));
             Double3 here = new Double3(lp.x, lp.y, lp.z).Normalized;
-            Double3 e1 = Double3.Cross(here, new Double3(0.6, 0.8, 0)).Normalized, e2 = Double3.Cross(here, e1);
+            Double3 e1 = Double3.Cross(here, new Double3(0.6, 0.8, 0)).Normalized, e2 = Double3.Cross(here, e1), f1x = e1, f2x = e2;
             foreach (var (label, n, span) in new[] { ("random", 10000, -1.0), ("near", 2000, 2000.0) })
             {
                 double hw = 0, cw = 0, uvw = 0, sum = 0; Double3 worstDir = default, worstC = default; int bad = 0; float[] ca = null, co = null;
@@ -145,22 +145,81 @@ namespace VolumetricAsteroidsDev
                 Check(hw <= 0.001, b.bodyName + " " + label + ": heights within 1 mm of PQS");
                 Check(cw <= 1e-5f && uvw <= 1e-5f, b.bodyName + " " + label + ": colour and uv within 1e-5 of PQS");
             }
-            // bounds: every sampled height inside the bound of a cone around it
+            // bounds: every sampled height inside the bound of a cone around it, over many cones at several sizes; and how tight
             int outside = 0;
-            for (int i = 0; i < 300; i++)
+            var tight = new List<string>();
+            foreach (double ang in new[] { 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 1e-1 })
             {
-                Double3 c = new Double3(Gauss(rng), Gauss(rng), Gauss(rng)).Normalized;
-                double ang = Math.Pow(10, -6 + rng.NextDouble() * 6);
-                Interval iv = stack.Bound(new PqsCone(c, ang));
-                for (int k = 0; k < 10; k++)
+                double width = 0, range = 0;
+                for (int i = 0; i < 150; i++)
                 {
-                    Double3 d = (c + new Double3(Gauss(rng), Gauss(rng), Gauss(rng)) * (ang * 0.5)).Normalized;
-                    if (Math.Acos(Math.Min(1, Double3.Dot(c, d))) > ang) continue;
-                    double h = stack.Height(d);
-                    if (h < iv.Lo - 1e-6 || h > iv.Hi + 1e-6) outside++;
+                    Double3 c = new Double3(Gauss(rng), Gauss(rng), Gauss(rng)).Normalized;
+                    Interval iv = stack.Bound(new PqsCone(c, ang));
+                    Double3 f1 = Double3.Cross(c, new Double3(0.6, 0.8, 0)).Normalized, f2 = Double3.Cross(c, f1);
+                    double lo = double.MaxValue, hi = double.MinValue;
+                    for (int k = 0; k < 24; k++)
+                    {
+                        double aa = Math.Sqrt(rng.NextDouble()) * ang * 0.999, t = rng.NextDouble() * 2 * Math.PI;
+                        Double3 d = (c * Math.Cos(aa) + (f1 * Math.Cos(t) + f2 * Math.Sin(t)) * Math.Sin(aa)).Normalized;
+                        double h = stack.Height(d);
+                        lo = Math.Min(lo, h); hi = Math.Max(hi, h);
+                        if (h < iv.Lo - 1e-6 || h > iv.Hi + 1e-6) outside++;
+                    }
+                    width += iv.Hi - iv.Lo; range += hi - lo;
                 }
+                tight.Add(ang.ToString("G1") + ":" + (width / Math.Max(1e-9, range)).ToString("G3"));
             }
-            Check(outside == 0, b.bodyName + ": heights inside their cone bounds (" + outside + " outside); body " + S(Math.Round(stack.Min)) + " to " + S(Math.Round(stack.Max)) + " m");
+            // the ball bound the surface uses: densities at points of balls near the ground inside it
+            int nearOut = 0, empty = 0, rejected = 0;
+            for (int i = 0; i < 150; i++)
+            {
+                Double3 dir = new Double3(Gauss(rng), Gauss(rng), Gauss(rng)).Normalized;
+                double r = Math.Pow(10, rng.NextDouble() * 3);
+                Double3 c = dir * (stack.Height(dir) + (rng.NextDouble() * 2 - 1) * 3 * r);
+                Interval nb = PlanetNear.Bound(stack, c, r, 1 / 63.5);
+                bool pos = false, neg = false;
+                for (int k = 0; k < 40; k++)
+                {
+                    var oo = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1);
+                    if (oo.Length > 1) continue;
+                    Double3 p = c + oo * r; double v = stack.Height(p) - p.Length;
+                    pos |= v > 0; neg |= v < 0;
+                    if (v < nb.Lo - 1e-6 || v > nb.Hi + 1e-6) nearOut++;
+                }
+                if (!(pos && neg)) { empty++; if (!(nb.Lo <= 1 / 63.5 && nb.Hi >= -1 / 63.5)) rejected++; }
+            }
+            // per-sample cost, per height mod, over directions near one spot (as a node's samples are)
+            {
+                PqsVertex pv = stack.NewVertex();
+                int n = 20000; var dirs = new Double3[n];
+                for (int i = 0; i < n; i++) dirs[i] = (here + f1x * (rng.NextDouble() * 1e-3) + f2x * (rng.NextDouble() * 1e-3)).Normalized;
+                var mods = stack.HeightMods; var ticks = new long[mods.Count + 1];
+                var sw = new System.Diagnostics.Stopwatch();
+                for (int i = 0; i < n; i++)
+                {
+                    sw.Restart(); stack.Begin(pv, dirs[i]); ticks[mods.Count] += sw.ElapsedTicks;
+                    for (int k = 0; k < mods.Count; k++) { sw.Restart(); mods[k].Height(pv); ticks[k] += sw.ElapsedTicks; }
+                }
+                var all = System.Diagnostics.Stopwatch.StartNew();
+                var blk = new SampleBlock();
+                blk.SetPoints(n, here * b.Radius, 1e-3 * b.Radius);
+                for (int i = 0; i < n; i++) { blk.X[i] = dirs[i].X * b.Radius; blk.Y[i] = dirs[i].Y * b.Radius; blk.Z[i] = dirs[i].Z * b.Radius; blk.D[i] = double.NegativeInfinity; }
+                all.Restart(); stack.Densities(blk); double us = all.Elapsed.TotalMilliseconds * 1000 / n;
+                double per(long t) => t * 1e6 / System.Diagnostics.Stopwatch.Frequency / n;
+                Trace(b.bodyName + " per sample " + us.ToString("F2") + " us (density); start " + per(ticks[mods.Count]).ToString("F2") + ", " + string.Join(", ", mods.Select((m, k) => m.Name + " " + per(ticks[k]).ToString("F2")).ToArray()));
+            }
+            {
+                var w = new List<string>();
+                foreach (double ang in new[] { 1e-6, 1e-4 })
+                {
+                    Interval hh = new Interval(stack.Sphere.Radius, stack.Sphere.Radius);
+                    foreach (PqsMod m in stack.Mods) if (m.ChangesHeight) { Interval nx = m.Bound(new PqsCone(here, ang), hh); w.Add(ang.ToString("G1") + " " + m.Name + " " + ((nx.Hi - nx.Lo) - (hh.Hi - hh.Lo)).ToString("G3")); hh = nx; }
+                }
+                Trace(b.bodyName + " width added per mod near the spot: " + string.Join(", ", w.ToArray()));
+                foreach (PqsMod m in stack.Mods) if (m is PqsLandControl lcm && m.ChangesHeight) Trace(b.bodyName + " land classes:" + lcm.Describe());
+            }
+            Trace(b.bodyName + " bound tightness (cone angle: bound width / sampled range) " + string.Join(" ", tight.ToArray()) + "; balls: " + rejected + " of " + empty + " sampled-empty rejected");
+            Check(outside == 0 && nearOut == 0, b.bodyName + ": heights inside their cone bounds (" + outside + " outside) and ball bounds (" + nearOut + " outside); body " + S(Math.Round(stack.Min)) + " to " + S(Math.Round(stack.Max)) + " m");
         }
 
         private static Vector3d FlattenSun(CelestialBody b)

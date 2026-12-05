@@ -111,4 +111,142 @@ public class PlanetTests
         Assert.Null(PlanetShape.Fits(600000, 1));
         Assert.NotNull(PlanetShape.Fits(7e7, 1));
     }
+
+    private static void NearHolds(PqsNoise n, string name)
+    {
+        var rng = new Random(name.GetHashCode());
+        double worst = 0;
+        for (int i = 0; i < 1500; i++)
+        {
+            Double3 p = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1).Normalized;
+            double dist = Math.Pow(10, -7 + rng.NextDouble() * 6.5);
+            Interval b = n.Near(p, dist);
+            for (int k = 0; k < 20; k++)
+            {
+                var o = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1);
+                if (o.Length > 1) continue;
+                Double3 q = p + o * dist;
+                double v = n.Value(q);
+                worst = Math.Max(worst, Math.Max(b.Lo - v, v - b.Hi));
+                Assert.True(v >= b.Lo && v <= b.Hi, name + ": value " + v + " outside " + b.Lo + ".." + b.Hi + " at distance " + dist);
+            }
+        }
+    }
+
+    [Fact]
+    public void NoiseNearHolds()
+    {
+        double[] vec = Vectors();
+        NearHolds(new PqsSimplex(Perm(4), 8, 0.6, 30), "simplex");
+        NearHolds(new PqsPerlin(vec, 300, 2.1, 0.5, 6, 3, PqsNoiseQuality.High), "perlin");
+        NearHolds(new PqsBillow(vec, 100, 2, 0.45, 5, 8, PqsNoiseQuality.Standard), "billow");
+        NearHolds(new PqsRidged(vec, 50, 2.2, 6, 5, PqsNoiseQuality.Low, Weights(2.2)), "ridged");
+        NearHolds(new PqsVoronoi(40, 0.8, 7, true), "voronoi distance");
+        NearHolds(new PqsVoronoi(40, 1.3, 9, false), "voronoi cells");
+    }
+
+    [Fact]
+    public void NoiseNearIsTight()
+    {
+        // for a small ball, the enclosure is a small part of the full range
+        var n = new PqsVoronoi(40, 0.8, 7, true);
+        Interval b = n.Near(new Double3(0.3, 0.4, 0.5).Normalized, 1e-4);
+        Assert.True(b.Hi - b.Lo < 0.05 * (n.Highest - n.Lowest), "voronoi " + (b.Hi - b.Lo));
+        var r = new PqsRidged(Vectors(), 50, 2.2, 6, 5, PqsNoiseQuality.Low, Weights(2.2));
+        b = r.Near(new Double3(0.3, 0.4, 0.5).Normalized, 1e-5);
+        Assert.True(b.Hi - b.Lo < 0.05 * (r.Highest - r.Lowest), "ridged " + (b.Hi - b.Lo));
+    }
+
+    private static PqsStack CraterStack()
+    {
+        var sphere = new PqsSphere { Radius = R, RadiusMin = R - 3000, RadiusMax = R + 7000, RadiusDelta = 10000, MapCoords = true };
+        var crater = new PqsCurve(new[] { -0.9f, -0.4f, 0.2f, 1f }, new[] { -0.6f, -0.2f, 0.4f, 0f }, new[] { 0f, 1.5f, 0f, -0.5f }, new[] { 0f, 1.5f, 0f, -0.5f });
+        var jit = new PqsCurve(new[] { -1f, 0f, 1f }, new[] { 0.2f, 1f, 0.1f }, new[] { 0f, 0f, 0f }, new[] { 0f, 0f, 0f });
+        var vp = new PqsVertexPlanet
+        {
+            Continental = new PqsSimplex(Perm(11), 6, 0.6, 2), Ruggedness = new PqsSimplex(Perm(12), 4, 0.5, 12), Smoothing = new PqsSimplex(Perm(13), 3, 0.5, 3),
+            SharpnessMap = new PqsSimplex(Perm(14), 3, 0.5, 4), TerrainType = new PqsSimplex(Perm(15), 3, 0.5, 4),
+            Sharpness = new PqsRidged(Vectors(), 8, 2, 4, 3, PqsNoiseQuality.Standard, Weights(2)),
+            ContinentalPersistance = 0.6, ContinentalDeformity = 1, RuggednessPersistance = 0.5, RuggednessDeformity = 1, SmoothingPersistance = 0.2,
+            SharpnessDeformity = 0.6, SharpnessMapDeformity = 0.4, TerrainTypeDeformity = 0.5, Deformity = 5000, ColorDeformity = 5000, OceanLevel = 0.4,
+            OceanStep = 0.05, OceanDepth = 0.3, ShapeStart = 0.5, ShapeEnd = 0.5, RidgesMin = 0.2, RidgesMax = 0.8, RidgeBalance = 0.4, Radius = R,
+            FractalStart = new double[0], FractalEnd = new double[0], NoiseAmount = new double[0], LerpToNext = new bool[0], BaseColor = new float[0], NoiseColor = new float[0], ColorNoise = new PqsSimplex[0],
+        };
+        vp.Setup();
+        var mods = new List<PqsMod>
+        {
+            vp,
+            new PqsVoronoiCraters(new PqsVoronoi(30, 0.3, 4, true), new PqsSimplex(Perm(5), 4, 0.5, 60), crater, jit, 900, 0.3f, 0.5f, 1f, 0f, 1f, false,
+                new[] { 0f, 1f }, new[] { 1f, 1f, 1f, 0f, 0f, 0f }, new[] { 0f, 1f }, new[] { 1f, 1f }, false),
+            new PqsVertexVoronoi(new PqsVoronoi(120, 0.5, 9, true), 40),
+            new PqsHeightNoise(new PqsBillow(Vectors(), 80, 2, 0.5, 4, 2, PqsNoiseQuality.Standard), 60),
+        };
+        return new PqsStack(sphere, mods);
+    }
+
+    [Fact]
+    public void LocalBoundsHoldOnCones()
+    {
+        foreach (PqsStack st in new[] { S, CraterStack() })
+        {
+            var rng = new Random(9);
+            int outside = 0; double width = 0, range = 0;
+            for (int i = 0; i < 1500; i++)
+            {
+                Double3 c = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1).Normalized;
+                double ang = Math.Pow(10, -7 + rng.NextDouble() * 6);
+                Interval iv = st.Bound(new PqsCone(c, ang));
+                double lo = double.MaxValue, hi = double.MinValue;
+                Double3 e1 = Double3.Cross(c, new Double3(0.6, 0.8, 0)).Normalized, e2 = Double3.Cross(c, e1);
+                for (int k = 0; k < 30; k++)
+                {
+                    double a = rng.NextDouble() * ang * 0.999, t = rng.NextDouble() * 2 * Math.PI;
+                    Double3 d = (c * Math.Cos(a) + (e1 * Math.Cos(t) + e2 * Math.Sin(t)) * Math.Sin(a)).Normalized;
+                    double h = st.Height(d);
+                    lo = Math.Min(lo, h); hi = Math.Max(hi, h);
+                    if (h < iv.Lo - 1e-6 || h > iv.Hi + 1e-6) outside++;
+                }
+                width += iv.Hi - iv.Lo; range += hi - lo;
+            }
+            System.Console.WriteLine("cones: bound width / sampled range " + (width / Math.Max(1e-9, range)));
+            foreach (double ang in new[] { 1e-6, 1e-5, 1e-4, 1e-3 })
+                foreach (PqsMod m in st.Mods)
+                {
+                    Interval one = m.Bound(new PqsCone(new Double3(0.3, 0.4, 0.5).Normalized, ang), new Interval(R, R));
+                    System.Console.WriteLine("  " + ang + " " + m.Name + " adds " + (one.Hi - one.Lo));
+                }
+            Assert.Equal(0, outside);
+        }
+    }
+
+    [Fact]
+    public void PlanetNearHoldsAndRejects()
+    {
+        foreach (PqsStack st in new[] { S, CraterStack() })
+        {
+            var rng = new Random(4);
+            int outside = 0, empty = 0, rejected = 0;
+            long cones = PlanetNear.Cones;
+            for (int i = 0; i < 600; i++)
+            {
+                Double3 dir = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1).Normalized;
+                double r = Math.Pow(10, 0.5 + rng.NextDouble() * 2.5);
+                Double3 c = dir * (st.Height(dir) + (rng.NextDouble() * 2 - 1) * 4 * r);
+                Interval b = PlanetNear.Bound(st, c, r, 0.01);
+                bool pos = false, neg = false;
+                for (int k = 0; k < 200; k++)
+                {
+                    var o = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1);
+                    if (o.Length > 1) continue;
+                    Double3 p = c + o * r;
+                    double v = st.Height(p) - p.Length;
+                    pos |= v > 0; neg |= v < 0;
+                    if (v < b.Lo - 1e-6 || v > b.Hi + 1e-6) outside++;
+                }
+                if (!(pos && neg)) { empty++; if (!(b.Lo <= 0.01 && b.Hi >= -0.01)) rejected++; }
+            }
+            System.Console.WriteLine("near: " + rejected + " of " + empty + " sampled-empty balls rejected, " + (PlanetNear.Cones - cones) / 600.0 + " cones a ball");
+            Assert.Equal(0, outside);
+        }
+    }
 }
