@@ -20,6 +20,20 @@ namespace VolumetricAsteroids.Core
         /// <summary>Edge of a voxel in metres; fixed for the asteroid's life.</summary>
         public double VoxelSize { get; }
 
+        /// <summary>A tighter enclosure of the density within a ball than the shape's own bound, if the shape has one (a planet: its
+        /// height at the ball's direction and a largest slope). Only ever narrows <see cref="Bound"/>.</summary>
+        public Func<Double3, double, Interval> Near;
+
+        /// <summary>The shape's bound of the density within a ball, narrowed by <see cref="Near"/>.</summary>
+        public Interval Bound(Double3 c, double r)
+        {
+            Interval b = Shape.Bound(c, r);
+            if (Near == null) return b;
+            Interval e = Near(c, r);
+            double lo = Math.Max(b.Lo, e.Lo), hi = Math.Min(b.Hi, e.Hi);
+            return lo <= hi ? new Interval(lo, hi) : b;
+        }
+
         /// <summary>All edits so far; setting it back to an earlier value undoes exactly what was dug since.</summary>
         public EditTree Edits { get => _edits; set => _edits = value ?? EditTree.Empty; }
 
@@ -93,7 +107,7 @@ namespace VolumetricAsteroids.Core
             double size = ChunkSize * (1 << level), half = size * 0.5, q = VoxelSize / PerVoxel;
             var center = new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half);
             // samples from -1 to 16 reach one voxel beyond a chunk
-            Interval b = Shape.Bound(center, (half + (level == 0 ? VoxelSize : VoxelSize * (2 << level))) * 1.7320508075688772 * 1.000001);
+            Interval b = Bound(center, (half + (level == 0 ? VoxelSize : VoxelSize * (2 << level))) * 1.7320508075688772 * 1.000001);
             return b.Lo <= q && b.Hi >= -q;
         }
 

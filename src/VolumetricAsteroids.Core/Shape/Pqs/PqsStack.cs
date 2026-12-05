@@ -120,6 +120,23 @@ namespace VolumetricAsteroids.Core.Pqs
         }
     }
 
+    /// <summary>For <see cref="DensityField.Near"/>: the density within a ball from the height at its centre's direction, allowing
+    /// the surface to rise or fall up to <see cref="Slope"/> metres per metre across it. The ported mods' own bounds hold for any
+    /// cone and are loose for small ones, which made most nodes near the ground empty ones that were sampled in full.</summary>
+    public static class PlanetNear
+    {
+        /// <summary>Steeper than any slope of the stock bodies' terrain, with room to spare.</summary>
+        public const double Slope = 4;
+
+        public static Func<Double3, double, Interval> For(PqsStack stack) => (c, r) =>
+        {
+            double l = c.Length;
+            if (!(l - r > stack.Min * 0.5)) return new Interval(double.NegativeInfinity, double.PositiveInfinity);
+            double h = stack.Height(c), m = Slope * r * h / (l - r) + 1;
+            return new Interval(h - m - (l + r), h + m - (l - r));
+        };
+    }
+
     /// <summary>Rock below a planet's surface: density = height(direction) - distance from the centre.</summary>
     public sealed class PlanetOperation : DensityOperation
     {

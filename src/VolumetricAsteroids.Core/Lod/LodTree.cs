@@ -36,6 +36,8 @@ namespace VolumetricAsteroids.Core
         private readonly Double3[] _eyes;
 
         public int MaxLevel { get; }
+        /// <summary>The finest level drawn: nodes of this level are never split. 0 for full detail.</summary>
+        public int Floor { get; set; }
 
         /// <param name="extent">Distance from the centre that the rock stays within.</param>
         /// <param name="factor">A node is split nearer than this many times its own size. At least 2.</param>
@@ -59,7 +61,7 @@ namespace VolumetricAsteroids.Core
         /// <summary>Whether the node's half-size children are drawn instead, if it is reached at all.</summary>
         public bool Splits(int level, ChunkCoord c)
         {
-            if (level == 0) return false;
+            if (level <= Floor) return false;
             if (level > MaxLevel) return true;
             double s = Size(level), reach = s * _factor;
             foreach (Double3 e in _eyes)

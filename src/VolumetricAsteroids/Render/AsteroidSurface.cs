@@ -57,6 +57,8 @@ namespace VolumetricAsteroids
             public readonly ChangedChunks Changed = new ChangedChunks(); // written before Listed is set
             public AsteroidCollision.Batch Batch;
             public Stopwatch Age;
+            public int Floor;
+            public long MakeTicks; public int Empty; public double ListMs; // for the build log
         }
 
         [ThreadStatic] private static LodMesher _mesher;
@@ -510,8 +512,12 @@ namespace VolumetricAsteroids
             return false;
         }
 
+        /// <summary>The finest level of the first build: a coarse surface to the horizon is up fast, finer ones follow at once.</summary>
+        public int FirstFloor;
+
         private void Begin(Double3[] eyes)
         {
+            int floor = Ready ? 0 : FirstFloor;
             var r = new Request { Eyes = eyes, Digs = _digs.ToArray(), Age = Stopwatch.StartNew() };
             _digs.Clear();
             _request = r; _eyes = eyes;
@@ -536,7 +542,10 @@ namespace VolumetricAsteroids
                     if (r.After != r.Before) Measure?.Invoke(r.After);
                     // a node also reads samples of those touching it
                     if (!changed.IsEmpty) have.RemoveWhere(k => changed.Touches(k.Level, k.Coord));
-                    var wanted = new HashSet<LodKey>(new LodTree(surface.Field, extent, factor, eyes).Select());
+                    var lw = Stopwatch.StartNew();
+                    var wanted = new HashSet<LodKey>(new LodTree(surface.Field, extent, factor, eyes) { Floor = floor }.Select());
+                    r.Floor = floor;
+                    r.ListMs = lw.Elapsed.TotalMilliseconds;
                     var missing = new List<LodKey>();
                     foreach (LodKey k in wanted) if (!have.Contains(k)) missing.Add(k);
                     r.Wanted = wanted; r.Missing = missing.Count; r.Listed = true;
@@ -559,7 +568,11 @@ namespace VolumetricAsteroids
             try
             {
                 if (_mesher == null) _mesher = new LodMesher();
-                r.Done.Enqueue(Convert(_mesher.Build(surface, k), cut, paint) ?? new Made { Key = k });
+                long t0 = Stopwatch.GetTimestamp();
+                Made made = Convert(_mesher.Build(surface, k), cut, paint);
+                System.Threading.Interlocked.Add(ref r.MakeTicks, Stopwatch.GetTimestamp() - t0);
+                if (made == null) System.Threading.Interlocked.Increment(ref r.Empty);
+                r.Done.Enqueue(made ?? new Made { Key = k });
             }
             catch (Exception e) { r.Error = e; }
         }
@@ -719,12 +732,21 @@ namespace VolumetricAsteroids
             if (r.After != r.Before) Dug?.Invoke(r.After);
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
+            if (r.Floor > 0) _eyes = null; // the full detail next
             if (changed && _part != null)
             {
                 _part.RefreshHighlighter(); // its outline covers whichever renderers exist
                 Unshare();
             }
             LastBuildMs = r.Age.Elapsed.TotalMilliseconds;
+            if (_part == null && (first || LastBuildMs > 3000))
+            {
+                var levels = new SortedDictionary<int, int>();
+                foreach (LodKey k in r.Wanted) { levels.TryGetValue(k.Level, out int c); levels[k.Level] = c + 1; }
+                Debug.Log("[VolumetricAsteroids] surface build " + LastBuildMs.ToString("F0") + " ms: " + r.Wanted.Count + " nodes wanted, " + r.Missing + " made, " + r.Empty + " empty, listing "
+                    + r.ListMs.ToString("F0") + " ms, meshing " + (r.MakeTicks * 1000.0 / Stopwatch.Frequency).ToString("F0") + " ms over all workers, " + r.Eyes.Length + " eyes, finest level " + r.Floor + "; per level "
+                    + string.Join(" ", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(levels, x => x.Key + ":" + x.Value))));
+            }
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
             if (r.Digs.Length > 0) { Digs += r.Digs.Length; LastDigMs = LastBuildMs; WorstDigSwapMs = Math.Max(WorstDigSwapMs, LastSwapMs); }
             Swapped?.Invoke();

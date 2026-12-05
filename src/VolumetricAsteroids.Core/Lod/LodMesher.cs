@@ -94,7 +94,7 @@ namespace VolumetricAsteroids.Core
                     {
                         var c = new Double3(((double)key.Coord.X * N + _first) * voxel + (x + 0.5) * part, ((double)key.Coord.Y * N + _first) * voxel + (y + 0.5) * part, ((double)key.Coord.Z * N + _first) * voxel + (z + 0.5) * part);
                         // reaches one cell into the next part, so that every cell's corners are within one part
-                        Interval i = _field.Shape.Bound(c, (part * 0.5 + voxel) * 1.7320508075688772 * 1.000001);
+                        Interval i = _field.Bound(c, (part * 0.5 + voxel) * 1.7320508075688772 * 1.000001);
                         if (i.Lo <= q && i.Hi >= -q) return true;
                     }
             return false;
