@@ -106,8 +106,9 @@ namespace VolumetricAsteroidsDev
         {
             v = v ?? FlightGlobals.ActiveVessel;
             double lo = double.MaxValue, hi = double.MinValue, fastest = 0;
-            Vector3d start = v.mainBody.GetRelSurfacePosition(v.latitude, v.longitude, 0);
-            Vector3 fixedStart = v.mainBody.transform.InverseTransformPoint(v.CoMD), rootStart = v.mainBody.transform.InverseTransformPoint(v.rootPart.transform.position);
+            // body-fixed, in doubles (single floats of a body-local point 600 km out are 6 cm apart)
+            Vector3d Fixed(Vector3d w) => v.mainBody.GetRelSurfacePosition(v.mainBody.GetLatitude(w), v.mainBody.GetLongitude(w), 0);
+            Vector3d comStart = Fixed(v.CoMD), rootStart = Fixed(v.rootPart.transform.position);
             float end = Time.time + seconds;
             while (Time.time < end)
             {
@@ -117,22 +118,25 @@ namespace VolumetricAsteroidsDev
                 lo = Math.Min(lo, h); hi = Math.Max(hi, h);
                 fastest = Math.Max(fastest, v.srf_velocity.magnitude);
             }
-            Vector3d moved = v.mainBody.GetRelSurfacePosition(v.latitude, v.longitude, 0) - start;
-            double drift = moved.magnitude;
             PlanetTerrain t = PlanetTerrain.Instance;
-            // which way it went against the ground's slope there: rolling downhill is real, sideways or uphill is not the ground's doing
+            // Slide = the centre of mass's move along the ground, body-fixed. Not latitude/longitude: those follow the root part,
+            // which rocks on wheel suspension (the rover's root moved 0.086 m while its centre of mass moved 0.034 m).
             Vector3 up = (v.CoMD - v.mainBody.position).normalized;
+            Vector3d comMove = Fixed(v.CoMD) - comStart;
+            double drift = comMove.magnitude;
             if (Physics.Raycast(v.CoMD + up * 3, -up, out RaycastHit hit, 50, 1 << 15))
             {
                 Vector3 down = Vector3.ProjectOnPlane(-up, hit.normal).normalized;
-                Vector3 m = Vector3.ProjectOnPlane(v.mainBody.transform.TransformPoint(v.mainBody.transform.InverseTransformPoint(v.CoMD)) - v.mainBody.transform.TransformPoint(fixedStart), up);
-                Vector3 root = Vector3.ProjectOnPlane(v.rootPart.transform.position - v.mainBody.transform.TransformPoint(rootStart), up);
+                // the downhill direction, as a point a metre away, in the same body-fixed frame
+                Vector3d downFixed = Fixed(v.CoMD + (Vector3d)down) - Fixed(v.CoMD);
+                double along = Vector3d.Dot(comMove, downFixed.normalized);
+                double root = (Fixed(v.rootPart.transform.position) - rootStart).magnitude;
                 double slope = Vector3.Angle(hit.normal, up);
-                Trace(what + ": ground slope " + S(Math.Round(slope, 2)) + " deg, moved along downhill " + S(Math.Round(Vector3.Dot(m, down), 3)) + " m of " + S(Math.Round(m.magnitude, 3))
-                    + " m horizontal (centre of mass), root part " + S(Math.Round(root.magnitude, 3)) + " m; brakes " + v.ActionGroups[KSPActionGroup.Brakes]);
+                Trace(what + ": ground slope " + S(Math.Round(slope, 2)) + " deg, moved along downhill " + S(Math.Round(along, 3)) + " m of " + S(Math.Round(drift, 3))
+                    + " m horizontal (centre of mass), root part " + S(Math.Round(root, 3)) + " m; brakes " + v.ActionGroups[KSPActionGroup.Brakes]);
             }
             Trace(what + " (" + v.vesselName + "): over " + seconds + " s height over terrain " + S(Math.Round(lo, 3)) + " to " + S(Math.Round(hi, 3)) + " m, fastest " + S(Math.Round(fastest, 3))
-                + " m/s, slid " + S(Math.Round(drift, 3)) + " m along the ground, situation " + v.situation + ", planets " + (Settings.Planets ? "on" : "off")
+                + " m/s, centre of mass slid " + S(Math.Round(drift, 3)) + " m along the ground, situation " + v.situation + ", planets " + (Settings.Planets ? "on" : "off")
                 + (t != null && t.Collision != null ? ", collider drift " + S(Math.Round(t.Collision.LargestDrift, 4)) + " m" : ""));
             Check(v.situation == Vessel.Situations.LANDED || v.situation == Vessel.Situations.PRELAUNCH, what + ": landed (" + v.situation + ")");
             Check(fastest < maxSpeed && hi - lo < maxJitter && lo > -2 && drift < maxDrift, what + ": sits still (speed under " + maxSpeed + " m/s, height moves under " + maxJitter
@@ -330,6 +334,8 @@ namespace VolumetricAsteroidsDev
             v = FlightGlobals.ActiveVessel;
             Trace("rover: under " + Under(v));
             Check(Under(v).StartsWith("planet chunk"), "rover: stands on our planet colliders");
+            // parked: free wheels roll down even a 0.14 deg slope (seen: 0.099 of 0.103 m straight downhill), as they would on stock ground
+            v.ActionGroups.SetGroup(KSPActionGroup.Brakes, true);
             yield return Settle(v, "rover", 20);
             yield return Still("rover", 8, 0.3, 0.1, v, 0.1);
             Frames("rover settle");

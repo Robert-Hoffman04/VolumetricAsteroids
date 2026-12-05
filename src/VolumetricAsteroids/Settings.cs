@@ -57,7 +57,7 @@ namespace VolumetricAsteroids
         public static bool Planets = true;
         /// <summary>The first build behind the loading picture: levels up to this one (2^n m cells) are drawn only near the camera,
         /// full detail follows in the background once the picture is gone. 0: full detail at once.</summary>
-        public static int PlanetFirstFloor = 4;
+        public static int PlanetFirstFloor = 10;
         /// <summary>Metres around the camera where the first build still has full detail (graded outward). Negative: none.</summary>
         public static double PlanetFirstRadius = -1;
         /// <summary>Bodies, by name, whose terrain is never replaced.</summary>
