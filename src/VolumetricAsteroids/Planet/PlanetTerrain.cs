@@ -100,9 +100,14 @@ namespace VolumetricAsteroids
         public double PortMs { get; private set; }
 
         public PlanetCollision Collision { get; private set; }
+        /// <summary>The body's ocean, drawn like its terrain with the ocean sphere's material; null if it has none.</summary>
+        public AsteroidSurface Ocean { get; private set; }
+        public PQS OceanSphere { get; private set; }
         /// <summary>When the loading picture went (real time since scene start, s); negative while it is held.</summary>
         public float ShownAt = -1;
         private float _start;
+        /// <summary>Finest level of the first build, the one the loading picture waits for (2^n m cells).</summary>
+        public static int FirstFloor = 4;
         private readonly List<PQSSurfaceObject> _cities = new List<PQSSurfaceObject>();
 
         private void Awake()
@@ -161,19 +166,38 @@ namespace VolumetricAsteroids
             PlanetSphere.Shut(pqs);
             Body = b;
             PlanetQueries.Register(pqs, Stack);
-            Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel);
+            Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel) { Near = PlanetNear.For(Stack) };
             var lod = new LodSurface { Field = Field, LowestRadius = Stack.Min, HighestRadius = Stack.Max, OriginStep = 1000 };
             Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Stack.Max + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
             Surface.Failed = e => Debug.LogException(e);
+            Surface.FirstFloor = FirstFloor;
             float built = Time.realtimeSinceStartup;
             Surface.First = () => Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " surface first shown " + (Time.realtimeSinceStartup - built).ToString("F1") + " s after it was started");
+            StartOcean(pqs);
             Collision = PlanetCollision.Create(b, Field, Stack.Max + 4 * Planets.Voxel);
             Collision.Failed = e => Debug.LogException(e);
             StartSites(pqs);
+            _link = pqs.GetComponentsInChildren<PQSMod_CelestialBodyTransform>(true).FirstOrDefault(m => m.sphere == pqs);
+            Fade();
             Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": " + Stack.Mods.Count + " mods ported in " + PortMs.ToString("F0") + " ms, heights " + Stack.Min.ToString("F0") + " to "
                 + Stack.Max.ToString("F0") + " m from the centre, material " + (pqs.surfaceMaterial != null ? pqs.surfaceMaterial.shader.name : "none") + ", " + _cities.Count + " sites, collider material "
                 + (Collision.Material != null ? Collision.Material.name : "none"));
             return true;
+        }
+
+        private void StartOcean(PQS pqs)
+        {
+            PQS ocean = pqs.GetComponentsInChildren<PQS>(true).FirstOrDefault(c => c != pqs && c.transform.parent != null && c.transform.parent.GetComponentInParent<PQS>() == pqs);
+            if (ocean == null) return;
+            PqsStack stack = PlanetSphere.OceanStack(ocean, out string why);
+            if (stack == null || ocean.surfaceMaterial == null) return;
+            PlanetSphere.Shut(ocean);
+            var field = new DensityField(PlanetShape.Of(stack), Planets.Voxel);
+            var lod = new LodSurface { Field = field, LowestRadius = stack.Min - 1, HighestRadius = stack.Max + 1, OriginStep = 1000 };
+            Ocean = AsteroidSurface.CreatePlanet(ocean.transform, lod, stack.Max + 4 * Planets.Voxel, 15, ocean.surfaceMaterial, new PlanetPaint(ocean, stack));
+            Ocean.Failed = e => Debug.LogException(e);
+            Ocean.FirstFloor = FirstFloor;
+            OceanSphere = ocean;
         }
 
         // ---- sites (PQSCity, PQSCity2): what PQS's update loop does for them, with the sphere off ----
@@ -202,14 +226,42 @@ namespace VolumetricAsteroids
                 if (c != null) try { ((PQSMod)c).OnUpdateFinished(); } catch (Exception e) { Debug.LogException(e); }
         }
 
-        private void Update() { if (Body != null && _cities.Count > 0) UpdateSites(); }
+        private void Update()
+        {
+            if (Body == null) return;
+            Fade();
+            if (_cities.Count > 0) UpdateSites();
+        }
+
+        private PQSMod_CelestialBodyTransform _link;
+
+        /// <summary>What PQSMod_CelestialBodyTransform.OnUpdateFinished does each frame of a live sphere: the terrain material's and the
+        /// scaled body's fades by the viewing altitude. A reset sphere (Shut) fades its material out, which left our surface unseen.</summary>
+        private void Fade()
+        {
+            if (_link == null || _link.sphere != Body.pqsController) return;
+            Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            double alt = cam != null ? (cam.transform.position - Body.transform.position).magnitude - Body.Radius
+                : FlightGlobals.ActiveVessel != null ? FlightGlobals.ActiveVessel.altitude : 0;
+            try
+            {
+                if (_link.overrideFade) alt = 0;
+                _link.planetFade.DoFade(alt);
+                foreach (PQSMod_CelestialBodyTransform.AltitudeFade f in _link.secondaryFades) f.DoFade(alt);
+            }
+            catch (Exception e) { Debug.LogException(e); _link = null; }
+        }
 
         public void Clear()
         {
             foreach (PQSSurfaceObject c in _cities) if (c != null) try { ((PQSMod)c).OnSphereInactive(); } catch (Exception e) { Debug.LogException(e); }
             _cities.Clear();
             if (Body != null) PlanetQueries.Unregister(Body.pqsController);
+            if (_link != null) try { _link.FadeOutSphere(); } catch (Exception e) { Debug.LogException(e); }
+            _link = null;
             if (Surface != null) { Surface.Stop(); Destroy(Surface.gameObject); }
+            if (Ocean != null) { Ocean.Stop(); Destroy(Ocean.gameObject); }
+            Ocean = null; OceanSphere = null;
             if (Collision != null) Destroy(Collision.gameObject);
             Surface = null; Field = null; Stack = null; Body = null; Collision = null;
         }

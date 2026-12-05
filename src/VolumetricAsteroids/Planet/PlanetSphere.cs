@@ -24,6 +24,8 @@ namespace VolumetricAsteroids
         /// <summary>Port per sphere, kept for the session: null if the body keeps its terrain.</summary>
         private static readonly Dictionary<PQS, PqsStack> Ported = new Dictionary<PQS, PqsStack>();
         private static readonly Dictionary<PQS, string> Why = new Dictionary<PQS, string>();
+        private static readonly Dictionary<PQS, PqsStack> Oceans = new Dictionary<PQS, PqsStack>();
+        private static readonly Dictionary<PQS, string> OceanWhy = new Dictionary<PQS, string>();
         public static readonly Dictionary<PQS, double> PortMs = new Dictionary<PQS, double>();
 
         /// <summary>From the moment the flight scene is asked for until another scene is.</summary>
@@ -40,7 +42,11 @@ namespace VolumetricAsteroids
         public static bool Off(PQS pqs)
         {
             if (pqs == null || !Flight || !Settings.Planets) return false;
-            return Stack(pqs, out _) != null;
+            if (Stack(pqs, out _) != null) return true;
+            // a child sphere (an ocean) of a replaced body stays off too
+            Transform up = pqs.transform.parent;
+            PQS parent = up != null ? up.GetComponentInParent<PQS>() : null;
+            return parent != null && Off(parent);
         }
 
         /// <summary>The body's ported stack, made once per session (parameters read once); null and why if it keeps its terrain.</summary>
@@ -58,6 +64,18 @@ namespace VolumetricAsteroids
             }
             Ported[pqs] = s; Why[pqs] = why;
             Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + (s != null ? ": ours, stock PQS stays off in flight" : ": stock (" + why + ")"));
+            return s;
+        }
+
+        /// <summary>A body's ocean (a child sphere of its terrain sphere): its mods set up and ported, never started; null and why if
+        /// it can't be. Kept for the session.</summary>
+        public static PqsStack OceanStack(PQS ocean, out string why)
+        {
+            if (Oceans.TryGetValue(ocean, out PqsStack s)) { OceanWhy.TryGetValue(ocean, out why); return s; }
+            Prepare(ocean);
+            s = PlanetPort.Port(ocean, out why);
+            Oceans[ocean] = s; OceanWhy[ocean] = why;
+            Debug.Log("[VolumetricAsteroids] ocean " + ocean.name + (s != null ? ": ours, radius " + ocean.radius.ToString("F0") + " m, mods " + string.Join(", ", Array.ConvertAll(PlanetStack.Mods(ocean), m => m.GetType().Name)) : ": not drawn (" + why + ")"));
             return s;
         }
 
