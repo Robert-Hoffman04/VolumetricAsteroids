@@ -148,6 +148,15 @@ namespace VolumetricAsteroids
             public static bool Prefix() => !(Flight && HighLogic.LoadedSceneIsFlight && Holding != null && Holding());
         }
 
+        /// <summary>Stock's maneuver tool refreshes its panel's top data every frame; when the app was set up while the loading
+        /// picture was held its input panel's fields are never filled and the refresh throws (AppUIInputPanel.RefreshUI) on
+        /// every frame. Only that exception, only there, is dropped: nothing else of the tool depends on the refresh.</summary>
+        [HarmonyPatch(typeof(TransferTypeSimple), "UpdateTopData")]
+        public static class ManeuverToolPatch
+        {
+            public static Exception Finalizer(Exception __exception) => __exception is NullReferenceException ? null : __exception;
+        }
+
         public static void ReleaseMask()
         {
             var inst = typeof(LoadingBufferMask).GetField("Instance", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);

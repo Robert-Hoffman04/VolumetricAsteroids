@@ -514,10 +514,12 @@ namespace VolumetricAsteroids
 
         /// <summary>The finest level of the first build: a coarse surface to the horizon is up fast, finer ones follow at once.</summary>
         public int FirstFloor;
+        /// <summary>The finest level ever built (a flat ocean needs no small cells: a 64 m chord of a planet sags under a millimetre).</summary>
+        public int MinFloor;
 
         private void Begin(Double3[] eyes)
         {
-            int floor = Ready ? 0 : FirstFloor;
+            int floor = Math.Max(MinFloor, Ready ? 0 : FirstFloor);
             var r = new Request { Eyes = eyes, Digs = _digs.ToArray(), Age = Stopwatch.StartNew() };
             _digs.Clear();
             _request = r; _eyes = eyes;
@@ -732,7 +734,7 @@ namespace VolumetricAsteroids
             if (r.After != r.Before) Dug?.Invoke(r.After);
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
-            if (r.Floor > 0) _eyes = null; // the full detail next
+            if (r.Floor > MinFloor) _eyes = null; // the full detail next
             if (changed && _part != null)
             {
                 _part.RefreshHighlighter(); // its outline covers whichever renderers exist
