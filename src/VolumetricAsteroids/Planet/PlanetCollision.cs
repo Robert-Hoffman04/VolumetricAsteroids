@@ -269,7 +269,7 @@ namespace VolumetricAsteroids
                 if (e.Surface == null) continue;
                 using (FrameBudget.Use()) MakeMesh(e);
                 Entry job = e;
-                WorkQueue.Add(() => BakeJob(job));
+                WorkQueue.Add(() => BakeJob(job), true);
                 _attach.Enqueue(e);
                 n++;
             }
@@ -310,7 +310,7 @@ namespace VolumetricAsteroids
                 ChunkCoord c = k.Value;
                 _upload.Enqueue(e);
                 DensityField field = Field;
-                WorkQueue.Add(() => MeshJob(e, field, c));
+                WorkQueue.Add(() => MeshJob(e, field, c), true); // ahead of picture pieces: a vessel must never wait behind them
             }
             List<ChunkCoord> gone = null;
             foreach (ChunkCoord k in _entries.Keys)

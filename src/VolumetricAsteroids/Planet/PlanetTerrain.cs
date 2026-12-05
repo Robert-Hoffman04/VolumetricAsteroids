@@ -106,8 +106,8 @@ namespace VolumetricAsteroids
         /// <summary>When the loading picture went (real time since scene start, s); negative while it is held.</summary>
         public float ShownAt = -1;
         private float _start;
-        /// <summary>Finest level of the first build, the one the loading picture waits for (2^n m cells).</summary>
-        public static int FirstFloor = 4;
+        /// <summary>Real time (s since startup) the flight scene started.</summary>
+        public float StartedAt => _start;
         /// <summary>Finest level of the ocean: it is a sphere, 2^6 m cells sag 64^2 / 8 R (under 1 mm on Kerbin) from it.</summary>
         public static int OceanFloor = 6;
         private readonly List<PQSSurfaceObject> _cities = new List<PQSSurfaceObject>();
@@ -172,7 +172,8 @@ namespace VolumetricAsteroids
             var lod = new LodSurface { Field = Field, LowestRadius = Stack.Min, HighestRadius = Stack.Max, OriginStep = 1000 };
             Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Stack.Max + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
             Surface.Failed = e => Debug.LogException(e);
-            Surface.FirstFloor = FirstFloor;
+            Surface.FirstFloor = Settings.PlanetFirstFloor;
+            Surface.FirstRadius = Settings.PlanetFirstRadius;
             float built = Time.realtimeSinceStartup;
             Surface.First = () => Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " surface first shown " + (Time.realtimeSinceStartup - built).ToString("F1") + " s after it was started");
             StartOcean(pqs);
@@ -198,7 +199,8 @@ namespace VolumetricAsteroids
             var lod = new LodSurface { Field = field, LowestRadius = stack.Min - 1, HighestRadius = stack.Max + 1, OriginStep = 1000 };
             Ocean = AsteroidSurface.CreatePlanet(ocean.transform, lod, stack.Max + 4 * Planets.Voxel, 15, ocean.surfaceMaterial, new PlanetPaint(ocean, stack));
             Ocean.Failed = e => Debug.LogException(e);
-            Ocean.FirstFloor = FirstFloor;
+            Ocean.FirstFloor = Settings.PlanetFirstFloor;
+            Ocean.FirstRadius = Settings.PlanetFirstRadius;
             Ocean.MinFloor = OceanFloor;
             OceanSphere = ocean;
         }

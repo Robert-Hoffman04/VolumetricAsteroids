@@ -38,6 +38,12 @@ namespace VolumetricAsteroids.Core
         public int MaxLevel { get; }
         /// <summary>The finest level drawn: nodes of this level are never split. 0 for full detail.</summary>
         public int Floor { get; set; }
+        /// <summary>Levels up to this one split only within <see cref="NearRadius"/> (graded, see <see cref="Splits"/>). -1: none.</summary>
+        public int CoarseFloor { get; set; } = -1;
+        /// <summary>For levels up to <see cref="CoarseFloor"/>: a node is split only nearer than min(factor, 2 + radius / size) times
+        /// its size. Negative: never split. Each level's reach still exceeds the next finer one's by twice that one's size (more
+        /// than the √3 diagonal a neighbour can add), so touching nodes stay within one level of each other.</summary>
+        public double NearRadius { get; set; } = -1;
 
         /// <param name="extent">Distance from the centre that the rock stays within.</param>
         /// <param name="factor">A node is split nearer than this many times its own size. At least 2.</param>
@@ -64,6 +70,11 @@ namespace VolumetricAsteroids.Core
             if (level <= Floor) return false;
             if (level > MaxLevel) return true;
             double s = Size(level), reach = s * _factor;
+            if (level <= CoarseFloor)
+            {
+                if (NearRadius < 0) return false;
+                reach = Math.Min(reach, NearRadius + 2 * s);
+            }
             foreach (Double3 e in _eyes)
             {
                 double x = Away(e.X, c.X * s, s), y = Away(e.Y, c.Y * s, s), z = Away(e.Z, c.Z * s, s);

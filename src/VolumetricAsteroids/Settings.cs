@@ -55,6 +55,11 @@ namespace VolumetricAsteroids
 
         /// <summary>Replace rocky planets' terrain with diggable rock. Off: planets are left to the game entirely.</summary>
         public static bool Planets = true;
+        /// <summary>The first build behind the loading picture: levels up to this one (2^n m cells) are drawn only near the camera,
+        /// full detail follows in the background once the picture is gone. 0: full detail at once.</summary>
+        public static int PlanetFirstFloor = 4;
+        /// <summary>Metres around the camera where the first build still has full detail (graded outward). Negative: none.</summary>
+        public static double PlanetFirstRadius = -1;
         /// <summary>Bodies, by name, whose terrain is never replaced.</summary>
         public static readonly System.Collections.Generic.HashSet<string> PlanetBlacklist =
             new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
@@ -90,6 +95,8 @@ namespace VolumetricAsteroids
                 RockShieldingPartHalving = Number(n, "rockShieldingPartHalving", RockShieldingPartHalving, 0.001, 1000);
                 RockShieldingInterval = Number(n, "rockShieldingInterval", RockShieldingInterval, 0.5, 600);
                 if (bool.TryParse(n.GetValue("planets"), out bool planets)) Planets = planets;
+                PlanetFirstFloor = (int)Number(n, "planetFirstFloor", PlanetFirstFloor, 0, 20);
+                PlanetFirstRadius = Number(n, "planetFirstRadius", PlanetFirstRadius, -1, 1e6);
                 if (n.HasValue("planetBlacklist"))
                 {
                     PlanetBlacklist.Clear();

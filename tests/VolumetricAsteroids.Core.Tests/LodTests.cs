@@ -118,6 +118,32 @@ public class LodTests
         bool Apart(int lo, int size, int c) => c + 1 < lo || c > lo + size;
     }
 
+    [Theory]
+    [InlineData(3, -1.0, 2.0)] [InlineData(3, 0.0, 3.0)] [InlineData(4, 5.0, 3.0)] [InlineData(3, 12.0, 3.0)] [InlineData(2, 30.0, 4.0)]
+    public void CoarseFirstBuildStaysBalancedAndFullNearTheEye(int coarse, double radius, double factor)
+    {
+        DensityField f = Rock(60, 0.25);
+        var eye = new Double3(61, 3, -2);
+        var keys = new LodTree(f, 90, factor, new[] { eye, new Double3(-70, 0, 0) }) { CoarseFloor = coarse, NearRadius = radius }.Select();
+        var full = new LodTree(f, 90, factor, new[] { eye, new Double3(-70, 0, 0) }).Select();
+        Assert.True(keys.Count < full.Count, keys.Count + " of " + full.Count);
+        foreach (LodKey a in keys)
+            foreach (LodKey b in keys.Where(b => b.Level < a.Level - 1))
+            {
+                int s = 1 << (a.Level - b.Level);
+                Assert.True(Apart(a.Coord.X * s, s, b.Coord.X) || Apart(a.Coord.Y * s, s, b.Coord.Y) || Apart(a.Coord.Z * s, s, b.Coord.Z));
+            }
+        if (radius >= 0)
+        {
+            // the node under the eye is as fine as in the full set
+            double c = f.ChunkSize;
+            var at = new ChunkCoord((int)Math.Floor(eye.X / c), (int)Math.Floor(eye.Y / c), (int)Math.Floor(eye.Z / c));
+            Assert.Contains(keys, k => k.Level == 0 && k.Coord.Equals(at) || k.Level == 0 && Math.Abs(k.Coord.X - at.X) <= 1 && Math.Abs(k.Coord.Y - at.Y) <= 1 && Math.Abs(k.Coord.Z - at.Z) <= 1);
+        }
+        else Assert.DoesNotContain(keys, k => k.Level < coarse);
+        bool Apart(int lo, int size, int c) => c + 1 < lo || c > lo + size;
+    }
+
     [Fact]
     public void LowDetailVerticesLieOnTheSurface()
     {

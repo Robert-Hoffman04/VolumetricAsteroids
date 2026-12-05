@@ -58,6 +58,8 @@ namespace VolumetricAsteroids
             public AsteroidCollision.Batch Batch;
             public Stopwatch Age;
             public int Floor;
+            public bool Coarse; // the first build's coarse set; full detail follows
+            public readonly long[] LevelTicks = new long[24]; public readonly int[] LevelMade = new int[24];
             public long MakeTicks; public int Empty; public double ListMs; // for the build log
         }
 
@@ -514,13 +516,22 @@ namespace VolumetricAsteroids
 
         /// <summary>The finest level of the first build: a coarse surface to the horizon is up fast, finer ones follow at once.</summary>
         public int FirstFloor;
+        /// <summary>First build only: within this distance of a viewpoint (graded) levels under <see cref="FirstFloor"/> are still
+        /// split, so detail is full near it and coarse beyond. Negative: coarse everywhere.</summary>
+        public double FirstRadius = -1;
+        /// <summary>Real time (s since startup) when a set at full detail was first shown; negative before.</summary>
+        public float DetailAt = -1;
+        /// <summary>The shown set is the first build's coarse one.</summary>
+        public bool Coarse { get; private set; }
         /// <summary>The finest level ever built (a flat ocean needs no small cells: a 64 m chord of a planet sags under a millimetre).</summary>
         public int MinFloor;
 
         private void Begin(Double3[] eyes)
         {
-            int floor = Math.Max(MinFloor, Ready ? 0 : FirstFloor);
-            var r = new Request { Eyes = eyes, Digs = _digs.ToArray(), Age = Stopwatch.StartNew() };
+            bool coarse = !Ready && FirstFloor > MinFloor;
+            int floor = MinFloor, coarseFloor = coarse ? FirstFloor : -1;
+            double radius = FirstRadius;
+            var r = new Request { Eyes = eyes, Digs = _digs.ToArray(), Age = Stopwatch.StartNew(), Coarse = coarse };
             _digs.Clear();
             _request = r; _eyes = eyes;
             LodSurface surface = _surface;
@@ -545,13 +556,14 @@ namespace VolumetricAsteroids
                     // a node also reads samples of those touching it
                     if (!changed.IsEmpty) have.RemoveWhere(k => changed.Touches(k.Level, k.Coord));
                     var lw = Stopwatch.StartNew();
-                    var wanted = new HashSet<LodKey>(new LodTree(surface.Field, extent, factor, eyes) { Floor = floor }.Select());
-                    r.Floor = floor;
+                    var wanted = new HashSet<LodKey>(new LodTree(surface.Field, extent, factor, eyes) { Floor = floor, CoarseFloor = coarseFloor, NearRadius = radius }.Select());
+                    r.Floor = coarse ? coarseFloor : floor;
                     r.ListMs = lw.Elapsed.TotalMilliseconds;
                     var missing = new List<LodKey>();
                     foreach (LodKey k in wanted) if (!have.Contains(k)) missing.Add(k);
                     r.Wanted = wanted; r.Missing = missing.Count; r.Listed = true;
-                    if (r.Digs.Length > 0) missing.Sort((a, b) => Away(surface, a, eyes[0]).CompareTo(Away(surface, b, eyes[0])));
+                    // nearest first: a dig's pieces, and the ground around the viewpoint while the rest is still being made
+                    if (eyes.Length > 0) missing.Sort((a, b) => Away(surface, a, eyes[0]).CompareTo(Away(surface, b, eyes[0])));
                     foreach (LodKey k in missing) WorkQueue.Add(() => Make(r, surface, k, cut, paint), r.Digs.Length > 0);
                 }
                 catch (Exception e) { r.Error = e; r.Listed = true; }
@@ -572,7 +584,9 @@ namespace VolumetricAsteroids
                 if (_mesher == null) _mesher = new LodMesher();
                 long t0 = Stopwatch.GetTimestamp();
                 Made made = Convert(_mesher.Build(surface, k), cut, paint);
-                System.Threading.Interlocked.Add(ref r.MakeTicks, Stopwatch.GetTimestamp() - t0);
+                long dt = Stopwatch.GetTimestamp() - t0;
+                System.Threading.Interlocked.Add(ref r.MakeTicks, dt);
+                if (k.Level < r.LevelTicks.Length) { System.Threading.Interlocked.Add(ref r.LevelTicks[k.Level], dt); System.Threading.Interlocked.Increment(ref r.LevelMade[k.Level]); }
                 if (made == null) System.Threading.Interlocked.Increment(ref r.Empty);
                 r.Done.Enqueue(made ?? new Made { Key = k });
             }
@@ -734,20 +748,22 @@ namespace VolumetricAsteroids
             if (r.After != r.Before) Dug?.Invoke(r.After);
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
-            if (r.Floor > MinFloor) _eyes = null; // the full detail next
+            Coarse = r.Coarse;
+            if (r.Coarse) _eyes = null; // the full detail next
+            else if (DetailAt < 0) DetailAt = Time.realtimeSinceStartup;
             if (changed && _part != null)
             {
                 _part.RefreshHighlighter(); // its outline covers whichever renderers exist
                 Unshare();
             }
             LastBuildMs = r.Age.Elapsed.TotalMilliseconds;
-            if (_part == null && (first || LastBuildMs > 3000))
+            if (_part == null && (first || r.Coarse || LastBuildMs > 3000))
             {
                 var levels = new SortedDictionary<int, int>();
                 foreach (LodKey k in r.Wanted) { levels.TryGetValue(k.Level, out int c); levels[k.Level] = c + 1; }
                 Debug.Log("[VolumetricAsteroids] surface build " + LastBuildMs.ToString("F0") + " ms: " + r.Wanted.Count + " nodes wanted, " + r.Missing + " made, " + r.Empty + " empty, listing "
-                    + r.ListMs.ToString("F0") + " ms, meshing " + (r.MakeTicks * 1000.0 / Stopwatch.Frequency).ToString("F0") + " ms over all workers, " + r.Eyes.Length + " eyes, finest level " + r.Floor + "; per level "
-                    + string.Join(" ", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(levels, x => x.Key + ":" + x.Value))));
+                    + r.ListMs.ToString("F0") + " ms, meshing " + (r.MakeTicks * 1000.0 / Stopwatch.Frequency).ToString("F0") + " ms over all workers, " + r.Eyes.Length + " eyes, " + (r.Coarse ? "coarse first build, floor " + r.Floor + " beyond " + FirstRadius + " m" : "finest level " + r.Floor) + "; per level nodes:made/ms "
+                    + string.Join(" ", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(levels, x => x.Key + ":" + x.Value + (x.Key < r.LevelMade.Length ? "/" + r.LevelMade[x.Key] + "/" + (r.LevelTicks[x.Key] * 1000.0 / Stopwatch.Frequency).ToString("F0") : "")))));
             }
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
             if (r.Digs.Length > 0) { Digs += r.Digs.Length; LastDigMs = LastBuildMs; WorstDigSwapMs = Math.Max(WorstDigSwapMs, LastSwapMs); }

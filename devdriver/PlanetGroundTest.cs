@@ -31,6 +31,16 @@ namespace VolumetricAsteroidsDev
             g.Start();
             yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
             yield return new WaitForSecondsRealtime(3);
+            // "planetground first 4:-1 6:200 ... [pad rover mun]": the first build's variants (floor:radius), timed per scene
+            if (Only.Contains("first"))
+            {
+                string[] variants = Only.Where(w => w.Contains(":")).ToArray();
+                string[] scenes = Only.Where(w => w == "pad" || w == "rover" || w == "mun").ToArray();
+                if (scenes.Length == 0) scenes = new[] { "pad", "rover", "mun" };
+                foreach (string v in variants)
+                    foreach (string sc in scenes) yield return Guarded(Timed(sc, v), "first " + v + " " + sc);
+                _done = true; yield break;
+            }
             if (Want("pad")) yield return Guarded(Pad(), "pad");
             if (Want("rover")) yield return Guarded(Rover(), "rover");
             if (Want("mun")) yield return Guarded(Mun("mun"), "mun");
@@ -97,6 +107,7 @@ namespace VolumetricAsteroidsDev
             v = v ?? FlightGlobals.ActiveVessel;
             double lo = double.MaxValue, hi = double.MinValue, fastest = 0;
             Vector3d start = v.mainBody.GetRelSurfacePosition(v.latitude, v.longitude, 0);
+            Vector3 fixedStart = v.mainBody.transform.InverseTransformPoint(v.CoMD), rootStart = v.mainBody.transform.InverseTransformPoint(v.rootPart.transform.position);
             float end = Time.time + seconds;
             while (Time.time < end)
             {
@@ -106,8 +117,20 @@ namespace VolumetricAsteroidsDev
                 lo = Math.Min(lo, h); hi = Math.Max(hi, h);
                 fastest = Math.Max(fastest, v.srf_velocity.magnitude);
             }
-            double drift = (v.mainBody.GetRelSurfacePosition(v.latitude, v.longitude, 0) - start).magnitude;
+            Vector3d moved = v.mainBody.GetRelSurfacePosition(v.latitude, v.longitude, 0) - start;
+            double drift = moved.magnitude;
             PlanetTerrain t = PlanetTerrain.Instance;
+            // which way it went against the ground's slope there: rolling downhill is real, sideways or uphill is not the ground's doing
+            Vector3 up = (v.CoMD - v.mainBody.position).normalized;
+            if (Physics.Raycast(v.CoMD + up * 3, -up, out RaycastHit hit, 50, 1 << 15))
+            {
+                Vector3 down = Vector3.ProjectOnPlane(-up, hit.normal).normalized;
+                Vector3 m = Vector3.ProjectOnPlane(v.mainBody.transform.TransformPoint(v.mainBody.transform.InverseTransformPoint(v.CoMD)) - v.mainBody.transform.TransformPoint(fixedStart), up);
+                Vector3 root = Vector3.ProjectOnPlane(v.rootPart.transform.position - v.mainBody.transform.TransformPoint(rootStart), up);
+                double slope = Vector3.Angle(hit.normal, up);
+                Trace(what + ": ground slope " + S(Math.Round(slope, 2)) + " deg, moved along downhill " + S(Math.Round(Vector3.Dot(m, down), 3)) + " m of " + S(Math.Round(m.magnitude, 3))
+                    + " m horizontal (centre of mass), root part " + S(Math.Round(root.magnitude, 3)) + " m; brakes " + v.ActionGroups[KSPActionGroup.Brakes]);
+            }
             Trace(what + " (" + v.vesselName + "): over " + seconds + " s height over terrain " + S(Math.Round(lo, 3)) + " to " + S(Math.Round(hi, 3)) + " m, fastest " + S(Math.Round(fastest, 3))
                 + " m/s, slid " + S(Math.Round(drift, 3)) + " m along the ground, situation " + v.situation + ", planets " + (Settings.Planets ? "on" : "off")
                 + (t != null && t.Collision != null ? ", collider drift " + S(Math.Round(t.Collision.LargestDrift, 4)) + " m" : ""));
@@ -164,6 +187,98 @@ namespace VolumetricAsteroidsDev
             FlightDriver.StartAndFocusVessel(g2, g2.flightState.protoVessels.FindIndex(p => p.vesselID == ids[focus]));
             yield return new WaitForSecondsRealtime(2);
             yield return Ready(what);
+        }
+
+        // ---- first build variants ----
+
+        private static ConfigNode _rover, _lander;
+
+        private class FrameTimes : MonoBehaviour
+        {
+            public readonly List<float> Ms = new List<float>();
+            public bool On;
+            private void Update() { if (On) Ms.Add(Time.unscaledDeltaTime * 1000); }
+        }
+
+        private IEnumerator Timed(string scene, string variant)
+        {
+            string[] fr = variant.Split(':');
+            Settings.PlanetFirstFloor = int.Parse(fr[0]);
+            Settings.PlanetFirstRadius = double.Parse(fr[1], System.Globalization.CultureInfo.InvariantCulture);
+            string tag = "first " + variant + " " + scene;
+            float asked = 0;
+            if (scene == "pad") { asked = Time.realtimeSinceStartup; Launch("VAB/Kerbal X", "LaunchPad"); }
+            else if (scene == "rover")
+            {
+                if (_rover == null)
+                {
+                    Launch("SPH/Bug-E Buggy", "Runway");
+                    yield return Ready("runway");
+                    Vessel b = FlightGlobals.ActiveVessel;
+                    _rover = Node(b);
+                    PlaceLanded(_rover, b.mainBody, -0.0486, -74.78, Math.Max(0.3, b.altitude - b.terrainAltitude));
+                }
+                asked = Time.realtimeSinceStartup;
+                yield return FlyOnly(new List<ConfigNode> { _rover.CreateCopy() });
+            }
+            else
+            {
+                if (_lander == null)
+                {
+                    Launch("VAB/Two-Stage Lander", "LaunchPad");
+                    yield return Ready("lander on the pad");
+                    Vessel b = FlightGlobals.ActiveVessel;
+                    _lander = Node(b);
+                    CelestialBody mun = FlightGlobals.GetBodyByName("Mun");
+                    Vector3d sun = (FlightGlobals.Bodies[0].position - mun.position).normalized;
+                    Vector3d under = mun.position + sun * mun.Radius;
+                    PlaceLanded(_lander, mun, Math.Max(-60, Math.Min(60, mun.GetLatitude(under) + 20)), mun.GetLongitude(under), Math.Max(0.5, b.altitude - b.terrainAltitude) + 0.3);
+                }
+                asked = Time.realtimeSinceStartup;
+                yield return FlyOnly(new List<ConfigNode> { _lander.CreateCopy() });
+            }
+            yield return Until(() => HighLogic.LoadedSceneIsFlight && PlanetTerrain.Instance != null && PlanetTerrain.Instance.StartedAt > asked && PlanetTerrain.Instance.ShownAt >= 0 && PlanetTerrain.Instance.Surface != null, 240, tag + " released");
+            PlanetTerrain t = PlanetTerrain.Instance;
+            AsteroidSurface surf = t.Surface;
+            float released = Time.realtimeSinceStartup;
+            var ft = new GameObject("frame times").AddComponent<FrameTimes>();
+            surf.WorstUploadMs = 0;
+            GameEvents.onHideUI.Fire();
+            FlightCamera cam = FlightCamera.fetch;
+            cam.SetDistance(scene == "pad" ? 70 : 25); cam.camPitch = 0.12f; cam.camHdg = 2.4f;
+            yield return null; yield return null;
+            ft.On = true;
+            string safe = variant.Replace(":", "_").Replace("-", "m");
+            ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-first-" + safe + "-" + scene + "-release.png");
+            bool coarseAtRelease = surf.Coarse;
+            yield return Until(() => surf == null || surf.DetailAt >= 0, 300, tag + " full detail");
+            ft.On = false;
+            double swapMs = surf != null ? surf.LastSwapMs : -1;
+            List<float> ms = ft.Ms.Skip(1).ToList();
+            float most = ms.Count > 0 ? ms.Max() : 0, avg = ms.Count > 0 ? ms.Average() : 0;
+            int slow = ms.Count(x => x > 50);
+            double full = surf != null && surf.DetailAt >= 0 ? surf.DetailAt - t.StartedAt : -1;
+            Trace("TIMING " + tag + ": behind loading " + S(Math.Round(t.ShownAt, 1)) + " s, full detail " + S(Math.Round(full, 1)) + " s after scene start, coarse at release " + coarseAtRelease
+                + "; refinement " + ms.Count + " frames, max " + S(Math.Round(most, 1)) + " ms, avg " + S(Math.Round(avg, 1)) + " ms, over 50 ms " + slow + ", worst upload " + S(Math.Round(surf.WorstUploadMs, 2))
+                + " ms, full swap " + S(Math.Round(swapMs, 1)) + " ms; colliders " + t.Collision.Chunks + " chunks");
+            UnityEngine.Object.Destroy(ft.gameObject);
+            yield return new WaitForSecondsRealtime(1);
+            ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-first-" + safe + "-" + scene + "-full.png");
+            yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
+            GameEvents.onShowUI.Fire();
+            Check(full > 0, tag + ": reached full detail");
+        }
+
+        private IEnumerator FlyOnly(List<ConfigNode> vessels)
+        {
+            Game g = HighLogic.CurrentGame.Updated();
+            g.flightState.protoVessels.Clear();
+            foreach (ConfigNode n in vessels) g.flightState.protoVessels.Add(new ProtoVessel(n, g));
+            GamePersistence.SaveGame(g, "persistent", Save, SaveMode.OVERWRITE);
+            Game g2 = GamePersistence.LoadGame("persistent", Save, true, false);
+            Watch();
+            FlightDriver.StartAndFocusVessel(g2, 0);
+            yield return new WaitForSecondsRealtime(2);
         }
 
         // ---- scenarios ----
