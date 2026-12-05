@@ -599,6 +599,7 @@ namespace VolumetricAsteroids
             IDigShape dig = new DigCapsule(from, to, radius);
             Double3[] grips = Grips();
             if (grips.Length > 0) dig = new DigExcept(dig, grips, Settings.GripRadius);
+            if (!Field.CanDig(dig)) return false; // wholly outside the edit range: Field.Dig would throw
             Surface.Dig(dig);
             return true;
         }

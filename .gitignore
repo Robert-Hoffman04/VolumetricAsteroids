@@ -20,3 +20,4 @@ tools/vendor/
 deploy-user/
 .claude/
 __pycache__/
+ref/

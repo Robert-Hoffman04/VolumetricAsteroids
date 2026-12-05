@@ -20,6 +20,7 @@ namespace VolumetricAsteroids
         public static readonly Dictionary<Guid, double> Exposure = new Dictionary<Guid, double>();
         public static bool Patched { get; private set; }
         private static FieldInfo _featureRadiation, _nominal;
+        private static double _nominalValue; // Kerbalism's Radiation.Nominal, read once: reading it per call boxes a double
 
         /// <summary>Kerbalism is loaded, its radiation is on, and so is ours.</summary>
         public static bool Active
@@ -42,6 +43,7 @@ namespace VolumetricAsteroids
                 _nominal = AccessTools.Field(radiation, "Nominal");
                 MethodInfo compute = AccessTools.Method(radiation, "Compute");
                 if (_featureRadiation == null || _nominal == null || compute == null) { Debug.LogWarning("[VolumetricAsteroids] Kerbalism found but its radiation code is not as expected; no rock shielding"); return; }
+                _nominalValue = (double)_nominal.GetValue(null);
                 h.Patch(compute, postfix: new HarmonyMethod(typeof(RockShielding), nameof(Postfix)));
                 Patched = true;
                 Debug.Log("[VolumetricAsteroids] Kerbalism found: rock shields habitat radiation" + (Settings.RockShielding ? "" : " (switched off in the settings)"));
@@ -52,7 +54,7 @@ namespace VolumetricAsteroids
         private static void Postfix(Vessel v, ref double shieldedRadiation)
         {
             if (v == null || !Settings.RockShielding || !Exposure.TryGetValue(v.id, out double f) || f >= 1) return;
-            double nominal = (double)_nominal.GetValue(null);
+            double nominal = _nominalValue;
             shieldedRadiation = Math.Max(shieldedRadiation * f, nominal);
         }
 

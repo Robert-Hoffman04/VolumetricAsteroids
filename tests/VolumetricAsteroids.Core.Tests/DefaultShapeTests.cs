@@ -4,11 +4,13 @@ using Xunit;
 
 public class DefaultShapeTests
 {
-    // Taken before the full operation set was added: the default recipe's density must never change by a bit.
+    // Taken before the full operation set was added: the default recipe's density must never change by a bit. Bounds may
+    // tighten (they were hashed too until the height field's bounds became local); the density-only value below is the one
+    // the code before that change gave as well.
     [Fact]
     public void DefaultRecipeIsBitIdentical()
     {
-        ulong got = Hash(out double extent); Assert.Equal("17160854443088369843 13.052979139345027", got + " " + extent.ToString("R"));
+        ulong got = Hash(out double extent); Assert.Equal("12510182768087705592 13.052979139345027", got + " " + extent.ToString("R"));
     }
 
     private static ulong Hash(out double extent)
@@ -24,8 +26,6 @@ public class DefaultShapeTests
                     b.SetGrid(x * 16 - 1, y * 16 - 1, z * 16 - 1, 18, 0.5);
                     s.Evaluate(b);
                     for (int i = 0; i < b.Count; i++) Add(b.D[i]);
-                    Interval r = s.Bound(b.Center, b.Radius);
-                    Add(r.Lo); Add(r.Hi);
                 }
         extent = ShapeExtent.Outer(s, 10);
         return h;

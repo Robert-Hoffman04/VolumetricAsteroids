@@ -8,8 +8,15 @@ namespace VolumetricAsteroids.Core
     /// </summary>
     public sealed class HeightField
     {
+        // Heights are whole steps of 1/1024 m, stored as steps above the lowest one, so precision doesn't depend on the size.
+        // A step count times 1/1024 is exact in a double, the value the earlier float field held for heights below 16 km.
+        private const double Step = 1.0 / 1024;
+        private const int Tile = 8; // cells along a tile's edge, for local bounds
         private readonly int _n; // cells along a face edge; n+1 samples
-        private readonly float[] _h;
+        private readonly long _base;
+        private readonly int[] _h;
+        private int _tiles; // along a face edge
+        private double[] _tileMin, _tileMax, _tileSlope;
 
         public double Min { get; private set; }
         public double Max { get; private set; }
@@ -19,18 +26,36 @@ namespace VolumetricAsteroids.Core
         public HeightField(int cellsPerFace, Func<Double3, double> height)
         {
             _n = cellsPerFace;
-            _h = new float[6 * (_n + 1) * (_n + 1)];
+            var steps = new double[6 * (_n + 1) * (_n + 1)];
             for (int f = 0, p = 0; f < 6; f++)
                 for (int v = 0; v <= _n; v++)
                     for (int u = 0; u <= _n; u++)
-                        _h[p++] = Round(height(Direction(f, u, v)));
+                        steps[p++] = Round(height(Direction(f, u, v)));
+            _h = Relative(steps, out _base);
             Measure();
         }
 
-        private HeightField(int n, float[] h) { _n = n; _h = h; Measure(); }
+        private HeightField(int n, double[] steps) { _n = n; _h = Relative(steps, out _base); Measure(); }
 
-        // Rounding keeps tiny differences between the engines' meshes out of the field.
-        private static float Round(double h) => (float)(Math.Floor(h * 1024 + 0.5) / 1024);
+        // Rounding keeps tiny differences between the engines' meshes out of the field. In steps.
+        private static double Round(double h) => Math.Floor(h * 1024 + 0.5);
+
+        private static int[] Relative(double[] steps, out long lowest)
+        {
+            double min = double.MaxValue, max = double.MinValue;
+            foreach (double s in steps)
+            {
+                if (double.IsNaN(s) || s <= 0) throw new ShapeException("height map contains a height that isn't positive");
+                min = Math.Min(min, s); max = Math.Max(max, s);
+            }
+            if (!(max < 1e15) || max - min > int.MaxValue) throw new ShapeException("height map's heights are too far apart");
+            lowest = (long)min;
+            var h = new int[steps.Length];
+            for (int i = 0; i < h.Length; i++) h[i] = (int)((long)steps[i] - lowest);
+            return h;
+        }
+
+        private double At(int p) => (_base + _h[p]) * Step;
 
         private Double3 Direction(int face, int u, int v)
         {
@@ -65,34 +90,99 @@ namespace VolumetricAsteroids.Core
             int iu = Math.Min((int)u, _n - 1), iv = Math.Min((int)v, _n - 1);
             u -= iu; v -= iv;
             int w = _n + 1, p = (f * w + iv) * w + iu;
-            double lo = _h[p] + ((double)_h[p + 1] - _h[p]) * u, hi = _h[p + w] + ((double)_h[p + w + 1] - _h[p + w]) * u;
+            double h00 = At(p), h10 = At(p + 1), h01 = At(p + w), h11 = At(p + w + 1);
+            double lo = h00 + (h10 - h00) * u, hi = h01 + (h11 - h01) * u;
             return lo + (hi - lo) * v;
         }
 
         private void Measure()
         {
-            double min = double.MaxValue, max = double.MinValue, slope = 0;
             int w = _n + 1;
+            _tiles = (_n + Tile - 1) / Tile;
+            int count = 6 * _tiles * _tiles;
+            _tileMin = new double[count]; _tileMax = new double[count]; _tileSlope = new double[count];
+            long min = long.MaxValue, max = long.MinValue, slope = 0;
             for (int f = 0; f < 6; f++)
-                for (int v = 0; v < w; v++)
-                    for (int u = 0; u < w; u++)
+                for (int tv = 0; tv < _tiles; tv++)
+                    for (int tu = 0; tu < _tiles; tu++)
                     {
-                        double h = _h[(f * w + v) * w + u];
-                        if (double.IsNaN(h) || h <= 0) throw new ShapeException("height map contains a height that isn't positive");
-                        min = Math.Min(min, h); max = Math.Max(max, h);
-                        if (u < _n) slope = Math.Max(slope, Math.Abs(_h[(f * w + v) * w + u + 1] - h));
-                        if (v < _n) slope = Math.Max(slope, Math.Abs(_h[(f * w + v + 1) * w + u] - h));
+                        // a tile's samples, its edges included, and the steps between them
+                        long lo = long.MaxValue, hi = long.MinValue, s = 0;
+                        for (int v = tv * Tile; v <= Math.Min(_n, (tv + 1) * Tile); v++)
+                            for (int u = tu * Tile; u <= Math.Min(_n, (tu + 1) * Tile); u++)
+                            {
+                                int p = (f * w + v) * w + u;
+                                long h = _h[p];
+                                lo = Math.Min(lo, h); hi = Math.Max(hi, h);
+                                if (u < Math.Min(_n, (tu + 1) * Tile)) s = Math.Max(s, Math.Abs(_h[p + 1] - h));
+                                if (v < Math.Min(_n, (tv + 1) * Tile)) s = Math.Max(s, Math.Abs(_h[p + w] - h));
+                            }
+                        int t = (f * _tiles + tv) * _tiles + tu;
+                        _tileMin[t] = (_base + lo) * Step; _tileMax[t] = (_base + hi) * Step; _tileSlope[t] = Slope(s);
+                        min = Math.Min(min, lo); max = Math.Max(max, hi); slope = Math.Max(slope, s);
                     }
-            Min = min; Max = max;
-            // A cell is 2/n wide on the face plane, where one unit is at least 1/3 rad (face corners); both axes combine.
-            MaxSlope = slope * _n * 0.5 * 3 * 1.5;
+            Min = (_base + min) * Step; Max = (_base + max) * Step;
+            MaxSlope = Slope(slope);
         }
+
+        // A cell is 2/n wide on the face plane, where one unit is at least 1/3 rad (face corners); both axes combine.
+        private double Slope(long steps) => steps * Step * _n * 0.5 * 3 * 1.5;
+
+        /// <summary>
+        /// Lowest and highest height, and largest slope as <see cref="MaxSlope"/> gives it, over the cells that directions within
+        /// an angle of a direction can fall in. Errs large: whole tiles of cells, one cell of margin.
+        /// </summary>
+        public void Local(Double3 d, double sinAngle, out double min, out double max, out double slope)
+        {
+            min = double.MaxValue; max = double.MinValue; slope = 0;
+            double l = d.Length;
+            if (!(sinAngle < 0.999) || !(l > 0)) { min = Min; max = Max; slope = MaxSlope; return; }
+            d = d * (1 / l);
+            const double edge = Math.PI / 4 + 1e-9;
+            for (int f = 0; f < 6; f++)
+            {
+                double s = (f & 1) == 0 ? 1 : -1, dw, da, db;
+                switch (f >> 1)
+                {
+                    case 0: dw = d.X * s; da = d.Y; db = d.Z; break;
+                    case 1: dw = d.Y * s; da = d.X; db = d.Z; break;
+                    default: dw = d.Z * s; da = d.X; db = d.Y; break;
+                }
+                // A face's points lie within 45 degrees of its axis seen along either face axis; so must some of the cone's.
+                if (!Span(dw, da, sinAngle, edge, out double a0, out double a1) || !Span(dw, db, sinAngle, edge, out double b0, out double b1)) continue;
+                int t0 = Cell(a0, -1) / Tile, t1 = Cell(a1, 1) / Tile, s0 = Cell(b0, -1) / Tile, s1 = Cell(b1, 1) / Tile;
+                for (int tv = s0; tv <= s1; tv++)
+                    for (int tu = t0; tu <= t1; tu++)
+                    {
+                        int t = (f * _tiles + tv) * _tiles + tu;
+                        min = Math.Min(min, _tileMin[t]); max = Math.Max(max, _tileMax[t]); slope = Math.Max(slope, _tileSlope[t]);
+                    }
+            }
+            if (min > max) { min = Min; max = Max; slope = MaxSlope; }
+        }
+
+        // Face coordinate (tangent) range of a cone seen in the plane of the face's axis w and one face axis x: the angle around
+        // the other axis lies within asin(sin angle / length in that plane) of the axis'.
+        private static bool Span(double w, double x, double sinAngle, double edge, out double lo, out double hi)
+        {
+            lo = -1; hi = 1;
+            double rho = Math.Sqrt(w * w + x * x);
+            if (rho <= sinAngle * 1.000001 + 1e-9) return true;
+            double mid = Math.Atan2(x, w), half = Math.Asin(Math.Min(1, sinAngle / rho)) + 1e-9;
+            double a = Math.Max(mid - half, -edge), b = Math.Min(mid + half, edge);
+            if (a > b) return false;
+            lo = Math.Max(-1, Math.Tan(a)); hi = Math.Min(1, Math.Tan(b));
+            return true;
+        }
+
+        // A face coordinate's cell, moved by a cell of margin.
+        private int Cell(double a, int margin) => Math.Max(0, Math.Min(_n - 1, (int)Math.Floor((a + 1) * 0.5 * _n) + margin));
 
         /// <summary>Bakes a closed triangle mesh around the origin. Rays that hit nothing take the nearest vertex's height.</summary>
         public static HeightField FromMesh(double[] xyz, int[] triangles, int cellsPerFace)
         {
             int w = cellsPerFace + 1;
-            var h = new float[6 * w * w];
+            var h = new double[6 * w * w];
             for (int t = 0; t + 2 < triangles.Length; t += 3)
             {
                 Double3 a = V(xyz, triangles[t]), b = V(xyz, triangles[t + 1]), c = V(xyz, triangles[t + 2]);

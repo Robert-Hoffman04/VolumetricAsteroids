@@ -225,4 +225,27 @@ public class FieldTests
         Assert.InRange(perHuge, perSmall * 0.5, perSmall * 1.5);
         Assert.True(large < small * 1.5 && huge < small * 1.5);
     }
+
+    [Fact]
+    public void DigOutsideTheEditRangeFailsAndDigsNothing()
+    {
+        var f = new DensityField(Make.Shape(10, 3, "sphere"), 0.5);
+        double edge = f.ChunkSize * (1 << EditTree.MaxLevel);
+        f.Dig(new DigCapsule(new Double3(9, 0, 0), new Double3(9, 0, 0), 2));
+        EditTree before = f.Edits;
+        // wholly beyond the range on one side, which clamping once took as the edge chunks, and no box at all
+        foreach (var d in new[] { new DigCapsule(new Double3(edge + 10, 0, 0), new Double3(edge + 1e6, 0, 0), 1),
+            new DigCapsule(new Double3(0, -edge - 50, 0), new Double3(0, -edge - 10, 0), 2), new DigCapsule(new Double3(double.NaN, 0, 0), new Double3(0, 0, 0), 1) })
+        {
+            Assert.False(f.CanDig(d));
+            Assert.Throws<ArgumentOutOfRangeException>(() => f.Dig(d));
+            Assert.Same(before, f.Edits);
+        }
+        // partly beyond: only the part within is dug, the same as a dig ending inside the range
+        var g = new DensityField(Make.Shape(10, 3, "sphere"), 0.5);
+        var part = new DigCapsule(new Double3(0, 0, 0), new Double3(edge + 1e6, 0, 0), 2);
+        Assert.True(f.CanDig(part));
+        f.Dig(part); g.Dig(new DigCapsule(new Double3(9, 0, 0), new Double3(9, 0, 0), 2)); g.Dig(new DigCapsule(new Double3(0, 0, 0), new Double3(40, 0, 0), 2));
+        foreach (double x in new[] { 0.0, 5, 9, 9.9 }) Assert.Equal(g.Evaluate(new Double3(x, 0.3, 0.1)), f.Evaluate(new Double3(x, 0.3, 0.1)));
+    }
 }

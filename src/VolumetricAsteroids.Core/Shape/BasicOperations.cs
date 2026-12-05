@@ -98,6 +98,11 @@ namespace VolumetricAsteroids.Core
     public sealed class HeightOperation : SourceOperation
     {
         private readonly HeightField _field;
+        /// <summary>
+        /// Set by <see cref="ShapeExtent.Outer"/> on its thread: the extent is found from bounds and feeds derived data (voxel
+        /// size, relative heights for colours), so it keeps the bounds it was first measured with.
+        /// </summary>
+        [ThreadStatic] internal static bool GlobalBounds;
         public HeightOperation(OperationArgs args, HeightField field) : base(args) { _field = field; }
         protected override double Evaluate(Double3 p) => _field.Sample(p) - p.Length;
 
@@ -105,9 +110,12 @@ namespace VolumetricAsteroids.Core
         {
             double l = c.Length;
             if (l - r < _field.Min * 0.25) return new Interval(_field.Min - (l + r), _field.Max - Math.Max(0, l - r));
-            double spread = _field.MaxSlope * Math.Min(Math.PI, r * 1.6 / l);
+            // heights and slope of the cells the sphere's directions fall in; the whole field's for the extent, which must not change
+            double min = _field.Min, max = _field.Max, slope = _field.MaxSlope;
+            if (!GlobalBounds) _field.Local(c, r / l, out min, out max, out slope);
+            double spread = slope * Math.Min(Math.PI, r * 1.6 / l);
             double h = _field.Sample(c);
-            return new Interval(Math.Max(_field.Min, h - spread) - (l + r), Math.Min(_field.Max, h + spread) - (l - r));
+            return new Interval(Math.Max(min, h - spread) - (l + r), Math.Min(max, h + spread) - (l - r));
         }
     }
 

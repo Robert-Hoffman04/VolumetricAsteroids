@@ -110,7 +110,9 @@ namespace VolumetricAsteroids.Core
         /// <summary>
         /// Removes a volume; returns where the surface may have changed, added to 'into' if given. Cost follows the surface of the
         /// volume: cubes deep inside it are emptied in one go, also where the original rock can't cheaply be told to be empty there.
-        /// Digging only lowers samples, so the order of digs doesn't matter. If it throws, nothing is dug.
+        /// Digging only lowers samples, so the order of digs doesn't matter. If it throws, nothing is dug: a volume wholly
+        /// outside the edit range, or with no valid box, throws ArgumentOutOfRangeException (see <see cref="CanDig"/>); of one
+        /// partly outside, only the part within is dug.
         /// </summary>
         public ChangedChunks Dig(IDigShape dig, ChangedChunks into = null)
         {
@@ -119,6 +121,7 @@ namespace VolumetricAsteroids.Core
             dig.Box(out Double3 min, out Double3 max);
             // a sample is lowered up to 2 voxels outside the volume
             double pad = 2 * VoxelSize;
+            if (!CanDig(min, max, pad)) throw new ArgumentOutOfRangeException(nameof(dig), "the dig is wholly outside the edit range");
             var job = new DigJob { Dig = dig, Lo = Clamped(min, -pad), Hi = Clamped(max, pad), Changed = changed };
             int level = edits.Level;
             while (level < EditTree.MaxLevel && !(Fits(job.Lo, level) && Fits(job.Hi, level))) level++;
@@ -134,6 +137,25 @@ namespace VolumetricAsteroids.Core
             return changed;
         }
 
+        /// <summary>
+        /// Whether a volume reaches the edit range, so <see cref="Dig"/> takes it. Only its part within the range is dug: there is
+        /// no rock beyond it to dig.
+        /// </summary>
+        public bool CanDig(IDigShape dig)
+        {
+            dig.Box(out Double3 min, out Double3 max);
+            return CanDig(min, max, 2 * VoxelSize);
+        }
+
+        // chunks from -2^MaxLevel to 2^MaxLevel - 1; NaN reaches nothing
+        private bool CanDig(Double3 min, Double3 max, double pad)
+        {
+            const double m = 1 << EditTree.MaxLevel;
+            bool Overlaps(double lo, double hi) { double a = Math.Floor((lo - pad) / ChunkSize), b = Math.Floor((hi + pad) / ChunkSize); return a <= b && b >= -m && a < m; }
+            return Overlaps(min.X, max.X) && Overlaps(min.Y, max.Y) && Overlaps(min.Z, max.Z);
+        }
+
+        // the part within the edit range, which CanDig has found to overlap it
         private ChunkCoord Clamped(Double3 p, double pad)
         {
             int At(double x) { const int m = 1 << EditTree.MaxLevel; double c = Math.Floor((x + pad) / ChunkSize); return c >= m ? m - 1 : c >= -m ? (int)c : -m; }

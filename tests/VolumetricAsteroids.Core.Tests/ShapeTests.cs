@@ -285,4 +285,42 @@ public class ShapeTests
             Assert.InRange(Make.Bumpy.Sample(new Double3(1, 1 - 1e-9, a)) - Make.Bumpy.Sample(new Double3(1 - 1e-9, 1, a)), -1e-6, 1e-6);
         }
     }
+
+    // flat at 10 m but for a steep spike near +X, so one region's slope must not loosen bounds elsewhere
+    private static readonly HeightField Spiky = new HeightField(128, d => 10 + 6 * Math.Max(0, d.Normalized.X - 0.97) / 0.03 + 0.3 * Math.Sin(7 * d.Y) * Math.Sin(5 * d.Z));
+
+    [Fact]
+    public void HeightBoundsAreLocalAndConservative()
+    {
+        Shape s = ShapeRecipe.Parse(new ShapeNode(ShapeRecipe.NodeName).Add("name", "spiky").Add(new ShapeNode("OP").Add("type", "stock")))
+            .Build(new ShapeContext { Radius = 10, Seed = 1, Stock = () => Spiky });
+        var rng = new Rng(11);
+        double near = 0, far = 0;
+        for (int i = 0; i < 20000; i++)
+        {
+            Double3 c = rng.Direction() * rng.Range(0, 20);
+            double r = i % 3 == 0 ? rng.Range(0.01, 0.5) : rng.Range(0.1, 8);
+            Interval b = s.Bound(c, r);
+            for (int k = 0; k < 12; k++)
+            {
+                Double3 p = c + rng.Direction() * (k < 4 ? r : rng.Range(0, r));
+                double v = s.Evaluate(p);
+                Assert.True(v >= b.Lo - 1e-9 && v <= b.Hi + 1e-9, $"{v} outside {b.Lo}..{b.Hi}, c={c.X},{c.Y},{c.Z} r={r}");
+            }
+            if (c.Length > 9 && c.Length < 11 && r > 1 && r < 2) { if (c.X / c.Length < 0) far = Math.Max(far, b.Hi - b.Lo); else if (c.X / c.Length > 0.98) near = Math.Max(near, b.Hi - b.Lo); }
+        }
+        // away from the spike a node's bound is about its own size, not the spike's slope
+        Assert.True(far < 2 * 2 + 2, $"far {far}, near {near}");
+        Assert.True(near > far, $"far {far}, near {near}");
+    }
+
+    [Fact]
+    public void HeightFieldKeepsItsStepFarFromTheCentre()
+    {
+        // 1/1024 m steps survive at a radius where a float would round them to 0.5 m
+        var h = new HeightField(16, d => 1e7 + (d.Normalized.X > 0 ? 1.0 / 1024 : 0));
+        Assert.Equal(1e7 + 1.0 / 1024, h.Sample(new Double3(1, 0, 0)));
+        Assert.Equal(1e7, h.Sample(new Double3(-1, 0, 0)));
+        Assert.Equal(1e7, h.Min);
+    }
 }

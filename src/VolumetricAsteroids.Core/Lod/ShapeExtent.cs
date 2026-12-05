@@ -8,6 +8,14 @@ namespace VolumetricAsteroids.Core
         /// <summary>Distance from the centre that the rock certainly stays within. Cost doesn't depend on the voxel size.</summary>
         public static double Outer(Shape shape, double hint)
         {
+            bool was = HeightOperation.GlobalBounds;
+            HeightOperation.GlobalBounds = true;
+            try { return Search(shape, hint); }
+            finally { HeightOperation.GlobalBounds = was; }
+        }
+
+        private static double Search(Shape shape, double hint)
+        {
             for (double r = hint; r < hint * 1e6; r *= 1.5)
             {
                 double found = 0;
