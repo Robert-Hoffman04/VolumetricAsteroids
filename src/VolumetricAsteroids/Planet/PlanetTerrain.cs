@@ -168,7 +168,7 @@ namespace VolumetricAsteroids
             PlanetSphere.Shut(pqs);
             Body = b;
             PlanetQueries.Register(pqs, Stack);
-            Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel) { Near = PlanetNear.For(Stack, Planets.Voxel / DensityField.PerVoxel) };
+            Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel) { Near = PlanetNear.For(Stack, Planets.Voxel / DensityField.PerVoxel), Height = Stack.Height, HeightRadius = Stack.Sphere.Radius };
             var lod = new LodSurface { Field = Field, LowestRadius = Stack.Min, HighestRadius = Stack.Max, OriginStep = 1000 };
             Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Stack.Max + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
             Surface.Failed = e => Debug.LogException(e);
@@ -195,7 +195,7 @@ namespace VolumetricAsteroids
             PqsStack stack = PlanetSphere.OceanStack(ocean, out string why);
             if (stack == null || ocean.surfaceMaterial == null) return;
             PlanetSphere.Shut(ocean);
-            var field = new DensityField(PlanetShape.Of(stack), Planets.Voxel);
+            var field = new DensityField(PlanetShape.Of(stack), Planets.Voxel) { Height = stack.Height, HeightRadius = stack.Sphere.Radius };
             var lod = new LodSurface { Field = field, LowestRadius = stack.Min - 1, HighestRadius = stack.Max + 1, OriginStep = 1000 };
             Ocean = AsteroidSurface.CreatePlanet(ocean.transform, lod, stack.Max + 4 * Planets.Voxel, 15, ocean.surfaceMaterial, new PlanetPaint(ocean, stack));
             Ocean.Failed = e => Debug.LogException(e);

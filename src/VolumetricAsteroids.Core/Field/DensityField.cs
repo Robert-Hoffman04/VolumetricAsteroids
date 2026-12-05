@@ -24,6 +24,25 @@ namespace VolumetricAsteroids.Core
         /// height at the ball's direction and a largest slope). Only ever narrows <see cref="Bound"/>.</summary>
         public Func<Double3, double, Interval> Near;
 
+        /// <summary>
+        /// For a planet (the shape is exactly height(direction) - distance): the height along a direction. When set, detail
+        /// levels above 0 sample the shape from a direction grid (<see cref="RadialGrid"/>) and their vertices are put exactly on
+        /// the surface along their direction; level 0 (the collision surface) keeps the shape's own samples.
+        /// </summary>
+        public Func<Double3, double> Height;
+        /// <summary>Radius that sets the direction grids' steps (the planet's).</summary>
+        public double HeightRadius = 1;
+
+        /// <summary>Face-coordinate step of a level's direction grid.</summary>
+        public double GridStep(int level) => RadialGrid.Step(HeightRadius, VoxelSize * (1 << level));
+
+        /// <summary>
+        /// Radius to add to a ball so that a bound over it also holds the grid-sampled densities used for nodes up to this level
+        /// and their coarser neighbours': an interpolated height is a blend of node heights whose directions are within
+        /// <see cref="RadialGrid.Spread"/> of the point's, and a ball grown by distance times that angle holds those rays.
+        /// </summary>
+        public double GridPad(int level, Double3 c, double r) => Height == null ? 0 : (c.Length + r) * RadialGrid.Spread(GridStep(level + 1)) * 1.000001;
+
         /// <summary>The shape's bound of the density within a ball, narrowed by <see cref="Near"/>.</summary>
         public Interval Bound(Double3 c, double r)
         {
@@ -107,7 +126,8 @@ namespace VolumetricAsteroids.Core
             double size = ChunkSize * (1 << level), half = size * 0.5, q = VoxelSize / PerVoxel;
             var center = new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half);
             // samples from -1 to 16 reach one voxel beyond a chunk
-            Interval b = Bound(center, (half + (level == 0 ? VoxelSize : VoxelSize * (2 << level))) * 1.7320508075688772 * 1.000001);
+            double r = (half + (level == 0 ? VoxelSize : VoxelSize * (2 << level))) * 1.7320508075688772 * 1.000001;
+            Interval b = Bound(center, r + GridPad(level, center, r));
             return b.Lo <= q && b.Hi >= -q;
         }
 
@@ -285,10 +305,15 @@ namespace VolumetricAsteroids.Core
         /// <summary>
         /// Densities in metres, not rounded, on a grid whose step is 2^level voxels. A value depends only on its position.
         /// </summary>
-        public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result)
+        public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result) =>
+            SampleLevel(level, ox, oy, oz, n, edits, scratch, result, null);
+
+        /// <summary>As above; with a grid, a planet's levels above 0 sample the shape from its direction grid.</summary>
+        public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result, RadialGrid grid)
         {
             scratch.SetGrid(ox, oy, oz, n, VoxelSize * (1 << level));
-            Shape.Evaluate(scratch);
+            if (grid != null && Height != null && level >= 1) grid.Densities(Height, GridStep(level), scratch);
+            else Shape.Evaluate(scratch);
             EditTree tree = _edits;
             EditNode last = null;
             ChunkCoord at = default;
@@ -307,6 +332,26 @@ namespace VolumetricAsteroids.Core
                         }
                         result[p] = d;
                     }
+        }
+
+        /// <summary>One sample of a level (index in that level's steps), as <see cref="SampleLevel(int, int, int, int, int, bool, SampleBlock, double[], RadialGrid)"/> gives it.</summary>
+        public double SampleAt(int level, int ix, int iy, int iz, bool edits, RadialGrid grid, SampleBlock scratch)
+        {
+            double step = VoxelSize * (1 << level), x = ix * step, y = iy * step, z = iz * step, d;
+            if (grid != null && Height != null && level >= 1) d = grid.Interpolated(Height, GridStep(level), x, y, z) - Math.Sqrt(x * x + y * y + z * z);
+            else
+            {
+                scratch.SetGrid(ix, iy, iz, 1, step);
+                Shape.Evaluate(scratch);
+                d = scratch.D[0];
+            }
+            if (edits)
+            {
+                int sx = ix << level, sy = iy << level, sz = iz << level;
+                EditNode e = _edits.Find(0, ChunkCoord.FromCell(sx, sy, sz));
+                if (e != null) d = WithEdits(d, e.At(sx & 15, sy & 15, sz & 15));
+            }
+            return d;
         }
 
         private double WithEdits(double d, sbyte low)

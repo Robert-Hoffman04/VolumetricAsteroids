@@ -1,0 +1,101 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using VolumetricAsteroids.Core;
+using VolumetricAsteroids.Core.Pqs;
+using Xunit;
+
+/// <summary>A small planet meshed from its direction grids: watertight across levels and digs, vertices on the surface.</summary>
+public class PlanetLodTests
+{
+    private const double R = 600;
+
+    private static int[] Perm(int seed)
+    {
+        var r = new Random(seed); var p = new int[512];
+        for (int i = 0; i < 256; i++) p[i] = r.Next(255);
+        for (int i = 0; i < 512; i++) p[i] = p[i & 0xFF];
+        return p;
+    }
+
+    private static PqsStack Stack()
+    {
+        var sphere = new PqsSphere { Radius = R, RadiusMin = R - 40, RadiusMax = R + 40, RadiusDelta = 80, MapCoords = true };
+        return new PqsStack(sphere, new List<PqsMod> { new PqsSimplexHeight(new PqsSimplex(Perm(1), 30, 0.5, 4), 25, true) });
+    }
+
+    private static DensityField Field(PqsStack s) =>
+        new DensityField(PlanetShape.Of(s), 0.5) { Near = PlanetNear.For(s, 0.5 / DensityField.PerVoxel), Height = s.Height, HeightRadius = R };
+
+    private static List<LodMesh> Meshes(DensityField f, PqsStack s, Double3 eye, out LodMesher mesher)
+    {
+        var m = new LodMesher();
+        mesher = m;
+        var surface = new LodSurface { Field = f, LowestRadius = s.Min, HighestRadius = s.Max, OriginStep = 0 };
+        return new LodTree(f, s.Max + 2, 2.5, new[] { eye }).Select().Select(k => m.Build(surface, k)).Where(x => x != null).ToList();
+    }
+
+    private static (long, long, long) Point(LodMesh m, int i) =>
+        ((long)Math.Round((m.Origin.X + m.Positions[3 * i]) * 4096), (long)Math.Round((m.Origin.Y + m.Positions[3 * i + 1]) * 4096), (long)Math.Round((m.Origin.Z + m.Positions[3 * i + 2]) * 4096));
+
+    private static int Open(List<LodMesh> meshes)
+    {
+        var count = new Dictionary<((long, long, long), (long, long, long)), int>();
+        foreach (LodMesh m in meshes)
+            for (int t = 0; t < m.Triangles.Length; t += 3)
+                for (int k = 0; k < 3; k++)
+                {
+                    var a = Point(m, m.Triangles[t + k]); var b = Point(m, m.Triangles[t + (k + 1) % 3]);
+                    count.TryGetValue((a, b), out int n); count[(a, b)] = n + 1;
+                    count.TryGetValue((b, a), out n); count[(b, a)] = n - 1;
+                }
+        return count.Values.Count(v => v != 0);
+    }
+
+    // Distance from the surface along the direction, allowing for the float positions of a mesh (about 3e-5 m here): the least
+    // over directions within that of the point's. The stack has rare steps of millimetres narrower than that.
+    private static double Within(PqsStack s, Double3 p)
+    {
+        double best = double.MaxValue, l = p.Length, d = 6e-5;
+        for (int k = 0; k < 27; k++)
+            best = Math.Min(best, Math.Abs(l - s.Height(p + new Double3((k % 3 - 1) * d, (k / 3 % 3 - 1) * d, (k / 9 - 1) * d))));
+        return best;
+    }
+
+    [Theory]
+    [InlineData(0.0)]
+    [InlineData(12.0)]
+    [InlineData(70.0)]
+    [InlineData(150.0)]
+    public void GridMeshedPlanetIsWatertightAndExact(double away)
+    {
+        PqsStack s = Stack();
+        DensityField f = Field(s);
+        Double3 dir = new Double3(0.3, 0.9, 0.2).Normalized;
+        Double3 ground = dir * s.Height(dir);
+        bool dig = away > 0;
+        Double3 side = Double3.Cross(dir, new Double3(1, 0, 0)).Normalized;
+        Double3 at = (dir + side * (away / R)).Normalized;
+        at = at * s.Height(at);
+        // a dig at the surface, near (full detail) or far (lower detail pieces meet grid-meshed ones around it)
+        if (dig) f.Dig(new DigCapsule(at, at + side * 4, 7));
+        long m0 = LodMesher.Moved;
+        long r0 = LodMesher.Radial;
+        List<LodMesh> m = Meshes(f, s, ground + dir * 3, out LodMesher mesher);
+        Assert.True(m.Select(x => x.Key.Level).Distinct().Count() >= 4);
+        Assert.Equal(0, Open(m));
+        Assert.True(LodMesher.Radial > r0, "radial " + (LodMesher.Radial - r0));
+        // every lower-detail vertex away from the dig is exactly on height(dir)
+        double worst = 0; int checkedCount = 0; var bad = new List<string>();
+        foreach (LodMesh x in m.Where(x => x.Key.Level > 0))
+            for (int i = 0; i < x.VertexCount; i++)
+            {
+                var p = new Double3(x.Origin.X + x.Positions[3 * i], x.Origin.Y + x.Positions[3 * i + 1], x.Origin.Z + x.Positions[3 * i + 2]);
+                if (dig && (p - at).Length < 30) continue;
+                double e = Within(s, p); if (e > 0.001) bad.Add(x.Key.Level + ":" + e.ToString("F4")); worst = Math.Max(worst, e); checkedCount++;
+            }
+        if (away > 50) Assert.True(LodMesher.Moved > m0, "a dig moves vertices by the field");
+        Assert.True(checkedCount > 1000, "checked " + checkedCount);
+        Assert.True(worst < 0.001, worst + " " + bad.Count + " " + string.Join(" ", bad.Take(20)));
+    }
+}

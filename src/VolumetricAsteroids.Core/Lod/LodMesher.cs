@@ -43,7 +43,8 @@ namespace VolumetricAsteroids.Core
     {
         private const int N = ChunkCoord.Size;
         private double[] _d = new double[0];
-        private readonly SampleBlock _block = new SampleBlock(), _points = new SampleBlock();
+        private readonly SampleBlock _block = new SampleBlock(), _points = new SampleBlock(), _one = new SampleBlock();
+        private readonly RadialGrid _grid = new RadialGrid();
         private readonly Dictionary<int, int> _vertex = new Dictionary<int, int>(); // packed level bit and cell -> index, -1 if none
         private readonly List<double> _pos = new List<double>(); // asteroid-local metres
         private readonly List<float> _normal = new List<float>();
@@ -58,6 +59,11 @@ namespace VolumetricAsteroids.Core
         /// <summary>Statistics (approximate under threads): pieces asked for; rejected by bounds before sampling; sampled with all
         /// samples on one side; sampled with a crossing yet no triangle of their own.</summary>
         public static long Pieces, Rejected, OneSided, Empty;
+        /// <summary>Statistics: lower-detail vertices put on the surface along their direction (one height each), and moved by
+        /// the 3D field instead (near edits).</summary>
+        public static long Radial, Moved;
+        /// <summary>Height evaluations of the last piece built (grid directions plus vertices).</summary>
+        public int LastEvaluations;
 
         /// <summary>Returns null if the node has no surface.</summary>
         public LodMesh Build(LodSurface surface, LodKey key)
@@ -72,7 +78,9 @@ namespace VolumetricAsteroids.Core
             bool edits = _field.HasEditsNear(key.Level, c) || border && _field.HasEditsNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1));
             System.Threading.Interlocked.Increment(ref Pieces);
             if (!edits && !Possible(key)) { System.Threading.Interlocked.Increment(ref Rejected); return null; }
-            _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d);
+            _grid.Reset(); LastEvaluations = 0;
+            _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d, _grid);
+            if (border && _field.Height != null) CoarseSamples(edits);
             // all on one side: no surface (blends of samples on one side stay on it)
             bool any = false, all = true;
             for (int i = 0, n = _s * _s * _s; i < n && (all || !any); i++) { bool r = Rock(_d[i]); any |= r; all &= r; }
@@ -103,7 +111,8 @@ namespace VolumetricAsteroids.Core
                     {
                         var c = new Double3(((double)key.Coord.X * N + _first) * voxel + (x + 0.5) * part, ((double)key.Coord.Y * N + _first) * voxel + (y + 0.5) * part, ((double)key.Coord.Z * N + _first) * voxel + (z + 0.5) * part);
                         // reaches one cell into the next part, so that every cell's corners are within one part
-                        Interval i = _field.Bound(c, (part * 0.5 + voxel) * 1.7320508075688772 * 1.000001);
+                        double r = (part * 0.5 + voxel) * 1.7320508075688772 * 1.000001;
+                        Interval i = _field.Bound(c, r + _field.GridPad(key.Level, c, r));
                         if (i.Lo <= q && i.Hi >= -q) return true;
                     }
             return false;
@@ -133,6 +142,26 @@ namespace VolumetricAsteroids.Core
                             sum += At(sx, sy, sz); n++;
                         }
                         _d[((z - _first) * _s + y - _first) * _s + x - _first] = sum / n;
+                    }
+        }
+
+        /// <summary>
+        /// A planet's samples come from a direction grid per level, so a coarser neighbour's samples are its level's, not this
+        /// one's at the same points. Where a coarser neighbour touches, its own samples (every second one here) are taken as it
+        /// takes them, so both sides blend the same values.
+        /// </summary>
+        private void CoarseSamples(bool edits)
+        {
+            int end = _first + _s;
+            ChunkCoord c = _key.Coord;
+            for (int z = _first; z < end; z += 2)
+                for (int y = _first; y < end; y += 2)
+                    for (int x = _first; x < end; x += 2)
+                    {
+                        if (!TouchesCoarser(x, y, z)) continue;
+                        // global index at this level is even (node origin and _first are), so half of it is the coarser level's
+                        int gx = c.X * N + x, gy = c.Y * N + y, gz = c.Z * N + z;
+                        _d[((z - _first) * _s + y - _first) * _s + x - _first] = _field.SampleAt(_key.Level + 1, gx >> 1, gy >> 1, gz >> 1, edits, _grid, _one);
                     }
         }
 
@@ -263,7 +292,31 @@ namespace VolumetricAsteroids.Core
         {
             var list = new List<int>();
             for (int i = 0; i < _moves.Count; i++) if (_moves[i]) list.Add(i);
-            if (list.Count == 0) return;
+            if (list.Count == 0) { LastEvaluations = _grid.Count; return; }
+            if (_field.Height != null)
+            {
+                // the exact surface along each vertex's own direction: one height each, where no edit can change it
+                var rest = new List<int>();
+                EditTree tree = _field.Edits;
+                foreach (int i in list)
+                {
+                    var p = new Double3(_pos[3 * i], _pos[3 * i + 1], _pos[3 * i + 2]);
+                    double l = p.Length;
+                    if (!(l > 0)) { rest.Add(i); continue; }
+                    Double3 dir = p * (1 / l);
+                    double hgt = _field.Height(dir);
+                    Double3 q = dir * hgt;
+                    if (!tree.IsEmpty && Touched(tree, p, q)) { rest.Add(i); continue; }
+                    _pos[3 * i] = q.X; _pos[3 * i + 1] = q.Y; _pos[3 * i + 2] = q.Z;
+                    System.Threading.Interlocked.Increment(ref Radial);
+                }
+                LastEvaluations = _grid.Count + list.Count;
+                System.Threading.Interlocked.Add(ref RadialGrid.Evaluations, list.Count);
+                System.Threading.Interlocked.Add(ref Moved, rest.Count);
+                list = rest;
+                if (list.Count == 0) return;
+            }
+            else LastEvaluations = _grid.Count;
             double h = _field.VoxelSize * 0.5;
             var start = new double[list.Count * 3];
             for (int k = 0; k < list.Count; k++) for (int j = 0; j < 3; j++) start[3 * k + j] = _pos[3 * list[k] + j];
@@ -288,6 +341,22 @@ namespace VolumetricAsteroids.Core
                     Move(3 * i, start[3 * k], t * gx, max); Move(3 * i + 1, start[3 * k + 1], t * gy, max); Move(3 * i + 2, start[3 * k + 2], t * gz, max);
                 }
             }
+        }
+
+        /// <summary>Whether any full-detail chunk with edits touches the box around a vertex's start and its place on the
+        /// surface, grown by a chunk. A pure function of the two points, so both sides of a border decide alike.</summary>
+        private bool Touched(EditTree tree, Double3 a, Double3 b)
+        {
+            double cs = _field.ChunkSize;
+            int x0 = (int)Math.Floor(Math.Min(a.X, b.X) / cs) - 1, x1 = (int)Math.Floor(Math.Max(a.X, b.X) / cs) + 1;
+            int y0 = (int)Math.Floor(Math.Min(a.Y, b.Y) / cs) - 1, y1 = (int)Math.Floor(Math.Max(a.Y, b.Y) / cs) + 1;
+            int z0 = (int)Math.Floor(Math.Min(a.Z, b.Z) / cs) - 1, z1 = (int)Math.Floor(Math.Max(a.Z, b.Z) / cs) + 1;
+            if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 4096) return true;
+            for (int z = z0; z <= z1; z++)
+                for (int y = y0; y <= y1; y++)
+                    for (int x = x0; x <= x1; x++)
+                        if (tree.Find(0, new ChunkCoord(x, y, z)) != null) return true;
+            return false;
         }
 
         private void Move(int i, double from, double by, double max)
