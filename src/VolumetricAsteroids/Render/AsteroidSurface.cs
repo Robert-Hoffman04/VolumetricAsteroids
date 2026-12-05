@@ -379,6 +379,22 @@ namespace VolumetricAsteroids
             return s;
         }
 
+        /// <summary>
+        /// A planet's surface, drawn with the body's own terrain material on a layer. No dug-rock material: planets aren't dug yet.
+        /// </summary>
+        public static AsteroidSurface CreatePlanet(Transform parent, LodSurface surface, double extent, int layer, Material material)
+        {
+            var go = new GameObject("VolumetricPlanetSurface") { layer = layer };
+            go.transform.SetParent(parent, false);
+            var s = go.AddComponent<AsteroidSurface>();
+            s._surface = surface; s._extent = extent; s._outside = new[] { material }; s._layer = layer;
+            s._full = false;
+            s._block = new MaterialPropertyBlock();
+            s._block.SetFloat(NoBatch, 1);
+            s._both = s._outside;
+            return s;
+        }
+
         /// <summary>About how many triangles the whole surface has at full detail: two per voxel face of a sphere that wide.</summary>
         public static double FullDetailTriangles(double extent, double voxel) => 8 * Math.PI * extent * extent / (voxel * voxel);
 
@@ -449,7 +465,7 @@ namespace VolumetricAsteroids
                 foreach (Vessel v in FlightGlobals.VesselsLoaded)
                 {
                     if (v == null) continue;
-                    if (v == _part.vessel)
+                    if (_part != null && v == _part.vessel)
                     {
                         foreach (Part p in v.parts) if (p != _part) Near(list, p.transform.position);
                     }
@@ -548,7 +564,7 @@ namespace VolumetricAsteroids
             for (int t = 0; t < m.Triangles.Length; t += 3)
             {
                 int a = m.Triangles[t], b = m.Triangles[t + 1], c = m.Triangles[t + 2];
-                if (m.Open[a] > 0.99f && m.Open[b] > 0.99f && m.Open[c] > 0.99f) { outside.Add(a); outside.Add(b); outside.Add(c); continue; }
+                if (cutMaterial == null || m.Open[a] > 0.99f && m.Open[b] > 0.99f && m.Open[c] > 0.99f) { outside.Add(a); outside.Add(b); outside.Add(c); continue; }
                 // not the triangle's own direction, which is noisy and would make the borders ragged
                 Vector3 nrm = At(m.Normals, a) + At(m.Normals, b) + At(m.Normals, c);
                 float ax = Mathf.Abs(nrm.x), ay = Mathf.Abs(nrm.y), az = Mathf.Abs(nrm.z);

@@ -53,6 +53,12 @@ namespace VolumetricAsteroids
         public static bool RockShieldingParts = true;
         public static double RockShieldingPartHalving = 1;
 
+        /// <summary>Replace rocky planets' terrain with diggable rock. Off: planets are left to the game entirely.</summary>
+        public static bool Planets = true;
+        /// <summary>Bodies, by name, whose terrain is never replaced.</summary>
+        public static readonly System.Collections.Generic.HashSet<string> PlanetBlacklist =
+            new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+
         public static void Load()
         {
             foreach (ConfigNode n in GameDatabase.Instance.GetConfigNodes("VOLUMETRIC_ASTEROIDS_SETTINGS"))
@@ -83,6 +89,13 @@ namespace VolumetricAsteroids
                 if (bool.TryParse(n.GetValue("rockShieldingParts"), out bool sp)) RockShieldingParts = sp;
                 RockShieldingPartHalving = Number(n, "rockShieldingPartHalving", RockShieldingPartHalving, 0.001, 1000);
                 RockShieldingInterval = Number(n, "rockShieldingInterval", RockShieldingInterval, 0.5, 600);
+                if (bool.TryParse(n.GetValue("planets"), out bool planets)) Planets = planets;
+                if (n.HasValue("planetBlacklist"))
+                {
+                    PlanetBlacklist.Clear();
+                    foreach (string name in n.GetValue("planetBlacklist").Split(','))
+                        if (name.Trim().Length > 0) PlanetBlacklist.Add(name.Trim());
+                }
             }
         }
 
