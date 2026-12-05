@@ -33,8 +33,10 @@ namespace VolumetricAsteroidsDev
             yield return new WaitForSecondsRealtime(3);
             if (Want("pad")) yield return Guarded(Pad(), "pad");
             if (Want("rover")) yield return Guarded(Rover(), "rover");
-            if (Want("mun")) yield return Guarded(Mun(), "mun");
+            if (Want("mun")) yield return Guarded(Mun("mun"), "mun");
             if (Want("soi")) yield return Guarded(Soi(), "soi");
+            // dev only, never by default: the same Mun landing with stock's terrain (planets off), to compare how still it sits
+            if (Only.Contains("munstock")) { Settings.Planets = false; yield return Guarded(Mun("munstock"), "munstock"); Settings.Planets = true; }
             _done = true;
         }
 
@@ -67,17 +69,34 @@ namespace VolumetricAsteroidsDev
         private IEnumerator Ready(string what)
         {
             yield return Until(() => HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && FlightGlobals.ActiveVessel != null && !FlightGlobals.ActiveVessel.packed
-                && PlanetTerrain.Instance != null && PlanetTerrain.Instance.ShownAt >= 0, 240, what + " flight ready");
+                && (!Settings.Planets || PlanetTerrain.Instance != null && PlanetTerrain.Instance.ShownAt >= 0), 240, what + " flight ready");
             PlanetTerrain t = PlanetTerrain.Instance;
+            if (!Settings.Planets) { yield return new WaitForSecondsRealtime(5); yield break; }
             Trace(what + ": ground ready " + S(Math.Round(t.ShownAt, 1)) + " s after scene start; body " + (t.Body != null ? t.Body.bodyName : "none") + "; colliders "
                 + (t.Collision != null ? t.Collision.Chunks + " chunks, " + t.Collision.Triangles + " triangles" : "none"));
         }
 
-        /// <summary>The vessel's lowest point over the ground for a while: how much it moves and whether it ever sinks.</summary>
-        private IEnumerator Still(string what, float seconds, double maxSpeed, double maxJitter)
+        /// <summary>Waits until the vessel has come to rest after unpacking (under 0.2 m/s for a second), at most some seconds.</summary>
+        private IEnumerator Settle(Vessel v, string what, float most)
         {
-            Vessel v = FlightGlobals.ActiveVessel;
+            float end = Time.time + most, calm = -1;
+            while (Time.time < end && v != null)
+            {
+                yield return new WaitForFixedUpdate();
+                if (v.packed || v.srf_velocity.magnitude > 0.2) { calm = -1; continue; }
+                if (calm < 0) calm = Time.time;
+                else if (Time.time - calm > 1) break;
+            }
+            Trace(what + ": settled after unpack " + (calm >= 0 ? "yes" : "NO") + ", speed " + S(Math.Round(v.srf_velocity.magnitude, 3)) + " m/s");
+        }
+
+        /// <summary>The vessel's lowest point over the ground for a while: how much it moves and whether it ever sinks; and how far it
+        /// slides along the ground (body-fixed, from latitude and longitude).</summary>
+        private IEnumerator Still(string what, float seconds, double maxSpeed, double maxJitter, Vessel v = null, double maxDrift = double.PositiveInfinity)
+        {
+            v = v ?? FlightGlobals.ActiveVessel;
             double lo = double.MaxValue, hi = double.MinValue, fastest = 0;
+            Vector3d start = v.mainBody.GetRelSurfacePosition(v.latitude, v.longitude, 0);
             float end = Time.time + seconds;
             while (Time.time < end)
             {
@@ -87,11 +106,14 @@ namespace VolumetricAsteroidsDev
                 lo = Math.Min(lo, h); hi = Math.Max(hi, h);
                 fastest = Math.Max(fastest, v.srf_velocity.magnitude);
             }
+            double drift = (v.mainBody.GetRelSurfacePosition(v.latitude, v.longitude, 0) - start).magnitude;
             PlanetTerrain t = PlanetTerrain.Instance;
-            Trace(what + ": over " + seconds + " s height over terrain " + S(Math.Round(lo, 3)) + " to " + S(Math.Round(hi, 3)) + " m, fastest " + S(Math.Round(fastest, 3))
-                + " m/s, situation " + v.situation + ", collider drift " + S(Math.Round(t.Collision.LargestDrift, 4)) + " m");
+            Trace(what + " (" + v.vesselName + "): over " + seconds + " s height over terrain " + S(Math.Round(lo, 3)) + " to " + S(Math.Round(hi, 3)) + " m, fastest " + S(Math.Round(fastest, 3))
+                + " m/s, slid " + S(Math.Round(drift, 3)) + " m along the ground, situation " + v.situation + ", planets " + (Settings.Planets ? "on" : "off")
+                + (t != null && t.Collision != null ? ", collider drift " + S(Math.Round(t.Collision.LargestDrift, 4)) + " m" : ""));
             Check(v.situation == Vessel.Situations.LANDED || v.situation == Vessel.Situations.PRELAUNCH, what + ": landed (" + v.situation + ")");
-            Check(fastest < maxSpeed && hi - lo < maxJitter && lo > -2, what + ": sits still (speed under " + maxSpeed + " m/s, height moves under " + maxJitter + " m, never below ground)");
+            Check(fastest < maxSpeed && hi - lo < maxJitter && lo > -2 && drift < maxDrift, what + ": sits still (speed under " + maxSpeed + " m/s, height moves under " + maxJitter
+                + " m, slides under " + maxDrift + " m, never below ground)");
         }
 
         private string Under(Vessel v)
@@ -168,6 +190,11 @@ namespace VolumetricAsteroidsDev
             while (Time.time < end && v != null && v.altitude - start < 1000) yield return null;
             Trace("pad: climbed " + S(Math.Round(v.altitude - start, 1)) + " m after staging, vertical speed " + S(Math.Round(v.verticalSpeed, 1)) + " m/s");
             Check(v.altitude - start > 100 && v.verticalSpeed > 5, "pad: launches");
+            // the coast east of the space center, from the climbing rocket: our ocean beside our land
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Trace("pad: ocean " + (t.Ocean != null ? t.Ocean.Pieces + " pieces, " + t.Ocean.Triangles + " triangles, ready " + t.Ocean.Ready : "none"));
+            Check(t.Ocean != null, "pad: Kerbin's ocean drawn by us");
+            yield return Shot("coast", 0.35f, 1.6f, 80);
         }
 
         private IEnumerator Rover()
@@ -188,7 +215,8 @@ namespace VolumetricAsteroidsDev
             v = FlightGlobals.ActiveVessel;
             Trace("rover: under " + Under(v));
             Check(Under(v).StartsWith("planet chunk"), "rover: stands on our planet colliders");
-            yield return Still("rover", 8, 0.3, 0.1);
+            yield return Settle(v, "rover", 20);
+            yield return Still("rover", 8, 0.3, 0.1, v, 0.1);
             Frames("rover settle");
             // drive
             FlightInputCallback drive = s => { s.wheelThrottle = 1; s.wheelSteer = 0.1f; };
@@ -212,9 +240,10 @@ namespace VolumetricAsteroidsDev
             Vessel p = FlightGlobals.VesselsLoaded.FirstOrDefault(x => x.vesselName == "grass probe");
             if (Check(p != null, "rover: the probe beside it is loaded"))
             {
-                FlightGlobals.SetActiveVessel(p);
-                yield return new WaitForSecondsRealtime(3);
-                yield return Still("switched to probe", 5, 0.3, 0.1);
+                FlightGlobals.ForceSetActiveVessel(p);
+                yield return Until(() => FlightGlobals.ActiveVessel == p, 30, "active vessel is the probe");
+                yield return Settle(p, "switched to probe", 20);
+                yield return Still("switched to probe", 5, 0.3, 0.1, p, 0.1);
             }
             Frames("rover + switch");
         }
@@ -224,7 +253,7 @@ namespace VolumetricAsteroidsDev
             v.ActionGroups.SetGroup(KSPActionGroup.Brakes, false);
         }
 
-        private IEnumerator Mun()
+        private IEnumerator Mun(string what)
         {
             Launch("VAB/Two-Stage Lander", "LaunchPad");
             yield return Ready("lander on the pad");
@@ -236,12 +265,14 @@ namespace VolumetricAsteroidsDev
             Vector3d under = mun.position + sun * mun.Radius;
             double lat = Math.Max(-60, Math.Min(60, mun.GetLatitude(under) + 20)), lon = mun.GetLongitude(under);
             PlaceLanded(n, mun, lat, lon, Math.Max(0.5, above) + 0.3);
-            yield return Fly(new List<ConfigNode> { n }, 0, "mun");
+            yield return Fly(new List<ConfigNode> { n }, 0, what);
             v = FlightGlobals.ActiveVessel;
-            Trace("mun: under " + Under(v));
-            Check(Under(v).StartsWith("planet chunk"), "mun: stands on our planet colliders");
-            yield return Still("mun settle", 6, 1.5, 1.0);
-            yield return Still("mun", 10, 0.05, 0.02);
+            Trace(what + ": under " + Under(v));
+            if (Settings.Planets) Check(Under(v).StartsWith("planet chunk"), "mun: stands on our planet colliders");
+            yield return Still(what + " settle", 6, 1.5, 1.0);
+            yield return Settle(v, what, 20);
+            yield return Still(what, 10, 0.05, 0.02, v, 0.05);
+            if (!Settings.Planets) yield break;
             yield return Shot("mun-lander", 0.2f, 0.6f, 25);
             Frames("mun");
         }
