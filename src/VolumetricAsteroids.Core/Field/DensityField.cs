@@ -34,7 +34,7 @@ namespace VolumetricAsteroids.Core
         public double HeightRadius = 1;
 
         /// <summary>Face-coordinate step of a level's direction grid.</summary>
-        public double GridStep(int level) => RadialGrid.Step(HeightRadius, VoxelSize * (1 << level));
+        public double GridStep(int level) => RadialGrid.Step(HeightRadius, VoxelSize * (2 << level)); // between one and two cells
 
         /// <summary>
         /// Radius to add to a ball so that a bound over it also holds the grid-sampled densities used for nodes up to this level

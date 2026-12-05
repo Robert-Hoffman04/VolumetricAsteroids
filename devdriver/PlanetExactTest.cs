@@ -94,10 +94,91 @@ namespace VolumetricAsteroidsDev
                 ported++;
                 Trace(b.bodyName + ": ported " + stack.Mods.Count + " mods in " + S(Math.Round(w.Elapsed.TotalMilliseconds)) + " ms: " + string.Join(", ", stack.Mods.Select(m => m.Name).ToArray()));
                 Compare(b, stack);
+                Meshes(b, stack);
                 PlanetPort.Forget();
             }
             Trace("ported " + ported + " of " + bodies.Count + " replaced bodies");
             _done = true;
+        }
+
+        /// <summary>
+        /// The surface meshed from the direction grids near a spot, with a dig 120 m away at lower detail: lower-detail vertices
+        /// away from the dig within 1 mm of height(dir) (allowing for float positions), and no open edge within 350 m (borders
+        /// between levels, and between grid-meshed pieces and those next to the dig, meshed by the 3D field).
+        /// </summary>
+        private void Meshes(CelestialBody b, PqsStack stack)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            double voxel = Planets.Voxel;
+            var field = new DensityField(PlanetShape.Of(stack), voxel) { Near = PlanetNear.For(stack, voxel / DensityField.PerVoxel), Height = stack.Height, HeightRadius = stack.Sphere.Radius };
+            Vector3d sun = FlattenSun(b);
+            Vector3d spot = b.bodyName == "Kerbin" ? b.GetRelSurfaceNVector(-0.0972, -74.5577) : sun;
+            Vector3 lp = b.pqsController.transform.InverseTransformDirection(new Vector3((float)spot.x, (float)spot.y, (float)spot.z));
+            Double3 dir = new Double3(lp.x, lp.y, lp.z).Normalized;
+            Double3 side = Double3.Cross(dir, new Double3(0.6, 0.8, 0)).Normalized;
+            Double3 ground = dir * stack.Height(dir), eye = ground + dir * 3;
+            Double3 at = (dir + side * (120 / stack.Sphere.Radius)).Normalized; at = at * stack.Height(at);
+            field.Dig(new DigCapsule(at, at + side * 6, 9));
+            var tree = new LodTree(field, stack.Max + 4 * voxel, 2.5, new[] { eye });
+            var keys = tree.Select().Where(k => { double sz = field.ChunkSize * (1 << k.Level); var lo = new Double3(k.Coord.X * sz, k.Coord.Y * sz, k.Coord.Z * sz); return Away(eye, lo, sz) < 700; }).ToList();
+            var mesher = new LodMesher();
+            var surface = new LodSurface { Field = field, LowestRadius = stack.Min, HighestRadius = stack.Max, OriginStep = 1000 };
+            long r0 = LodMesher.Radial, m0 = LodMesher.Moved, e0 = RadialGrid.Evaluations;
+            var meshes = keys.Select(k => mesher.Build(surface, k)).Where(m => m != null).ToList();
+            // weld within 1 mm (pieces with different origins round their floats differently)
+            var buckets = new Dictionary<(long, long, long), List<int>>();
+            var pts = new List<Double3>();
+            int Weld(Double3 p)
+            {
+                long bx = (long)Math.Floor(p.X / 0.002), by = (long)Math.Floor(p.Y / 0.002), bz = (long)Math.Floor(p.Z / 0.002);
+                for (int k = 0; k < 27; k++)
+                    if (buckets.TryGetValue((bx + k % 3 - 1, by + k / 3 % 3 - 1, bz + k / 9 - 1), out List<int> l))
+                        foreach (int i in l) if ((pts[i] - p).Length < 0.001) return i;
+                pts.Add(p);
+                if (!buckets.TryGetValue((bx, by, bz), out List<int> mine)) buckets[(bx, by, bz)] = mine = new List<int>();
+                mine.Add(pts.Count - 1);
+                return pts.Count - 1;
+            }
+            var count = new Dictionary<(int, int), int>();
+            double worst = 0; int onSurface = 0, far = 0;
+            foreach (LodMesh m in meshes)
+            {
+                var ids = new int[m.VertexCount];
+                for (int i = 0; i < m.VertexCount; i++)
+                {
+                    var p = new Double3(m.Origin.X + m.Positions[3 * i], m.Origin.Y + m.Positions[3 * i + 1], m.Origin.Z + m.Positions[3 * i + 2]);
+                    ids[i] = Weld(p);
+                    if (m.Key.Level > 0 && (p - at).Length > 40 && (p - eye).Length < 700)
+                    {
+                        double best = double.MaxValue, l = p.Length, d = 6e-5;
+                        for (int k = 0; k < 27 && best > 0.001; k++) best = Math.Min(best, Math.Abs(l - stack.Height(p + new Double3((k % 3 - 1) * d, (k / 3 % 3 - 1) * d, (k / 9 - 1) * d))));
+                        worst = Math.Max(worst, best); onSurface++;
+                    }
+                }
+                for (int t = 0; t < m.Triangles.Length; t += 3)
+                    for (int k = 0; k < 3; k++)
+                    {
+                        int a = ids[m.Triangles[t + k]], c = ids[m.Triangles[t + (k + 1) % 3]];
+                        if ((pts[a] - eye).Length > 350 || (pts[c] - eye).Length > 350) { far++; continue; }
+                        count.TryGetValue((a, c), out int n); count[(a, c)] = n + 1;
+                        count.TryGetValue((c, a), out n); count[(c, a)] = n - 1;
+                    }
+            }
+            int open = count.Values.Count(v => v != 0) / 2;
+            var levels = meshes.GroupBy(m => m.Key.Level).OrderBy(x => x.Key).Select(x => x.Key + ":" + x.Count()).ToArray();
+            Trace(b.bodyName + " grid meshes: " + meshes.Count + " of " + keys.Count + " pieces (levels " + string.Join(" ", levels) + "), " + count.Count / 2 + " edges within 350 m, " + open + " open; "
+                + onSurface + " lower-detail vertices, worst " + S((worst * 1000).ToString("F3")) + " mm from height(dir); on height(dir) " + (LodMesher.Radial - r0) + ", moved by the field " + (LodMesher.Moved - m0)
+                + ", height evaluations " + (RadialGrid.Evaluations - e0) + "; " + S(Math.Round(sw.Elapsed.TotalMilliseconds)) + " ms");
+            Check(open == 0 && count.Count > 1000, b.bodyName + ": grid-meshed surface watertight across levels and next to a dig (" + open + " open edges)");
+            Check(worst <= 0.001 && onSurface > 100, b.bodyName + ": lower-detail vertices within 1 mm of height(dir)");
+            Check(LodMesher.Moved > m0, b.bodyName + ": the dig's pieces meet grid-meshed ones");
+        }
+
+        private static double Away(Double3 e, Double3 lo, double s)
+        {
+            double A(double p, double l) => p < l ? l - p : p > l + s ? p - l - s : 0;
+            double x = A(e.X, lo.X), y = A(e.Y, lo.Y), z = A(e.Z, lo.Z);
+            return Math.Sqrt(x * x + y * y + z * z);
         }
 
         private static double Gauss(System.Random r) => Math.Sqrt(-2 * Math.Log(1 - r.NextDouble())) * Math.Cos(2 * Math.PI * r.NextDouble());
