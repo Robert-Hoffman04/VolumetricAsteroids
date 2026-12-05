@@ -14,6 +14,8 @@ namespace VolumetricAsteroids.Core
         /// <summary>Per vertex: 1 on the original surface, falling with depth below it.</summary>
         public float[] Open;
         public int[] Triangles;
+        /// <summary>For tests (with <see cref="LodMesher.KeepExact"/>): positions in doubles, relative to the centre.</summary>
+        public double[] Exact;
         public int VertexCount => Positions.Length / 3;
     }
 
@@ -62,6 +64,8 @@ namespace VolumetricAsteroids.Core
         /// <summary>Statistics: lower-detail vertices put on the surface along their direction (one height each), and moved by
         /// the 3D field instead (near edits).</summary>
         public static long Radial, Moved;
+        /// <summary>For tests: also keep each mesh's positions in doubles.</summary>
+        public static bool KeepExact;
         /// <summary>Height evaluations of the last piece built (grid directions plus vertices).</summary>
         public int LastEvaluations;
 
@@ -439,6 +443,11 @@ namespace VolumetricAsteroids.Core
                 m.Open[k] = (float)open;
             }
             for (int i = 0; i < m.Triangles.Length; i++) m.Triangles[i] = used[_tris[i]] - 1;
+            if (KeepExact)
+            {
+                m.Exact = new double[3 * count];
+                for (int k = 0; k < count; k++) for (int j = 0; j < 3; j++) m.Exact[3 * k + j] = _pos[3 * all[k] + j];
+            }
             return m;
         }
 

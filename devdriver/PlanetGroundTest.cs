@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using VolumetricAsteroids;
+using VolumetricAsteroids.Core;
 
 namespace VolumetricAsteroidsDev
 {
@@ -45,6 +46,8 @@ namespace VolumetricAsteroidsDev
             if (Want("rover")) yield return Guarded(Rover(), "rover");
             if (Want("mun")) yield return Guarded(Mun("mun"), "mun");
             if (Want("soi")) yield return Guarded(Soi(), "soi");
+            // dev only: a dig 300 m from the pad, where lower-detail grid-meshed pieces meet the dug ones
+            if (Only.Contains("seam")) yield return Guarded(Seam(), "seam");
             // dev only, never by default: the same Mun landing with stock's terrain (planets off), to compare how still it sits
             if (Only.Contains("munstock")) { Settings.Planets = false; yield return Guarded(Mun("munstock"), "munstock"); Settings.Planets = true; }
             _done = true;
@@ -286,6 +289,29 @@ namespace VolumetricAsteroidsDev
         }
 
         // ---- scenarios ----
+
+        private IEnumerator Seam()
+        {
+            Launch("VAB/Kerbal X", "LaunchPad");
+            yield return Ready("seam");
+            Vessel v = FlightGlobals.ActiveVessel;
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Vector3 lp = v.mainBody.pqsController.transform.InverseTransformPoint(v.transform.position);
+            Double3 dir = new Double3(lp.x, lp.y, lp.z).Normalized;
+            Double3 side = Double3.Cross(dir, new Double3(0, 1, 0)).Normalized;
+            yield return Shot("seam-before", 1.2f, 0f, 900);
+            foreach (double away in new[] { 300.0, 330.0 })
+            {
+                Double3 d = (dir + side * (away / t.Stack.Sphere.Radius)).Normalized;
+                Double3 at = d * t.Stack.Height(d);
+                t.Surface.Dig(new DigCapsule(at, at + side * 20, 18));
+            }
+            yield return new WaitForSecondsRealtime(2);
+            yield return Shot("seam-dug", 1.2f, 0f, 900);
+            yield return Shot("seam-close", 0.6f, 0f, 1400);
+            Trace("seam: digs " + t.Surface.Digs + ", last dig build " + S(Math.Round(t.Surface.LastDigMs)) + " ms");
+            Check(t.Surface.Digs > 0, "seam: dug next to grid-meshed terrain");
+        }
 
         private IEnumerator Pad()
         {
