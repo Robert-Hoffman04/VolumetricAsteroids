@@ -120,6 +120,16 @@ namespace VolumetricAsteroids.Core.Pqs
         }
     }
 
+    /// <summary>PQSMod_VertexVoronoi: LibNoise Voronoi times deformation.</summary>
+    public sealed class PqsVertexVoronoi : PqsMod
+    {
+        private readonly PqsVoronoi _v; private readonly double _deformation;
+        public PqsVertexVoronoi(PqsVoronoi v, double deformation) { _v = v; _deformation = deformation; Name = "VertexVoronoi"; }
+        public override bool ChangesHeight => true;
+        public override void Height(PqsVertex v) { Double3 d = v.Dir; v.Height += _v.Value(d.X, d.Y, d.Z) * _deformation; }
+        public override Interval Bound(PqsCone c, Interval h) => Add(h, Pad(Scale(new Interval(_v.Lowest, _v.Highest), _deformation)));
+    }
+
     /// <summary>PQSMod_VertexHeightOffset.</summary>
     public sealed class PqsHeightOffset : PqsMod
     {

@@ -83,6 +83,8 @@ namespace VolumetricAsteroidsDev
             vn.SetValue("splashed", (b.ocean && terrain < 0).ToString());
             vn.SetValue("lat", S(lat)); vn.SetValue("lon", S(lon)); vn.SetValue("alt", S(alt));
             Guid me = HighLogic.CurrentGame.AddVessel(vn).vesselRef.id;
+            var watch = new GameObject("planet frame watch").AddComponent<StockFrameWatch>();
+            UnityEngine.Object.DontDestroyOnLoad(watch.gameObject);
             GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), "persistent", Save, SaveMode.OVERWRITE);
             Game g2 = GamePersistence.LoadGame("persistent", Save, true, false);
             FlightDriver.StartAndFocusVessel(g2, g2.flightState.protoVessels.FindIndex(v => v.vesselID == me));
@@ -90,6 +92,9 @@ namespace VolumetricAsteroidsDev
                 && FlightGlobals.ActiveVessel.id == me && !FlightGlobals.ActiveVessel.packed, 180, "flight at " + name);
             yield return Until(() => PlanetTerrain.Instance != null && PlanetTerrain.Instance.Surface != null && PlanetTerrain.Instance.Surface.Ready, 240, name + " surface ready");
             PlanetTerrain t = PlanetTerrain.Instance;
+            Trace(name + " never-stock frame check: " + watch.Report() + "; GetSurfaceHeight answered by ours " + PlanetQueries.Answered + " times");
+            Check(watch.FramesWithStock == 0, name + ": no stock quad drawn in any frame from scene start (" + watch.FramesWithStock + " of " + watch.Frames + " frames had some)");
+            UnityEngine.Object.Destroy(watch.gameObject);
             Check(t.Body == b, name + ": terrain built for it (" + (t.Body != null ? t.Body.bodyName : "none") + "), ported in " + S(Math.Round(t.PortMs)) + " ms");
             Measure(t, b);
             Probe(t, b);
@@ -238,5 +243,24 @@ namespace VolumetricAsteroidsDev
             Trace(b.bodyName + " scatter lowest points above surface (" + ours.Count + " cells): ours " + Stat(ours) + "; PQS " + Stat(stock));
             if (b.bodyName == "Kerbin") Check(near.Count > 0, "Kerbin: scatter spawns near the vessel with our surface drawn");
         }
+    }
+
+    /// <summary>From the flight scene's first frame: per frame, the active body's PQ quads that are drawn (renderer on, not
+    /// forced off, mesh present).</summary>
+    public class StockFrameWatch : MonoBehaviour
+    {
+        public int Frames, FramesWithStock, Most, FirstClear = -1, LastWithStock = -1;
+        private readonly List<PQ> _q = new List<PQ>();
+        private void LateUpdate()
+        {
+            if (!HighLogic.LoadedSceneIsFlight || FlightGlobals.currentMainBody == null || FlightGlobals.currentMainBody.pqsController == null) return;
+            Frames++;
+            FlightGlobals.currentMainBody.pqsController.GetComponentsInChildren(false, _q);
+            int n = 0;
+            foreach (PQ q in _q) if (q.meshRenderer != null && q.meshRenderer.enabled && !q.meshRenderer.forceRenderingOff && q.gameObject.activeInHierarchy) n++;
+            if (n > 0) { FramesWithStock++; LastWithStock = Frames; } else if (FirstClear < 0) FirstClear = Frames;
+            Most = Math.Max(Most, n);
+        }
+        public string Report() => Frames + " frames, " + FramesWithStock + " with stock quads drawn (most " + Most + " at once, last at frame " + LastWithStock + ")";
     }
 }

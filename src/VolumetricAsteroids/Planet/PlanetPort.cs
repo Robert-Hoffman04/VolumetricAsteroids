@@ -91,23 +91,39 @@ namespace VolumetricAsteroids
             return new PqsMap(w, h, 4, px, Mode(m));
         }
 
-        private static bool? _kopernicusCoords;
-        private static object _mohoHeight;
+        private static List<Type> _wrapPatches;
 
-        /// <summary>Kopernicus replaces MapSO's double-precision bilinear coordinates by a Harmony prefix (all maps but stock Moho's
-        /// height map, which it keeps as it was). Which one this map gets.</summary>
+        /// <summary>Kopernicus and KSPCommunityFixes both replace MapSO's double-precision bilinear coordinates by a Harmony prefix
+        /// (same arithmetic: v clamped, weights from the float centre), each leaving stock Moho's maps as they were. A map gets
+        /// the patched arithmetic unless every such prefix leaves it alone.</summary>
         private static PqsMap.CoordMode Mode(MapSO m)
         {
-            if (_kopernicusCoords == null)
+            if (_wrapPatches == null)
             {
+                _wrapPatches = new List<Type>();
                 MethodInfo target = typeof(MapSO).GetMethod("ConstructBilinearCoords", Any, null, new[] { typeof(double), typeof(double) }, null);
                 HarmonyLib.Patches info = target != null ? HarmonyLib.Harmony.GetPatchInfo(target) : null;
-                _kopernicusCoords = info != null && info.Prefixes.Any(p => p.PatchMethod.DeclaringType?.FullName == "Kopernicus.Patches.MapSOPatch_Double");
-                Type inj = AssemblyLoader.loadedAssemblies.Select(a => a.assembly.GetType("Kopernicus.Injector")).FirstOrDefault(x => x != null);
-                _mohoHeight = inj?.GetField("moho_height", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
-                info?.Prefixes.ToList().ForEach(p => Debug.Log("[VolumetricAsteroids] MapSO.ConstructBilinearCoords(double) prefix " + p.owner + " " + p.PatchMethod.DeclaringType?.FullName));
+                if (info != null)
+                    foreach (var p in info.Prefixes)
+                    {
+                        Type d = p.PatchMethod.DeclaringType;
+                        Debug.Log("[VolumetricAsteroids] MapSO.ConstructBilinearCoords(double) prefix " + p.owner + " " + d?.FullName);
+                        if (d != null && (d.FullName == "Kopernicus.Patches.MapSOPatch_Double" || d.FullName == "KSPCommunityFixes.MapSOCorrectWrapping")) _wrapPatches.Add(d);
+                        else throw new NotSupportedException("MapSO coordinates patched by " + d?.FullName);
+                    }
             }
-            if (_kopernicusCoords == true && !ReferenceEquals(m, _mohoHeight)) return PqsMap.CoordMode.Kopernicus;
+            foreach (Type d in _wrapPatches)
+            {
+                bool leaves = false;
+                foreach (string f in new[] { "moho_height", "moho_biomes" })
+                {
+                    object o = d.GetField(f, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+                    if (o == null && d.FullName.StartsWith("Kopernicus"))
+                        o = d.Assembly.GetType("Kopernicus.Injector")?.GetField(f, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+                    if (ReferenceEquals(o, m)) leaves = true;
+                }
+                if (!leaves) return PqsMap.CoordMode.Kopernicus;
+            }
             return PqsMap.CoordMode.Stock;
         }
 
@@ -128,7 +144,9 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>Patches on mod vertex methods whose effect the ports include.</summary>
-        private static readonly HashSet<string> KnownPatches = new HashSet<string> { "Kopernicus.Patches.PQSLandControl_OnVertexBuildHeight" };
+        private static readonly HashSet<string> KnownPatches = new HashSet<string> { "Kopernicus.Patches.PQSLandControl_OnVertexBuildHeight",
+            // KSPCommunityFixes' scatter fix: the same longitude wrap as Kopernicus's
+            "KSPCommunityFixes.BugFixes.ScatterDistribution" };
 
         /// <summary>The ported mod, or throws NotSupportedException if there is none.</summary>
         public static PqsMod Mod(PQSMod m, PqsSphere sphere)
@@ -176,6 +194,11 @@ namespace VolumetricAsteroids
                 case PQSMod_MapDecalTangent a when t == typeof(PQSMod_MapDecalTangent):
                     return Decal(a, true, a.radius, a.heightMap, a.heightMapDeformity, a.cullBlack, a.useAlphaHeightSmoothing, a.absolute, a.absoluteOffset, a.colorMap,
                         a.smoothHeight, a.smoothColor, a.removeScatter, a.DEBUG_HighlightInclusion, sphere);
+                case PQSMod_VertexVoronoi a when t == typeof(PQSMod_VertexVoronoi):
+                {
+                    var v = F<LibNoise.Voronoi>(a, "voronoi");
+                    return new PqsVertexVoronoi(new PqsVoronoi(v.Frequency, v.Displacement, v.Seed, v.DistanceEnabled), a.deformation);
+                }
                 case PQSMod_VertexPlanet a when t == typeof(PQSMod_VertexPlanet):
                 {
                     if (a.continentalSharpness.noise is not LibNoise.RidgedMultifractal sharp) throw new NotSupportedException("sharpness noise");
@@ -226,7 +249,7 @@ namespace VolumetricAsteroids
                     }
                     return new PqsLandControl(lcs, sphere, a.useHeightMap, a.useHeightMap ? HeightMap(a.heightMap) : null, a.vHeightMax, a.altitudeBlend, Simplex(a.altitudeSimplex),
                         a.latitudeBlend, Simplex(a.latitudeSimplex), a.longitudeBlend, Simplex(a.longitudeSimplex), a.createColors,
-                        Patched(typeof(PQSLandControl), "OnVertexBuildHeight").Contains("Kopernicus.Patches.PQSLandControl_OnVertexBuildHeight"));
+                        Patched(typeof(PQSLandControl), "OnVertexBuildHeight").Any(p => p == "Kopernicus.Patches.PQSLandControl_OnVertexBuildHeight" || p == "KSPCommunityFixes.BugFixes.ScatterDistribution"));
                 }
                 case PQSMod_VertexColorMap a when t == typeof(PQSMod_VertexColorMap):
                     return new PqsColorMap(ColorMap(a.vertexColorMap), 1f, false);

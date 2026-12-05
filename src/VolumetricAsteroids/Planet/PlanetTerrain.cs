@@ -128,6 +128,7 @@ namespace VolumetricAsteroids
             PortMs = watch.Elapsed.TotalMilliseconds;
             if (Stack == null) { Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " keeps its terrain: " + unported); return false; }
             Body = b;
+            PlanetQueries.Register(pqs, Stack);
             Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel);
             var lod = new LodSurface { Field = Field, LowestRadius = Stack.Min, HighestRadius = Stack.Max, OriginStep = 1000 };
             Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Stack.Max + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
@@ -164,6 +165,7 @@ namespace VolumetricAsteroids
         public void Clear()
         {
             ShowStock();
+            if (Body != null) PlanetQueries.Unregister(Body.pqsController);
             if (Surface != null) { Surface.Stop(); Destroy(Surface.gameObject); }
             Surface = null; Field = null; Stack = null; Body = null;
         }
