@@ -763,7 +763,8 @@ namespace VolumetricAsteroids
                 foreach (LodKey k in r.Wanted) { levels.TryGetValue(k.Level, out int c); levels[k.Level] = c + 1; }
                 Debug.Log("[VolumetricAsteroids] surface build " + LastBuildMs.ToString("F0") + " ms: " + r.Wanted.Count + " nodes wanted, " + r.Missing + " made, " + r.Empty + " empty, listing "
                     + r.ListMs.ToString("F0") + " ms, meshing " + (r.MakeTicks * 1000.0 / Stopwatch.Frequency).ToString("F0") + " ms over all workers, " + r.Eyes.Length + " eyes, " + (r.Coarse ? "coarse first build, floor " + r.Floor + " beyond " + FirstRadius + " m" : "finest level " + r.Floor) + "; per level nodes:made/ms "
-                    + string.Join(" ", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(levels, x => x.Key + ":" + x.Value + (x.Key < r.LevelMade.Length ? "/" + r.LevelMade[x.Key] + "/" + (r.LevelTicks[x.Key] * 1000.0 / Stopwatch.Frequency).ToString("F0") : "")))));
+                    + string.Join(" ", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(levels, x => x.Key + ":" + x.Value + (x.Key < r.LevelMade.Length ? "/" + r.LevelMade[x.Key] + "/" + (r.LevelTicks[x.Key] * 1000.0 / Stopwatch.Frequency).ToString("F0") : ""))))
+                    + "; all pieces so far " + LodMesher.Pieces + ": rejected by bounds " + LodMesher.Rejected + ", one-sided after sampling " + LodMesher.OneSided + ", no triangles " + LodMesher.Empty);
             }
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
             if (r.Digs.Length > 0) { Digs += r.Digs.Length; LastDigMs = LastBuildMs; WorstDigSwapMs = Math.Max(WorstDigSwapMs, LastSwapMs); }

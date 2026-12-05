@@ -55,6 +55,10 @@ namespace VolumetricAsteroids.Core
         private bool _exact; // the cell's samples are rounded
         private int _s, _first; // samples per axis, and index of the first relative to the node
 
+        /// <summary>Statistics (approximate under threads): pieces asked for; rejected by bounds before sampling; sampled with all
+        /// samples on one side; sampled with a crossing yet no triangle of their own.</summary>
+        public static long Pieces, Rejected, OneSided, Empty;
+
         /// <summary>Returns null if the node has no surface.</summary>
         public LodMesh Build(LodSurface surface, LodKey key)
         {
@@ -66,8 +70,13 @@ namespace VolumetricAsteroids.Core
             if (_d.Length < _s * _s * _s) _d = new double[_s * _s * _s];
             ChunkCoord c = key.Coord;
             bool edits = _field.HasEditsNear(key.Level, c) || border && _field.HasEditsNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1));
-            if (!edits && !Possible(key)) return null;
+            System.Threading.Interlocked.Increment(ref Pieces);
+            if (!edits && !Possible(key)) { System.Threading.Interlocked.Increment(ref Rejected); return null; }
             _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d);
+            // all on one side: no surface (blends of samples on one side stay on it)
+            bool any = false, all = true;
+            for (int i = 0, n = _s * _s * _s; i < n && (all || !any); i++) { bool r = Rock(_d[i]); any |= r; all &= r; }
+            if (!any || all) { System.Threading.Interlocked.Increment(ref OneSided); return null; }
             if (key.Coarser != 0) AsCoarse();
             int top = border ? N : N - 1;
             for (int z = 0; z <= top; z++)
@@ -79,7 +88,7 @@ namespace VolumetricAsteroids.Core
                         if (y < N && rock != Rock(x, y + 1, z)) Edge(x, y, z, 1, rock);
                         if (z < N && rock != Rock(x, y, z + 1)) Edge(x, y, z, 2, rock);
                     }
-            if (_tris.Count == 0) return null;
+            if (_tris.Count == 0) { System.Threading.Interlocked.Increment(ref Empty); return null; }
             Project(edits);
             return Finish(surface, edits);
         }
@@ -345,7 +354,8 @@ namespace VolumetricAsteroids.Core
                 _points.SetPoints(count, center, radius);
                 for (int k = 0; k < count; k++) { _points.X[k] = _pos[3 * all[k]]; _points.Y[k] = _pos[3 * all[k] + 1]; _points.Z[k] = _pos[3 * all[k] + 2]; }
             }
-            _field.Shape.Evaluate(_points);
+            // the undug depth is only needed where something was dug
+            if (edits) _field.Shape.Evaluate(_points);
             double span = Math.Max(1e-6, surface.HighestRadius - surface.LowestRadius);
             for (int k = 0; k < count; k++)
             {
