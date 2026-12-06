@@ -58,8 +58,10 @@ namespace VolumetricAsteroids
         /// <summary>The first build behind the loading picture: levels up to this one (2^n m cells) are drawn only near the camera,
         /// full detail follows in the background once the picture is gone. 0: full detail at once.</summary>
         public static int PlanetFirstFloor = 10;
-        /// <summary>Metres around the camera where the first build still has full detail (graded outward). Negative: none.</summary>
-        public static double PlanetFirstRadius = -1;
+        /// <summary>Metres around the camera where the first build still has full detail (graded outward). Negative: none, which
+        /// leaves the camera on kilometre cells whose chords can pass above it and the craft (seen from below: no ground). 0: the
+        /// tree's own graded minimum, full-detail pieces within two chunks of each viewpoint.</summary>
+        public static double PlanetFirstRadius = 0;
         /// <summary>Bodies, by name, whose terrain is never replaced.</summary>
         public static readonly System.Collections.Generic.HashSet<string> PlanetBlacklist =
             new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
