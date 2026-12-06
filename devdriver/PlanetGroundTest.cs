@@ -203,8 +203,16 @@ namespace VolumetricAsteroidsDev
         private class FrameTimes : MonoBehaviour
         {
             public readonly List<float> Ms = new List<float>();
+            public readonly List<int> Frames = new List<int>();
+            public readonly HashSet<int> Gc = new HashSet<int>(), Test = new HashSet<int>();
             public bool On;
-            private void Update() { if (On) Ms.Add(Time.unscaledDeltaTime * 1000); }
+            private int _gc = System.GC.CollectionCount(0);
+            private void Update()
+            {
+                int g = System.GC.CollectionCount(0);
+                if (On) { Ms.Add(Time.unscaledDeltaTime * 1000); Frames.Add(Time.frameCount - 1); if (g != _gc) Gc.Add(Time.frameCount - 1); }
+                _gc = g;
+            }
         }
 
         private IEnumerator Timed(string scene, string variant)
@@ -255,12 +263,19 @@ namespace VolumetricAsteroidsDev
             cam.SetDistance(scene == "pad" ? 70 : 25); cam.camPitch = 0.12f; cam.camHdg = 2.4f;
             yield return null; yield return null;
             ft.On = true;
+            MainClock.Log.Clear();
             string safe = variant.Replace(":", "_").Replace("-", "m");
+            ft.Test.Add(Time.frameCount);
             ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-first-" + safe + "-" + scene + "-release.png");
             bool coarseAtRelease = surf.Coarse;
             yield return Until(() => surf == null || surf.DetailAt >= 0, 300, tag + " full detail");
             ft.On = false;
             double swapMs = surf != null ? surf.LastSwapMs : -1;
+            var slowMod = MainClock.Log.GroupBy(x => x.Frame).ToDictionary(x => x.Key, x => x.First());
+            for (int i = 1; i < ft.Ms.Count; i++)
+                if (ft.Ms[i] > 50)
+                    Trace("NOTE " + tag + " slow frame #" + ft.Frames[i] + " (" + i + " after release) " + S(Math.Round(ft.Ms[i], 1)) + " ms" + (ft.Test.Contains(ft.Frames[i]) ? " [test screenshot]" : "")
+                        + (ft.Gc.Contains(ft.Frames[i]) ? " [GC]" : "") + "; mod " + (slowMod.TryGetValue(ft.Frames[i], out var sm) ? S(Math.Round(sm.Ms, 1)) + " ms: " + sm.Steps : "under " + S(MainClock.Keep) + " ms"));
             List<float> ms = ft.Ms.Skip(1).ToList();
             float most = ms.Count > 0 ? ms.Max() : 0, avg = ms.Count > 0 ? ms.Average() : 0;
             int slow = ms.Count(x => x > 50);
