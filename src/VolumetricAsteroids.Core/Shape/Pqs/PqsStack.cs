@@ -167,6 +167,12 @@ namespace VolumetricAsteroids.Core.Pqs
     {
         /// <summary>Most halvings of the cone's square (4^n pieces at most, few in practice).</summary>
         public const int Depth = 5;
+        /// <summary>Most cone bounds one call takes. Past it the ball is answered with its single-cone bound, which straddles the
+        /// surface band (else no refinement was needed): "may have surface", never a wrong "empty". Keeps a body whose bounds
+        /// are loose (every piece straddles down to the last depth, 4^5 pieces) from costing thousands of cone bounds a call.</summary>
+        public static int MaxCones = 96;
+        /// <summary>For tests: on this thread, stop refining (answer "may have surface") once Stopwatch.GetTimestamp passes this. 0: none.</summary>
+        [ThreadStatic] public static long Deadline;
 
         public static Func<Double3, double, Interval> For(PqsStack stack, double band = 0) => (c, r) => Bound(stack, c, r, band);
 
@@ -189,15 +195,17 @@ namespace VolumetricAsteroids.Core.Pqs
             double t = Math.Tan(A) * 1.000001 + 1e-12;
             double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
             bool straddle = false;
+            int budget = MaxCones;
             for (int q = 0; q < 4 && !straddle; q++)
-                Piece(stack, ax, e1, e2, l, r, band, q % 2 == 0 ? -t : 0, q % 2 == 0 ? 0 : t, q / 2 == 0 ? -t : 0, q / 2 == 0 ? 0 : t, 1, ref lo, ref hi, ref straddle);
+                Piece(stack, ax, e1, e2, l, r, band, q % 2 == 0 ? -t : 0, q % 2 == 0 ? 0 : t, q / 2 == 0 ? -t : 0, q / 2 == 0 ? 0 : t, 1, ref lo, ref hi, ref straddle, ref budget);
             if (straddle || lo > hi) return whole;
             return new Interval(Math.Max(lo, whole.Lo), Math.Min(hi, whole.Hi));
         }
 
         private static void Piece(PqsStack stack, Double3 ax, Double3 e1, Double3 e2, double l, double r, double band,
-            double x0, double x1, double y0, double y1, int depth, ref double lo, ref double hi, ref bool straddle)
+            double x0, double x1, double y0, double y1, int depth, ref double lo, ref double hi, ref bool straddle, ref int budget)
         {
+            if (--budget < 0 || Deadline != 0 && System.Diagnostics.Stopwatch.GetTimestamp() > Deadline) { straddle = true; return; }
             // nearest point of the square to the axis (the plane's origin): its angle is the least of the piece
             double nx = Math.Max(x0, Math.Min(0, x1)), ny = Math.Max(y0, Math.Min(0, y1));
             double tmin = Math.Sqrt(nx * nx + ny * ny), sinT = tmin / Math.Sqrt(1 + tmin * tmin), cosT = 1 / Math.Sqrt(1 + tmin * tmin);
@@ -226,7 +234,7 @@ namespace VolumetricAsteroids.Core.Pqs
             }
             if (depth >= Depth) { straddle = true; return; }
             for (int q = 0; q < 4 && !straddle; q++)
-                Piece(stack, ax, e1, e2, l, r, band, q % 2 == 0 ? x0 : mx, q % 2 == 0 ? mx : x1, q / 2 == 0 ? y0 : my, q / 2 == 0 ? my : y1, depth + 1, ref lo, ref hi, ref straddle);
+                Piece(stack, ax, e1, e2, l, r, band, q % 2 == 0 ? x0 : mx, q % 2 == 0 ? mx : x1, q / 2 == 0 ? y0 : my, q / 2 == 0 ? my : y1, depth + 1, ref lo, ref hi, ref straddle, ref budget);
         }
     }
 

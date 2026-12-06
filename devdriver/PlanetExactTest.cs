@@ -123,10 +123,16 @@ namespace VolumetricAsteroidsDev
             Double3 ground = dir * stack.Height(dir), eye = ground + dir * 3;
             Double3 at = (dir + side * (120 / stack.Sphere.Radius)).Normalized; at = at * stack.Height(at);
             field.Dig(new DigCapsule(at, at + side * 6, 9));
+            Debug.Log("[VolumetricAsteroidsDev] planetexact: " + name + " dug in " + sw.ElapsedMilliseconds + " ms");
             var tree = new LodTree(field, stack.Max + 4 * voxel, 2.5, new[] { eye });
             // a body whose bounds reject little would visit too many nodes for a test
             tree.Limit = 50000; tree.TimeLimit = 30000;
-            List<LodKey> all = tree.Select();
+            // a bound call must not outlast the time limit either (PlanetNear refines up to its cone cap)
+            PlanetNear.Deadline = System.Diagnostics.Stopwatch.GetTimestamp() + 30 * System.Diagnostics.Stopwatch.Frequency;
+            long c0 = PlanetNear.Cones;
+            List<LodKey> all;
+            try { all = tree.Select(); } finally { PlanetNear.Deadline = 0; }
+            Debug.Log("[VolumetricAsteroidsDev] planetexact: " + name + " selection " + sw.ElapsedMilliseconds + " ms, " + (PlanetNear.Cones - c0) + " cone bounds");
             if (all == null) { Trace(name + " grid meshes: over " + tree.Limit + " nodes or 30 s selecting pieces (loose bounds), skipped"); yield break; }
             var keys = all.Where(k => { double sz = field.ChunkSize * (1 << k.Level); var lo = new Double3(k.Coord.X * sz, k.Coord.Y * sz, k.Coord.Z * sz); return Away(eye, lo, sz) < 320; }).ToList();
             var mesher = new LodMesher();
