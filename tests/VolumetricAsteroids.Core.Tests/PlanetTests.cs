@@ -143,6 +143,7 @@ public class PlanetTests
         NearHolds(new PqsBillow(vec, 100, 2, 0.45, 5, 8, PqsNoiseQuality.Standard), "billow");
         NearHolds(new PqsRidged(vec, 50, 2.2, 6, 5, PqsNoiseQuality.Low, Weights(2.2)), "ridged");
         NearHolds(new PqsRidged(vec, 50, 2.2, 6, 5, PqsNoiseQuality.Standard, Weights(2.2)), "ridged standard");
+        NearHolds(new PqsPerlin(vec, 2, 2.0, 0.5, 3, 4, PqsNoiseQuality.Low), "perlin low");
         NearHolds(new PqsBillow(vec, 100, 2, 0.45, 5, 8, PqsNoiseQuality.High), "billow high");
         NearHolds(new PqsPerlin(vec, 3, 2.1, 0.5, 6, 3, PqsNoiseQuality.Standard), "perlin standard");
         NearHolds(new PqsSimplex(Perm(5), 3, 0.5, 2), "simplex low frequency");

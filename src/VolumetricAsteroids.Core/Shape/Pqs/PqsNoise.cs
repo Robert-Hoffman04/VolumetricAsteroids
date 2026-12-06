@@ -256,7 +256,10 @@ namespace VolumetricAsteroids.Core.Pqs
             double r = OctaveSlope * scaledDistance;
             if (!(r < 2 * OctaveMax)) return new Interval(-OctaveMax, OctaveMax);
             double v;
-            if (Quality == PqsNoiseQuality.Low) v = Coherent(x, y, z, seed); // only continuous: its gradient jumps at cell faces
+            // Low quality is only continuous: its gradient jumps at cell faces, so second order only within one cell
+            bool oneCell = Math.Floor(x - scaledDistance) == Math.Floor(x + scaledDistance) && Math.Floor(y - scaledDistance) == Math.Floor(y + scaledDistance)
+                && Math.Floor(z - scaledDistance) == Math.Floor(z + scaledDistance);
+            if (Quality == PqsNoiseQuality.Low && !oneCell) v = Coherent(x, y, z, seed);
             else
             {
                 CoherentGrad(x, y, z, seed, out double gx, out double gy, out double gz);
@@ -269,7 +272,7 @@ namespace VolumetricAsteroids.Core.Pqs
         }
 
         /// <summary>
-        /// Bound of the Hessian's spectral norm inside a cell (Standard and High quality). With d_c = v_c.(x - c), |d_c| <= D =
+        /// Bound of the Hessian's spectral norm inside a cell (Low quality: blend slope 1, curvature 0). With d_c = v_c.(x - c), |d_c| <= D =
         /// |v|max sqrt 3, blend slope <= c1 and curvature <= c2: a diagonal entry is 2.12 (s'' times a blend of corner differences
         /// along that axis, plus 2 s' times a blend of differences of a vector component) <= 2.12 (2 c2 D + 4 c1 |v|max); an
         /// off-diagonal one is 2.12 (s'a s'b times a blend of second differences, plus two slope terms) <= 2.12 (4 c1^2 D + 4 c1
@@ -282,7 +285,8 @@ namespace VolumetricAsteroids.Core.Pqs
                 if (_curvature > 0) return _curvature;
                 double vmax = 0;
                 for (int i = 0; i < 256; i++) vmax = Math.Max(vmax, Math.Sqrt(Vectors[i * 4] * Vectors[i * 4] + Vectors[i * 4 + 1] * Vectors[i * 4 + 1] + Vectors[i * 4 + 2] * Vectors[i * 4 + 2]));
-                double c1 = Quality == PqsNoiseQuality.Standard ? 1.5 : 1.875, c2 = Quality == PqsNoiseQuality.Standard ? 6.0 : 5.7735026919 * 1.0001;
+                double c1 = Quality == PqsNoiseQuality.Low ? 1 : Quality == PqsNoiseQuality.Standard ? 1.5 : 1.875;
+                double c2 = Quality == PqsNoiseQuality.Low ? 0 : Quality == PqsNoiseQuality.Standard ? 6.0 : 5.7735026919 * 1.0001;
                 double D = vmax * Math.Sqrt(3), hd = 2.12 * (2 * c2 * D + 4 * c1 * vmax), ho = 2.12 * (4 * c1 * c1 * D + 4 * c1 * vmax);
                 return _curvature = Math.Sqrt(3 * hd * hd + 6 * ho * ho) * 1.000001;
             }
@@ -292,16 +296,16 @@ namespace VolumetricAsteroids.Core.Pqs
         private static double S3d(double a) => 6.0 * a * (1.0 - a);
         private static double S5d(double a) { double a2 = a * a; return 30.0 * a2 * (a2 - 2.0 * a + 1.0); }
 
-        /// <summary><see cref="Coherent"/> (Standard or High quality) and its exact gradient.</summary>
+        /// <summary><see cref="Coherent"/> and its exact gradient (within a cell, for Low quality).</summary>
         protected double CoherentGrad(double x, double y, double z, int seed, out double gx, out double gy, out double gz)
         {
             int x0 = !(x > 0.0) ? (int)x - 1 : (int)x;
             int y0 = !(y > 0.0) ? (int)y - 1 : (int)y;
             int z0 = !(z > 0.0) ? (int)z - 1 : (int)z;
             double fx = x - x0, fy = y - y0, fz = z - z0;
-            bool hi = Quality == PqsNoiseQuality.High;
-            double sx = hi ? S5(fx) : S3(fx), sy = hi ? S5(fy) : S3(fy), sz = hi ? S5(fz) : S3(fz);
-            double dx = hi ? S5d(fx) : S3d(fx), dy = hi ? S5d(fy) : S3d(fy), dz = hi ? S5d(fz) : S3d(fz);
+            bool hi = Quality == PqsNoiseQuality.High, low = Quality == PqsNoiseQuality.Low;
+            double sx = low ? fx : hi ? S5(fx) : S3(fx), sy = low ? fy : hi ? S5(fy) : S3(fy), sz = low ? fz : hi ? S5(fz) : S3(fz);
+            double dx = low ? 1 : hi ? S5d(fx) : S3d(fx), dy = low ? 1 : hi ? S5d(fy) : S3d(fy), dz = low ? 1 : hi ? S5d(fz) : S3d(fz);
             double v = 0; gx = gy = gz = 0;
             for (int c = 0; c < 8; c++)
             {
