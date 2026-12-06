@@ -124,7 +124,8 @@ public class PlanetTests
             for (int k = 0; k < 20; k++)
             {
                 var o = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1);
-                if (o.Length > 1) continue;
+                if (o.Length > 1 || o.Length < 1e-3) continue;
+                if ((k & 1) == 1) o = o.Normalized; // the ball's edge, where a second-order bound is tightest
                 Double3 q = p + o * dist;
                 double v = n.Value(q);
                 worst = Math.Max(worst, Math.Max(b.Lo - v, v - b.Hi));
@@ -141,6 +142,10 @@ public class PlanetTests
         NearHolds(new PqsPerlin(vec, 300, 2.1, 0.5, 6, 3, PqsNoiseQuality.High), "perlin");
         NearHolds(new PqsBillow(vec, 100, 2, 0.45, 5, 8, PqsNoiseQuality.Standard), "billow");
         NearHolds(new PqsRidged(vec, 50, 2.2, 6, 5, PqsNoiseQuality.Low, Weights(2.2)), "ridged");
+        NearHolds(new PqsRidged(vec, 50, 2.2, 6, 5, PqsNoiseQuality.Standard, Weights(2.2)), "ridged standard");
+        NearHolds(new PqsBillow(vec, 100, 2, 0.45, 5, 8, PqsNoiseQuality.High), "billow high");
+        NearHolds(new PqsPerlin(vec, 3, 2.1, 0.5, 6, 3, PqsNoiseQuality.Standard), "perlin standard");
+        NearHolds(new PqsSimplex(Perm(5), 3, 0.5, 2), "simplex low frequency");
         NearHolds(new PqsVoronoi(40, 0.8, 7, true), "voronoi distance");
         NearHolds(new PqsVoronoi(40, 1.3, 9, false), "voronoi cells");
     }

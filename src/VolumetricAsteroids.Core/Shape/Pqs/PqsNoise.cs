@@ -128,10 +128,69 @@ namespace VolumetricAsteroids.Core.Pqs
         /// <summary>One octave's values within a distance of a point.</summary>
         private Interval Octave(Double3 p, double f, double distance)
         {
-            double r = 4 * KernelSlope * Math.Abs(f) * distance;
+            double sd = Math.Abs(f) * distance, r = 4 * KernelSlope * sd;
             if (!(r < 2 * ValueMax)) return new Interval(-ValueMax, ValueMax);
+            SingleGrad(p.X * f, p.Y * f, p.Z * f, out double gx, out double gy, out double gz);
             double v = Single(p.X * f, p.Y * f, p.Z * f);
+            // second order: |value - v| <= |grad v| d + K d^2 / 2 (Taylor with the Hessian's norm bounded by K everywhere)
+            double r2 = Math.Sqrt(gx * gx + gy * gy + gz * gz) * sd + 0.5 * KernelCurvature * sd * sd;
+            r = Math.Min(r, r2 * (1 + 1e-9) + 1e-12);
             return new Interval(Math.Max(-ValueMax, v - r), Math.Min(ValueMax, v + r));
+        }
+
+        /// <summary>Bound of the Hessian's spectral norm of one octave (unit frequency). Per kernel f = 32 t^4 (g.x), t = 0.6 - |x|^2
+        /// (C^3: t^4 and its first three derivatives vanish where it is cut off): H = 32 (-8 t^3 (g x' + x g') - 8 t^3 (g.x) I +
+        /// 48 t^2 (g.x) x x'), so |H| <= 32 sqrt2 (24 t^3 r + 48 t^2 r^3), |g| <= sqrt 2; at most four kernels are non-zero at a point.</summary>
+        private static readonly double KernelCurvature = ComputeCurvature();
+        private static double ComputeCurvature()
+        {
+            double worst = 0;
+            for (int i = 0; i <= 200000; i++)
+            {
+                double r = Math.Sqrt(0.6) * i / 200000.0, t = 0.6 - r * r;
+                worst = Math.Max(worst, 24 * t * t * t * r + 48 * t * t * r * r * r);
+            }
+            return 4 * 32 * Math.Sqrt(2) * (worst + 1e-6) * 1.0001;
+        }
+
+        /// <summary><see cref="Single"/> and its exact gradient.</summary>
+        private double SingleGrad(double xin, double yin, double zin, out double gx, out double gy, out double gz)
+        {
+            const double F3 = 1.0 / 3.0, G3 = 1.0 / 6.0;
+            double s = (xin + yin + zin) * F3;
+            int i = FastFloor(xin + s), j = FastFloor(yin + s), k = FastFloor(zin + s);
+            double t = (double)(i + j + k) * G3;
+            double x0 = xin - ((double)i - t), y0 = yin - ((double)j - t), z0 = zin - ((double)k - t);
+            int i1, j1, k1, i2, j2, k2;
+            if (x0 >= y0)
+            {
+                if (y0 >= z0) { i1 = 1; j1 = 0; k1 = 0; i2 = 1; j2 = 1; k2 = 0; }
+                else if (x0 >= z0) { i1 = 1; j1 = 0; k1 = 0; i2 = 1; j2 = 0; k2 = 1; }
+                else { i1 = 0; j1 = 0; k1 = 1; i2 = 1; j2 = 0; k2 = 1; }
+            }
+            else if (y0 < z0) { i1 = 0; j1 = 0; k1 = 1; i2 = 0; j2 = 1; k2 = 1; }
+            else if (x0 < z0) { i1 = 0; j1 = 1; k1 = 0; i2 = 0; j2 = 1; k2 = 1; }
+            else { i1 = 0; j1 = 1; k1 = 0; i2 = 1; j2 = 1; k2 = 0; }
+            int ii = i & 0xFF, jj = j & 0xFF, kk = k & 0xFF;
+            int[] p = _perm;
+            double v = 0; gx = gy = gz = 0;
+            Kernel(p[ii + p[jj + p[kk]]] % 12, x0, y0, z0, ref v, ref gx, ref gy, ref gz);
+            Kernel(p[ii + i1 + p[jj + j1 + p[kk + k1]]] % 12, x0 - i1 + G3, y0 - j1 + G3, z0 - k1 + G3, ref v, ref gx, ref gy, ref gz);
+            Kernel(p[ii + i2 + p[jj + j2 + p[kk + k2]]] % 12, x0 - i2 + 2.0 * G3, y0 - j2 + 2.0 * G3, z0 - k2 + 2.0 * G3, ref v, ref gx, ref gy, ref gz);
+            Kernel(p[ii + 1 + p[jj + 1 + p[kk + 1]]] % 12, x0 - 1.0 + 3.0 * G3, y0 - 1.0 + 3.0 * G3, z0 - 1.0 + 3.0 * G3, ref v, ref gx, ref gy, ref gz);
+            v *= 32.0; gx *= 32.0; gy *= 32.0; gz *= 32.0;
+            return v;
+        }
+
+        private static void Kernel(int g, double x, double y, double z, ref double v, ref double gx, ref double gy, ref double gz)
+        {
+            double t = 0.6 - x * x - y * y - z * z;
+            if (t < 0.0) return;
+            double d = Dot(g, x, y, z), t2 = t * t, t3 = t2 * t, t4 = t2 * t2;
+            v += t4 * d;
+            gx += t4 * Grad[g * 3] - 8 * t3 * d * x;
+            gy += t4 * Grad[g * 3 + 1] - 8 * t3 * d * y;
+            gz += t4 * Grad[g * 3 + 2] - 8 * t3 * d * z;
         }
 
         /// <summary>As <see cref="Near"/>, for a persistence anywhere in a range (not below 0): the octaves' weighted sum over the
@@ -196,8 +255,71 @@ namespace VolumetricAsteroids.Core.Pqs
         {
             double r = OctaveSlope * scaledDistance;
             if (!(r < 2 * OctaveMax)) return new Interval(-OctaveMax, OctaveMax);
-            double v = Coherent(x, y, z, seed);
+            double v;
+            if (Quality == PqsNoiseQuality.Low) v = Coherent(x, y, z, seed); // only continuous: its gradient jumps at cell faces
+            else
+            {
+                CoherentGrad(x, y, z, seed, out double gx, out double gy, out double gz);
+                v = Coherent(x, y, z, seed);
+                // C^1 (the blend curve's slope is 0 at the faces), gradient Lipschitz with constant OctaveCurvature
+                double r2 = Math.Sqrt(gx * gx + gy * gy + gz * gz) * scaledDistance + 0.5 * OctaveCurvature * scaledDistance * scaledDistance;
+                r = Math.Min(r, r2 * (1 + 1e-9) + 1e-12);
+            }
             return new Interval(Math.Max(-OctaveMax, v - r), Math.Min(OctaveMax, v + r));
+        }
+
+        /// <summary>
+        /// Bound of the Hessian's spectral norm inside a cell (Standard and High quality). With d_c = v_c.(x - c), |d_c| <= D =
+        /// |v|max sqrt 3, blend slope <= c1 and curvature <= c2: a diagonal entry is 2.12 (s'' times a blend of corner differences
+        /// along that axis, plus 2 s' times a blend of differences of a vector component) <= 2.12 (2 c2 D + 4 c1 |v|max); an
+        /// off-diagonal one is 2.12 (s'a s'b times a blend of second differences, plus two slope terms) <= 2.12 (4 c1^2 D + 4 c1
+        /// |v|max). The spectral norm is at most the Frobenius norm.
+        /// </summary>
+        private double OctaveCurvature
+        {
+            get
+            {
+                if (_curvature > 0) return _curvature;
+                double vmax = 0;
+                for (int i = 0; i < 256; i++) vmax = Math.Max(vmax, Math.Sqrt(Vectors[i * 4] * Vectors[i * 4] + Vectors[i * 4 + 1] * Vectors[i * 4 + 1] + Vectors[i * 4 + 2] * Vectors[i * 4 + 2]));
+                double c1 = Quality == PqsNoiseQuality.Standard ? 1.5 : 1.875, c2 = Quality == PqsNoiseQuality.Standard ? 6.0 : 5.7735026919 * 1.0001;
+                double D = vmax * Math.Sqrt(3), hd = 2.12 * (2 * c2 * D + 4 * c1 * vmax), ho = 2.12 * (4 * c1 * c1 * D + 4 * c1 * vmax);
+                return _curvature = Math.Sqrt(3 * hd * hd + 6 * ho * ho) * 1.000001;
+            }
+        }
+        private double _curvature;
+
+        private static double S3d(double a) => 6.0 * a * (1.0 - a);
+        private static double S5d(double a) { double a2 = a * a; return 30.0 * a2 * (a2 - 2.0 * a + 1.0); }
+
+        /// <summary><see cref="Coherent"/> (Standard or High quality) and its exact gradient.</summary>
+        protected double CoherentGrad(double x, double y, double z, int seed, out double gx, out double gy, out double gz)
+        {
+            int x0 = !(x > 0.0) ? (int)x - 1 : (int)x;
+            int y0 = !(y > 0.0) ? (int)y - 1 : (int)y;
+            int z0 = !(z > 0.0) ? (int)z - 1 : (int)z;
+            double fx = x - x0, fy = y - y0, fz = z - z0;
+            bool hi = Quality == PqsNoiseQuality.High;
+            double sx = hi ? S5(fx) : S3(fx), sy = hi ? S5(fy) : S3(fy), sz = hi ? S5(fz) : S3(fz);
+            double dx = hi ? S5d(fx) : S3d(fx), dy = hi ? S5d(fy) : S3d(fy), dz = hi ? S5d(fz) : S3d(fz);
+            double v = 0; gx = gy = gz = 0;
+            for (int c = 0; c < 8; c++)
+            {
+                int ox = c & 1, oy = (c >> 1) & 1, oz = (c >> 2) & 1;
+                int ix = x0 + ox, iy = y0 + oy, iz = z0 + oz;
+                long n = (1619 * ix + 31337 * iy + 6971 * iz + 1013 * (long)seed) & 0xFFFFFFFFu;
+                n ^= n >> 8; n &= 0xFF;
+                double vx = Vectors[n << 2], vy = Vectors[(n << 2) + 1], vz = Vectors[(n << 2) + 2];
+                double d = (vx * (x - ix) + vy * (y - iy) + vz * (z - iz)) * 2.12;
+                double wx = ox == 1 ? sx : 1 - sx, wy = oy == 1 ? sy : 1 - sy, wz = oz == 1 ? sz : 1 - sz;
+                double ex = ox == 1 ? dx : -dx, ey = oy == 1 ? dy : -dy, ez = oz == 1 ? dz : -dz;
+                double w = wx * wy * wz;
+                v += w * d;
+                gx += ex * wy * wz * d + w * vx * 2.12;
+                gy += wx * ey * wz * d + w * vy * 2.12;
+                gz += wx * wy * ez * d + w * vz * 2.12;
+            }
+            return v;
         }
 
         private static double Lerp(double n0, double n1, double a) => (1.0 - a) * n0 + a * n1;
