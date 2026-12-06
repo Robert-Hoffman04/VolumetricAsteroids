@@ -30,7 +30,19 @@ namespace VolumetricAsteroids.Core
             public override int GetHashCode() => unchecked((Face * 397) ^ S.GetHashCode() * 31 ^ T.GetHashCode());
         }
 
-        public void Reset() { _heights.Clear(); Count = 0; }
+        public void Reset() { _heights.Clear(); Count = 0; _patch = null; }
+
+        private GridPatch _patch;
+        /// <summary>Takes the heights of a patch evaluated earlier (the same nodes give the same heights), until the next Reset.</summary>
+        public void Use(GridPatch p) { _patch = p; }
+
+        /// <summary>Heights of a rectangle of one face's nodes at one step (i, j: node index = face coordinate / step).</summary>
+        public static GridPatch Capture(RadialGrid g, Func<Double3, double> height, int face, double step, long i0, long j0, int ni, int nj)
+        {
+            var p = new GridPatch { Face = face, Step = step, I0 = i0, J0 = j0, Ni = ni, Nj = nj, H = new double[ni * nj] };
+            for (int j = 0; j < nj; j++) for (int i = 0; i < ni; i++) p.H[j * ni + i] = g.Height(height, face, (i0 + i) * step, (j0 + j) * step);
+            return p;
+        }
 
         /// <summary>Step of level's grid in face coordinates (an exact power of two). Its directions are at most
         /// <see cref="Spread"/> radians from those of the points they serve.</summary>
@@ -64,6 +76,12 @@ namespace VolumetricAsteroids.Core
         /// <summary>Height of the node, evaluated once.</summary>
         public double Height(Func<Double3, double> height, int face, double s, double t)
         {
+            GridPatch p = _patch;
+            if (p != null && face == p.Face)
+            {
+                double fi = s / p.Step - p.I0, fj = t / p.Step - p.J0;
+                if (fi >= 0 && fj >= 0 && fi < p.Ni && fj < p.Nj && fi == Math.Floor(fi) && fj == Math.Floor(fj)) return p.H[(int)fj * p.Ni + (int)fi];
+            }
             var n = new Node { Face = face, S = s, T = t };
             if (_heights.TryGetValue(n, out double h)) return h;
             h = height(Direction(face, s, t));
@@ -92,5 +110,14 @@ namespace VolumetricAsteroids.Core
                 b.D[i] = Interpolated(height, step, x, y, z) - Math.Sqrt(x * x + y * y + z * z);
             }
         }
+    }
+
+    /// <summary>A rectangle of node heights of one face's grid, handed from the LOD listing to the mesher of the same piece.</summary>
+    public sealed class GridPatch
+    {
+        public int Face, Ni, Nj;
+        public double Step;
+        public long I0, J0;
+        public double[] H;
     }
 }

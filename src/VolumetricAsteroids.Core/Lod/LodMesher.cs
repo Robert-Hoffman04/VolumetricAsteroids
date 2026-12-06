@@ -61,6 +61,8 @@ namespace VolumetricAsteroids.Core
         /// <summary>Statistics (approximate under threads): pieces asked for; rejected by bounds before sampling; sampled with all
         /// samples on one side; sampled with a crossing yet no triangle of their own.</summary>
         public static long Pieces, Rejected, OneSided, Empty;
+        /// <summary>Statistics: of <see cref="Rejected"/>, decided by the direction grid's node heights.</summary>
+        public static long GridRejected;
         /// <summary>Statistics: lower-detail vertices put on the surface along their direction (one height each), and moved by
         /// the 3D field instead (near edits).</summary>
         public static long Radial, Moved;
@@ -68,6 +70,8 @@ namespace VolumetricAsteroids.Core
         public static bool KeepExact;
         /// <summary>Height evaluations of the last piece built (grid directions plus vertices).</summary>
         public int LastEvaluations;
+        /// <summary>Node heights of the next piece, from its listing (used once).</summary>
+        public GridPatch Patch;
 
         /// <summary>Returns null if the node has no surface.</summary>
         public LodMesh Build(LodSurface surface, LodKey key)
@@ -81,8 +85,12 @@ namespace VolumetricAsteroids.Core
             ChunkCoord c = key.Coord;
             bool edits = _field.HasEditsNear(key.Level, c) || border && _field.HasEditsNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1));
             System.Threading.Interlocked.Increment(ref Pieces);
-            if (!edits && !Possible(key)) { System.Threading.Interlocked.Increment(ref Rejected); return null; }
             _grid.Reset(); LastEvaluations = 0;
+            if (Patch != null && !edits) _grid.Use(Patch);
+            Patch = null;
+            // a planet: the direction grid's nodes decide (kept for the samples); elsewhere, or across faces, the bounds
+            int side = edits ? 2 : _field.GridSide(key.Level, c, _grid);
+            if (side == 2 && !edits && !Possible(key) || side == 1 || side == -1) { System.Threading.Interlocked.Increment(ref Rejected); if (side != 2) System.Threading.Interlocked.Increment(ref GridRejected); return null; }
             _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d, _grid);
             if (border && _field.Height != null) CoarseSamples(edits);
             // all on one side: no surface (blends of samples on one side stay on it)

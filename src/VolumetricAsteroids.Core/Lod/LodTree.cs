@@ -94,29 +94,53 @@ namespace VolumetricAsteroids.Core
 
         private static ChunkCoord Parent(ChunkCoord c) => new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1);
 
+        /// <summary>For a planet: each selected node's direction-grid heights, from the listing's check, for its mesher. Filled by
+        /// <see cref="Select"/>.</summary>
+        public System.Collections.Concurrent.ConcurrentDictionary<LodKey, GridPatch> Patches { get; } = new System.Collections.Concurrent.ConcurrentDictionary<LodKey, GridPatch>();
+        /// <summary>Visit each level's nodes on several threads (a planet's grid checks cost hundreds of height evaluations each).</summary>
+        public bool Parallel { get; set; }
+
         public List<LodKey> Select()
         {
             var result = new List<LodKey>();
             _visits = 0; _over = false;
             _clock = TimeLimit > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
             int r = (int)Math.Floor((_extent + 2 * _field.VoxelSize) / Size(MaxLevel));
+            var level = new List<KeyValuePair<ChunkCoord, GridPatch>>();
             for (int z = -r - 1; z <= r; z++)
                 for (int y = -r - 1; y <= r; y++)
-                    for (int x = -r - 1; x <= r; x++) Visit(MaxLevel, new ChunkCoord(x, y, z), result);
+                    for (int x = -r - 1; x <= r; x++) level.Add(new KeyValuePair<ChunkCoord, GridPatch>(new ChunkCoord(x, y, z), null));
+            // level by level: what one level splits is the next one's work
+            var grids = new System.Threading.ThreadLocal<RadialGrid>(() => new RadialGrid());
+            for (int l = MaxLevel; l >= 0 && level.Count > 0 && !_over; l--)
+            {
+                var next = new List<KeyValuePair<ChunkCoord, GridPatch>>();
+                int lv = l;
+                Action<KeyValuePair<ChunkCoord, GridPatch>> visit = e =>
+                {
+                    ChunkCoord c = e.Key;
+                    if (_over) return;
+                    if (Limit > 0 && System.Threading.Interlocked.Increment(ref _visits) > Limit || _clock != null && _clock.ElapsedMilliseconds > TimeLimit) { _over = true; return; }
+                    if (!_field.MayHaveSurface(lv, c, grids.Value, e.Value, out GridPatch patch)) return;
+                    if (Splits(lv, c))
+                    {
+                        lock (next) for (int i = 0; i < 8; i++) next.Add(new KeyValuePair<ChunkCoord, GridPatch>(new ChunkCoord(c.X * 2 + (i & 1), c.Y * 2 + (i >> 1 & 1), c.Z * 2 + (i >> 2)), patch));
+                        return;
+                    }
+                    LodKey k = Leaf(lv, c);
+                    if (patch != null) Patches[k] = patch;
+                    lock (result) result.Add(k);
+                };
+                if (Parallel && level.Count > 8) System.Threading.Tasks.Parallel.ForEach(level, visit);
+                else foreach (var e in level) visit(e);
+                level = next;
+            }
+            grids.Dispose();
             return _over ? null : result;
         }
 
-        private void Visit(int level, ChunkCoord c, List<LodKey> result)
+        private LodKey Leaf(int level, ChunkCoord c)
         {
-            if (_over) return;
-            if (Limit > 0 && ++_visits > Limit || _clock != null && _clock.ElapsedMilliseconds > TimeLimit) { _over = true; return; }
-            if (!_field.MayHaveSurface(level, c)) return;
-            if (Splits(level, c))
-            {
-                for (int i = 0; i < 8; i++)
-                    Visit(level - 1, new ChunkCoord(c.X * 2 + (i & 1), c.Y * 2 + (i >> 1 & 1), c.Z * 2 + (i >> 2)), result);
-                return;
-            }
             int coarser = 0, finer = 0;
             for (int z = -1; z <= 1; z++)
                 for (int y = -1; y <= 1; y++)
@@ -127,7 +151,7 @@ namespace VolumetricAsteroids.Core
                         if (level < MaxLevel && !Splits(level + 1, Parent(n))) coarser |= LodKey.Bit(x, y, z);
                         else if (Splits(level, n)) finer |= LodKey.Bit(x, y, z);
                     }
-            result.Add(new LodKey(level, c, coarser, finer));
+            return new LodKey(level, c, coarser, finer);
         }
     }
 }

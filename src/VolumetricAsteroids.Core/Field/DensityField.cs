@@ -111,8 +111,32 @@ namespace VolumetricAsteroids.Core
         public bool MayHaveSurface(ChunkCoord c) => MayHaveSurface(0, c);
 
         /// <summary>For a node of a detail level: a cube of 16 cells, each 2^level voxels. Level 0 is a chunk.</summary>
-        public bool MayHaveSurface(int level, ChunkCoord c)
+        public bool MayHaveSurface(int level, ChunkCoord c) => MayHaveSurface(level, c, null);
+
+        /// <summary>As above; with a grid, a planet node with no edits near is decided by <see cref="GridSide"/> (the grid is reset first).</summary>
+        public bool MayHaveSurface(int level, ChunkCoord c, RadialGrid grid) => MayHaveSurface(level, c, grid, out _);
+
+        /// <summary>As above; a node the grid finds may cross comes with its nodes' heights (see <see cref="GridSide(int, ChunkCoord, RadialGrid, bool, out GridPatch)"/>).</summary>
+        public bool MayHaveSurface(int level, ChunkCoord c, RadialGrid grid, out GridPatch patch) => MayHaveSurface(level, c, grid, null, out patch);
+
+        /// <summary>As above; the parent node's patch, if given, serves the nodes it has (every second one of this level's).</summary>
+        public bool MayHaveSurface(int level, ChunkCoord c, RadialGrid grid, GridPatch parent, out GridPatch patch)
         {
+            patch = null;
+            if (grid != null && Height != null && !HasEditsNear(level, c))
+            {
+                // the shape's own single-cone bound first: cheap, and it settles most nodes well clear of the surface
+                double gs = ChunkSize * (1 << level), gh = gs * 0.5;
+                var gc = new Double3(c.X * gs + gh, c.Y * gs + gh, c.Z * gs + gh);
+                double gr = (gh + VoxelSize * (2 << level)) * 1.7320508075688772 * 1.000001;
+                Interval sb = Shape.Bound(gc, gr + GridPad(level, gc, gr));
+                if (!(sb.Lo <= VoxelSize / PerVoxel && sb.Hi >= -VoxelSize / PerVoxel)) return false;
+                grid.Reset();
+                grid.Use(parent);
+                int side = GridSide(level, c, grid, true, out patch);
+                if (side == 0) return true;
+                if (side != 2) return false;
+            }
             EditTree edits = _edits;
             if (!edits.IsEmpty)
             {
@@ -130,6 +154,68 @@ namespace VolumetricAsteroids.Core
             double r = (half + (level == 0 ? VoxelSize : VoxelSize * (2 << level))) * 1.7320508075688772 * 1.000001;
             Interval b = Bound(center, r + GridPad(level, center, r));
             return b.Lo <= q && b.Hi >= -q;
+        }
+
+        /// <summary>
+        /// For a planet node of a level with no edits near: which side every sample its piece is meshed from lies on, from the
+        /// direction grid's node heights alone (no 3D sampling, no cone bounds). The piece's samples (indices -2 to 18 of the
+        /// level, its own grid and its coarser neighbour's) take their heights bilinearly from nodes of the level's grid within
+        /// the footprint of the box's corners (the box lies in one face's convex cone, so its central projection is the hull of
+        /// theirs), padded by two steps for the coarser grid; a blend stays within its nodes' range. So density at every sample
+        /// lies within [min node - farthest radius, max node - nearest radius]: -1 all air, +1 all rock, 0 may cross, 2 not
+        /// decidable here (box on several faces, around the centre: use the bounds). Nodes are kept in the grid, for the mesher to reuse.
+        /// </summary>
+        public int GridSide(int level, ChunkCoord c, RadialGrid grid) => GridSide(level, c, grid, false, out _);
+
+        /// <summary>As above; with capture, a piece that may cross gets all its nodes in a patch (for its mesher), else null.</summary>
+        public int GridSide(int level, ChunkCoord c, RadialGrid grid, bool capture, out GridPatch patch)
+        {
+            patch = null;
+            if (Height == null || grid == null) return 2;
+            double cell = VoxelSize * (1 << level), size = ChunkSize * (1 << level);
+            double x0 = c.X * size - 2 * cell, y0 = c.Y * size - 2 * cell, z0 = c.Z * size - 2 * cell, w = size + 4 * cell;
+            int face = -1;
+            double smin = double.PositiveInfinity, smax = double.NegativeInfinity, tmin = smin, tmax = smax, rmax = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                double x = x0 + (i & 1) * w, y = y0 + (i >> 1 & 1) * w, z = z0 + (i >> 2) * w;
+                if (x == 0 && y == 0 && z == 0) return 2;
+                RadialGrid.Face(x, y, z, out int f, out double s, out double t);
+                if (face >= 0 && f != face) return 2;
+                face = f;
+                double ax = Math.Abs(x), ay = Math.Abs(y), az = Math.Abs(z), m = Math.Max(ax, Math.Max(ay, az));
+                // strictly inside the face's cone, so every point of the box takes this face (ties go to the earlier axis)
+                if (f >= 2 && ax >= m || f >= 4 && ay >= m) return 2;
+                if (s < smin) smin = s; if (s > smax) smax = s; if (t < tmin) tmin = t; if (t > tmax) tmax = t;
+                rmax = Math.Max(rmax, Math.Sqrt(x * x + y * y + z * z));
+            }
+            double cx = Math.Max(x0, Math.Min(0, x0 + w)), cy = Math.Max(y0, Math.Min(0, y0 + w)), cz = Math.Max(z0, Math.Min(0, z0 + w));
+            double rmin = Math.Sqrt(cx * cx + cy * cy + cz * cz);
+            double step = GridStep(level);
+            long i0 = (long)Math.Floor(smin / step) - 2, i1 = (long)Math.Floor(smax / step) + 3, j0 = (long)Math.Floor(tmin / step) - 2, j1 = (long)Math.Floor(tmax / step) + 3;
+            if ((i1 - i0 + 1) * (j1 - j0 + 1) > 4096) return 2;
+            double lo = double.PositiveInfinity, hi = double.NegativeInfinity, q = VoxelSize / PerVoxel;
+            if (capture)
+            {
+                patch = RadialGrid.Capture(grid, Height, face, step, i0, j0, (int)(i1 - i0 + 1), (int)(j1 - j0 + 1));
+                foreach (double h in patch.H) { if (h < lo) lo = h; if (h > hi) hi = h; }
+                if (hi - rmin < 0) { patch = null; return -1; }
+                if (lo - rmax > q) { patch = null; return 1; }
+                return 0;
+            }
+            for (long j = j0; j <= j1; j++)
+                for (long i = i0; i <= i1; i++)
+                {
+                    double h = grid.Height(Height, face, i * step, j * step);
+                    if (h < lo) lo = h;
+                    if (h > hi) hi = h;
+                    // both sides possible: stop early
+                    if (hi - rmin >= 0 && lo - rmax <= q) return 0;
+                }
+            // samples are rock at density >= q/2 (see the mesher's Rock)
+            if (hi - rmin < 0) return -1;
+            if (lo - rmax > q) return 1;
+            return 0;
         }
 
         /// <summary>Whether the node of a detail level, or one touching it, has edits.</summary>
