@@ -27,7 +27,11 @@ namespace VolumetricAsteroids
             public volatile bool Meshed, Baked, Dropped;
             public bool Uploaded;
             public volatile string Error;
-            public bool Settled => Object != null || (Meshed && Surface == null && Error == null);
+            /// <summary>Coarser-neighbour mask it is meshed with (the drawn level-0 piece's).</summary>
+            public int Coarser;
+            /// <summary>The collider this one replaces once attached (built with another mask); it serves until then.</summary>
+            public Entry Replaces;
+            public bool Settled => Object != null || Replaces != null && Replaces.Object != null || (Meshed && Surface == null && Error == null);
         }
 
         public CelestialBody Body;
@@ -38,6 +42,9 @@ namespace VolumetricAsteroids
         /// <summary>Highest the ground reaches from the centre, metres.</summary>
         public double Top;
         public Action<Exception> Failed;
+        /// <summary>The drawn level-0 piece's coarser-neighbour mask at a chunk (0 where none is drawn); planets only.</summary>
+        public Func<ChunkCoord, int> CoarserOf;
+        public int Remasked;
         public int Chunks, Triangles, SyncBuilds;
         /// <summary>Largest difference between a collider's place from doubles and where the frame shift had moved it, metres.</summary>
         public double LargestDrift;
@@ -114,7 +121,7 @@ namespace VolumetricAsteroids
                 else
                 {
                     // the full-detail render piece itself: same samples, same vertices exactly on height(direction)
-                    LodMesh m = (_lod ?? (_lod = new LodMesher())).Build(new LodSurface { Field = field, LowestRadius = 0, HighestRadius = 1, OriginStep = 1000 }, new LodKey(0, c, 0, 0));
+                    LodMesh m = (_lod ?? (_lod = new LodMesher())).Build(new LodSurface { Field = field, LowestRadius = 0, HighestRadius = 1, OriginStep = 1000 }, new LodKey(0, c, e.Coarser, 0));
                     e.Surface = m == null ? null : ChunkMesh.FromLod(m, field.VoxelSize);
                 }
             }
@@ -148,12 +155,14 @@ namespace VolumetricAsteroids
             if (Material != null) SharedMaterial.SetValue(mc, Material, null);
             mc.sharedMesh = e.Mesh;
             go.SetActive(true);
+            if (e.Replaces != null) { Drop(e.Replaces); e.Replaces = null; }
             Chunks++; Triangles += (int)e.Mesh.GetIndexCount(0) / 3;
         }
 
         private void Drop(Entry e)
         {
             e.Dropped = true;
+            if (e.Replaces != null) { Drop(e.Replaces); e.Replaces = null; }
             if (e.Object != null) { Chunks--; Triangles -= (int)e.Mesh.GetIndexCount(0) / 3; Destroy(e.Object); e.Object = null; }
             if (e.Mesh != null && (!e.Uploaded || e.Baked)) Destroy(e.Mesh);
             else if (e.Mesh != null) _orphans.Add(e); // being baked on another thread
@@ -224,16 +233,17 @@ namespace VolumetricAsteroids
             {
                 if (_entries.TryGetValue(k, out Entry e) && e.Settled) continue;
                 if (DistanceToChunk(k, p) > reach) continue;
+                Entry was = e;
                 if (e != null && !e.Meshed) e.Dropped = true;
-                if (e == null || !e.Meshed) _entries[k] = e = new Entry();
+                if (e == null || !e.Meshed) _entries[k] = e = new Entry { Coarser = Mask(k), Replaces = Take(was) };
                 if (e.Uploaded && !e.Baked && e.Object == null && e.Surface != null)
                 {
-                    var fresh = new Entry { Surface = e.Surface, Meshed = true };
+                    var fresh = new Entry { Surface = e.Surface, Meshed = true, Coarser = e.Coarser, Replaces = Take(e) };
                     e.Dropped = true; _orphans.Add(e);
                     _entries[k] = e = fresh;
                 }
                 if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
-                BuildNow(e, k);
+                using (MainClock.Use("collider build now", true)) BuildNow(e, k);
             }
         }
 
@@ -242,7 +252,7 @@ namespace VolumetricAsteroids
 
         private void FixedUpdate()
         {
-            try { Step(); }
+            try { using (MainClock.Use("planet colliders")) Step(); }
             catch (Exception e) { enabled = false; if (Failed == null) throw; Failed(e); }
         }
 
@@ -276,8 +286,8 @@ namespace VolumetricAsteroids
                 Entry e = _upload.Dequeue();
                 if (e.Dropped || e.Object != null || e.Uploaded) continue;
                 if (e.Error != null) throw new InvalidOperationException(e.Error);
-                if (e.Surface == null) continue;
-                using (FrameBudget.Use()) MakeMesh(e);
+                if (e.Surface == null) { if (e.Replaces != null) { Drop(e.Replaces); e.Replaces = null; } continue; }
+                using (FrameBudget.Use()) using (MainClock.Use("collider mesh", true)) MakeMesh(e);
                 Entry job = e;
                 WorkQueue.Add(() => BakeJob(job), true);
                 _attach.Enqueue(e);
@@ -287,7 +297,7 @@ namespace VolumetricAsteroids
             {
                 Entry e = _attach.Dequeue();
                 if (e.Error != null && !e.Dropped) throw new InvalidOperationException(e.Error);
-                if (!e.Dropped && e.Object == null) using (FrameBudget.Use()) Attach(e, e.Surface.Coord);
+                if (!e.Dropped && e.Object == null) using (FrameBudget.Use()) using (MainClock.Use("collider attach", true)) Attach(e, e.Surface.Coord);
             }
         }
 
@@ -307,7 +317,7 @@ namespace VolumetricAsteroids
                             var k = new ChunkCoord(a.X + x, a.Y + y, a.Z + z);
                             double d = DistanceToChunk(k, p);
                             if (d > LoadRange || _entries.ContainsKey(k)) continue;
-                            var e = new Entry();
+                            var e = new Entry { Coarser = Mask(k) };
                             _entries.Add(k, e);
                             if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
                             wanted.Add(new KeyValuePair<double, ChunkCoord>(d, k));
@@ -331,6 +341,49 @@ namespace VolumetricAsteroids
                 if (!keep) (gone ?? (gone = new List<ChunkCoord>())).Add(k);
             }
             if (gone != null) foreach (ChunkCoord k in gone) { Drop(_entries[k]); _entries.Remove(k); }
+        }
+
+        /// <summary>Attached colliders, and of them those whose mask differs from the drawn level-0 piece's with no replacement under way.</summary>
+        public (int attached, int differ, int strip) MaskCheck()
+        {
+            int a = 0, d = 0, b = 0;
+            foreach (var k in _entries)
+            {
+                Entry e = k.Value.Object != null ? k.Value : k.Value.Replaces;
+                if (e == null || e.Object == null) continue;
+                a++;
+                if (e.Coarser != 0) b++;
+                if (k.Value.Object != null && CoarserOf != null && e.Coarser != CoarserOf(k.Key)) d++;
+            }
+            return (a, d, b);
+        }
+
+        private int Mask(ChunkCoord k) => Field.Height != null && CoarserOf != null ? CoarserOf(k) : 0;
+
+        private static Entry Take(Entry e) { if (e == null) return null; Entry r = e.Replaces; e.Replaces = null; return r; }
+
+        /// <summary>After the drawing swapped: colliders meshed with another neighbour mask than the drawn level-0 piece now has
+        /// are meshed again with its mask (the old one serves until the new one is attached).</summary>
+        public void Remask()
+        {
+            if (Field == null || Field.Height == null || CoarserOf == null) return;
+            List<KeyValuePair<ChunkCoord, Entry>> redo = null;
+            foreach (var k in _entries)
+                if (k.Value.Coarser != CoarserOf(k.Key) && !k.Value.Dropped && (k.Value.Object != null || k.Value.Replaces != null || !k.Value.Meshed || k.Value.Surface != null)) (redo ?? (redo = new List<KeyValuePair<ChunkCoord, Entry>>())).Add(k);
+            if (redo == null) return;
+            DensityField field = Field;
+            foreach (var k in redo)
+            {
+                Entry old = k.Value, keep;
+                if (old.Object != null) { keep = old; }
+                else { keep = Take(old); Drop(old); } // a replacement still under way, for a mask that is gone too
+                var e = new Entry { Coarser = CoarserOf(k.Key), Replaces = keep };
+                _entries[k.Key] = e;
+                ChunkCoord c = k.Key;
+                _upload.Enqueue(e);
+                WorkQueue.Add(() => MeshJob(e, field, c), true);
+                Remasked++;
+            }
         }
 
         /// <summary>Whether a chunk this many chunks from an anchor could have ground: the anchor's height against the field's bounds.</summary>

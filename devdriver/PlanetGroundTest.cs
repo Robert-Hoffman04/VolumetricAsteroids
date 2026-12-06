@@ -289,6 +289,12 @@ namespace VolumetricAsteroidsDev
             yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
             GameEvents.onShowUI.Fire();
             Check(full > 0, tag + ": reached full detail");
+            yield return new WaitForSecondsRealtime(3);
+            if (t.Collision != null)
+            {
+                var mc = t.Collision.MaskCheck();
+                Check(mc.differ == 0, tag + ": colliders meshed with the drawn level-0 pieces' neighbour masks (" + mc.attached + " attached, " + mc.strip + " at a coarser border, " + mc.differ + " differ; " + t.Collision.Remasked + " remeshed after swaps)");
+            }
         }
 
         private IEnumerator FlyOnly(List<ConfigNode> vessels)

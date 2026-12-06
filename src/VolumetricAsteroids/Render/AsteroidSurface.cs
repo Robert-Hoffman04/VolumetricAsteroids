@@ -88,6 +88,9 @@ namespace VolumetricAsteroids
 
         /// <summary>Called when the first set is about to be shown, when a later one was, and on an error (once).</summary>
         public Action First, Swapped;
+        /// <summary>Shown full-detail (level 0) pieces by chunk: their coarser-neighbour masks. Replaced at every swap; main thread.
+        /// Colliders are meshed with the same mask, so they are the drawn surface also where full detail meets a coarser level.</summary>
+        public Dictionary<ChunkCoord, int> Level0 { get; private set; } = new Dictionary<ChunkCoord, int>();
         /// <summary>Digs are in the picture and the colliders; the chunks they edited.</summary>
         public Action<EditTree> Dug;
         /// <summary>In the background, before the dig is shown.</summary>
@@ -745,6 +748,9 @@ namespace VolumetricAsteroids
             }
             if (r.Batch != null) Collision.Commit(r.Batch);
             _shown = next; _request = null; SwapPending = false;
+            var level0 = new Dictionary<ChunkCoord, int>();
+            foreach (LodKey k in r.Wanted) if (k.Level == 0) level0[k.Coord] = k.Coarser;
+            Level0 = level0;
             if (r.After != r.Before) Dug?.Invoke(r.After);
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }

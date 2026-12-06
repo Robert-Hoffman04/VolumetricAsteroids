@@ -179,6 +179,9 @@ namespace VolumetricAsteroids
             StartOcean(pqs);
             Collision = PlanetCollision.Create(b, Field, Stack.Max + 4 * Planets.Voxel);
             Collision.Failed = e => Debug.LogException(e);
+            // full-detail pieces next to a coarser level connect to it; their colliders take the same neighbour mask
+            Collision.CoarserOf = k => Surface != null && Surface.Level0.TryGetValue(k, out int m) ? m : 0;
+            Surface.Swapped += () => { if (Collision != null) Collision.Remask(); };
             StartSites(pqs);
             _link = pqs.GetComponentsInChildren<PQSMod_CelestialBodyTransform>(true).FirstOrDefault(m => m.sphere == pqs);
             Fade();
