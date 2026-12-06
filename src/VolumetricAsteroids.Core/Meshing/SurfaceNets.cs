@@ -20,10 +20,28 @@ namespace VolumetricAsteroids.Core
         public float[] Normals;
         public int[] Triangles;
 
-        public int VertexCount => Steps.Length / 3;
+        /// <summary>Off the lattice (a planet's vertices sit exactly on height(direction)): x, y, z per vertex in metres from the
+        /// chunk's corner, used instead of <see cref="Steps"/>.</summary>
+        public float[] Positions;
+
+        public int VertexCount => (Positions != null ? Positions.Length : Steps.Length) / 3;
 
         /// <summary>Vertex coordinate in metres from the chunk's corner.</summary>
-        public float Local(int i) => (float)(Steps[i] * (VoxelSize / Lattice));
+        public float Local(int i) => Positions != null ? Positions[i] : (float)(Steps[i] * (VoxelSize / Lattice));
+
+        /// <summary>A planet's full-detail piece as the renderer gets it (same vertices and triangles), for a collider.</summary>
+        public static ChunkMesh FromLod(LodMesh m, double voxel)
+        {
+            double cs = voxel * ChunkCoord.Size;
+            ChunkCoord c = m.Key.Coord;
+            var r = new ChunkMesh { Coord = c, VoxelSize = voxel, Triangles = m.Triangles, Normals = m.Normals, Positions = new float[m.Positions.Length] };
+            double ox = m.Origin.X - c.X * cs, oy = m.Origin.Y - c.Y * cs, oz = m.Origin.Z - c.Z * cs;
+            for (int i = 0; i < m.Positions.Length; i += 3)
+            {
+                r.Positions[i] = (float)(m.Positions[i] + ox); r.Positions[i + 1] = (float)(m.Positions[i + 1] + oy); r.Positions[i + 2] = (float)(m.Positions[i + 2] + oz);
+            }
+            return r;
+        }
 
         /// <summary>Same value for the same mesh in every game and run.</summary>
         public ulong Hash()

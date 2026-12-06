@@ -124,19 +124,18 @@ namespace VolumetricAsteroidsDev
             Double3 at = (dir + side * (120 / stack.Sphere.Radius)).Normalized; at = at * stack.Height(at);
             field.Dig(new DigCapsule(at, at + side * 6, 9));
             var tree = new LodTree(field, stack.Max + 4 * voxel, 2.5, new[] { eye });
-            // the selection is plain arithmetic: on a thread, so a body with loose bounds cannot freeze the game
-            List<LodKey> all = null;
-            var select = new System.Threading.Thread(() => { try { all = tree.Select(); } catch { all = new List<LodKey>(); } });
-            select.IsBackground = true; select.Start();
-            float until = Time.realtimeSinceStartup + 90;
-            while (select.IsAlive && Time.realtimeSinceStartup < until) yield return null;
-            if (all == null) { Trace(name + " grid meshes: piece selection over 90 s (loose bounds), skipped"); yield break; }
+            // a body whose bounds reject little would visit too many nodes for a test
+            tree.Limit = 50000; tree.TimeLimit = 30000;
+            List<LodKey> all = tree.Select();
+            if (all == null) { Trace(name + " grid meshes: over " + tree.Limit + " nodes or 30 s selecting pieces (loose bounds), skipped"); yield break; }
             var keys = all.Where(k => { double sz = field.ChunkSize * (1 << k.Level); var lo = new Double3(k.Coord.X * sz, k.Coord.Y * sz, k.Coord.Z * sz); return Away(eye, lo, sz) < 320; }).ToList();
             var mesher = new LodMesher();
             var surface = new LodSurface { Field = field, LowestRadius = stack.Min, HighestRadius = stack.Max, OriginStep = 1000 };
             long r0 = LodMesher.Radial, m0 = LodMesher.Moved, e0 = RadialGrid.Evaluations;
             LodMesher.KeepExact = true;
             var meshes = new List<LodMesh>();
+            long nextLog = sw.ElapsedMilliseconds + 20000;
+            Debug.Log("[VolumetricAsteroidsDev] planetexact: " + name + " selected " + keys.Count + " pieces in " + sw.ElapsedMilliseconds + " ms");
             // a few pieces per frame, so the game and its log stay alive on slow bodies
             var frame = System.Diagnostics.Stopwatch.StartNew();
             foreach (LodKey k in keys)
@@ -144,6 +143,7 @@ namespace VolumetricAsteroidsDev
                 LodMesh built = mesher.Build(surface, k);
                 if (built != null) meshes.Add(built);
                 if (frame.ElapsedMilliseconds > 200) { yield return null; frame.Restart(); }
+                if (sw.ElapsedMilliseconds > nextLog) { Debug.Log("[VolumetricAsteroidsDev] planetexact: " + name + " " + meshes.Count + " meshes of " + keys.Count + " pieces so far"); nextLog += 20000; }
             }
             LodMesher.KeepExact = false;
             // weld within 1 mm (pieces with different origins round their floats differently)

@@ -44,6 +44,13 @@ namespace VolumetricAsteroids.Core
         /// its size. Negative: never split. Each level's reach still exceeds the next finer one's by twice that one's size (more
         /// than the √3 diagonal a neighbour can add), so touching nodes stay within one level of each other.</summary>
         public double NearRadius { get; set; } = -1;
+        /// <summary>For tests: <see cref="Select"/> stops after this many visited nodes, or this many milliseconds, and returns
+        /// null. 0: no limit.</summary>
+        public int Limit { get; set; }
+        public long TimeLimit { get; set; }
+        private int _visits;
+        private bool _over;
+        private System.Diagnostics.Stopwatch _clock;
 
         /// <param name="extent">Distance from the centre that the rock stays within.</param>
         /// <param name="factor">A node is split nearer than this many times its own size. At least 2.</param>
@@ -90,15 +97,19 @@ namespace VolumetricAsteroids.Core
         public List<LodKey> Select()
         {
             var result = new List<LodKey>();
+            _visits = 0; _over = false;
+            _clock = TimeLimit > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
             int r = (int)Math.Floor((_extent + 2 * _field.VoxelSize) / Size(MaxLevel));
             for (int z = -r - 1; z <= r; z++)
                 for (int y = -r - 1; y <= r; y++)
                     for (int x = -r - 1; x <= r; x++) Visit(MaxLevel, new ChunkCoord(x, y, z), result);
-            return result;
+            return _over ? null : result;
         }
 
         private void Visit(int level, ChunkCoord c, List<LodKey> result)
         {
+            if (_over) return;
+            if (Limit > 0 && ++_visits > Limit || _clock != null && _clock.ElapsedMilliseconds > TimeLimit) { _over = true; return; }
             if (!_field.MayHaveSurface(level, c)) return;
             if (Splits(level, c))
             {

@@ -240,7 +240,7 @@ namespace VolumetricAsteroids.Core
             double a = At(sx, sy, sz), b = At(sx + s, sy, sz), c = At(sx, sy + s, sz), d = At(sx + s, sy + s, sz),
                 e = At(sx, sy, sz + s), f = At(sx + s, sy, sz + s), g = At(sx, sy + s, sz + s), h = At(sx + s, sy + s, sz + s);
             int level = _key.Level + up;
-            if (level == 0) // full detail is exactly what collision uses
+            if (level == 0 && _field.Height == null) // full detail is exactly what collision uses (a planet's level 0 is meshed by this mesher for both)
             {
                 double q = _field.VoxelSize;
                 a = DensityField.Quantise(a, q); b = DensityField.Quantise(b, q); c = DensityField.Quantise(c, q); d = DensityField.Quantise(d, q);
@@ -266,7 +266,7 @@ namespace VolumetricAsteroids.Core
             double l = Math.Sqrt(gx * gx + gy * gy + gz * gz);
             if (l < 1e-12) { gx = 0; gy = -1; gz = 0; l = 1; }
             _normal.Add((float)(-gx / l)); _normal.Add((float)(-gy / l)); _normal.Add((float)(-gz / l));
-            _moves.Add(level > 0);
+            _moves.Add(level > 0 || _field.Height != null);
             _size.Add(voxel);
             return _vertex[id] = _moves.Count - 1;
         }

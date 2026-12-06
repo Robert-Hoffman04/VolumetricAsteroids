@@ -26,8 +26,9 @@ namespace VolumetricAsteroids.Core
 
         /// <summary>
         /// For a planet (the shape is exactly height(direction) - distance): the height along a direction. When set, detail
-        /// levels above 0 sample the shape from a direction grid (<see cref="RadialGrid"/>) and their vertices are put exactly on
-        /// the surface along their direction; level 0 (the collision surface) keeps the shape's own samples.
+        /// levels sample the shape from a direction grid (<see cref="RadialGrid"/>) and their vertices are put exactly on the
+        /// surface along their direction (moved in the 3D field next to edits). Level 0 too: colliders are built by the same
+        /// mesher from the same samples, so the collision surface is the full-detail render surface.
         /// </summary>
         public Func<Double3, double> Height;
         /// <summary>Radius that sets the direction grids' steps (the planet's).</summary>
@@ -312,7 +313,7 @@ namespace VolumetricAsteroids.Core
         public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result, RadialGrid grid)
         {
             scratch.SetGrid(ox, oy, oz, n, VoxelSize * (1 << level));
-            if (grid != null && Height != null && level >= 1) grid.Densities(Height, GridStep(level), scratch);
+            if (grid != null && Height != null) grid.Densities(Height, GridStep(level), scratch);
             else Shape.Evaluate(scratch);
             EditTree tree = _edits;
             EditNode last = null;
@@ -338,7 +339,7 @@ namespace VolumetricAsteroids.Core
         public double SampleAt(int level, int ix, int iy, int iz, bool edits, RadialGrid grid, SampleBlock scratch)
         {
             double step = VoxelSize * (1 << level), x = ix * step, y = iy * step, z = iz * step, d;
-            if (grid != null && Height != null && level >= 1) d = grid.Interpolated(Height, GridStep(level), x, y, z) - Math.Sqrt(x * x + y * y + z * z);
+            if (grid != null && Height != null) d = grid.Interpolated(Height, GridStep(level), x, y, z) - Math.Sqrt(x * x + y * y + z * z);
             else
             {
                 scratch.SetGrid(ix, iy, iz, 1, step);

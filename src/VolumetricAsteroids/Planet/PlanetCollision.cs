@@ -48,6 +48,7 @@ namespace VolumetricAsteroids
         private readonly List<Entry> _orphans = new List<Entry>();
         private readonly List<KeyValuePair<ChunkCoord, Entry>> _placed = new List<KeyValuePair<ChunkCoord, Entry>>();
         [ThreadStatic] private static SurfaceNets _nets;
+        [ThreadStatic] private static LodMesher _lod;
 
         public static PlanetCollision Create(CelestialBody body, DensityField field, double top)
         {
@@ -107,14 +108,23 @@ namespace VolumetricAsteroids
         private static void MeshJob(Entry e, DensityField field, ChunkCoord c)
         {
             if (e.Dropped) return;
-            try { e.Surface = (_nets ?? (_nets = new SurfaceNets())).Build(field, c); }
+            try
+            {
+                if (field.Height == null) e.Surface = (_nets ?? (_nets = new SurfaceNets())).Build(field, c);
+                else
+                {
+                    // the full-detail render piece itself: same samples, same vertices exactly on height(direction)
+                    LodMesh m = (_lod ?? (_lod = new LodMesher())).Build(new LodSurface { Field = field, LowestRadius = 0, HighestRadius = 1, OriginStep = 1000 }, new LodKey(0, c, 0, 0));
+                    e.Surface = m == null ? null : ChunkMesh.FromLod(m, field.VoxelSize);
+                }
+            }
             catch (Exception x) { e.Error = x.ToString(); }
             e.Meshed = true;
         }
 
         private void MakeMesh(Entry e)
         {
-            var v = new Vector3[e.Surface.Steps.Length / 3];
+            var v = new Vector3[e.Surface.VertexCount];
             for (int i = 0; i < v.Length; i++) v[i] = new Vector3(e.Surface.Local(3 * i), e.Surface.Local(3 * i + 1), e.Surface.Local(3 * i + 2));
             e.Mesh = new Mesh { vertices = v, triangles = e.Surface.Triangles };
             e.Id = PhysicsCompat.Id(e.Mesh);

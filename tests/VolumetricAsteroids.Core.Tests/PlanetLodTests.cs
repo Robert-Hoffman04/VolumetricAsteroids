@@ -85,9 +85,9 @@ public class PlanetLodTests
         Assert.True(m.Select(x => x.Key.Level).Distinct().Count() >= 4);
         Assert.Equal(0, Open(m));
         Assert.True(LodMesher.Radial > r0, "radial " + (LodMesher.Radial - r0));
-        // every lower-detail vertex away from the dig is exactly on height(dir)
+        // every vertex away from the dig is exactly on height(dir)
         double worst = 0; int checkedCount = 0; var bad = new List<string>();
-        foreach (LodMesh x in m.Where(x => x.Key.Level > 0))
+        foreach (LodMesh x in m) // level 0 too: it is meshed from the grid as well
             for (int i = 0; i < x.VertexCount; i++)
             {
                 var p = new Double3(x.Origin.X + x.Positions[3 * i], x.Origin.Y + x.Positions[3 * i + 1], x.Origin.Z + x.Positions[3 * i + 2]);
