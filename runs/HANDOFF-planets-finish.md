@@ -8,6 +8,7 @@
   doesn't have them, and scatter is missing, which is a real gap.
 
 ## Open
+- **Root cause for with-mod: Parallax bodies fall back to stock.** The FULLMODS log says `planet Kerbin keeps its terrain: unported: PQSMod_MapDecalVertexRemoveScatter, PQSMod_Parallax`, but the survey line still lists Kerbin as "replaced", so the two disagree. Port both mods (Parallax's PQSMod most likely only marks or adjusts quads for its shader, and the decal mod is a stock-style remove-scatter decal), and make the survey report the port verdict.
 - **FULLMODS: Kerbin surface never became ready** (`runs/20261209-175728-stock`: "timed out waiting for Kerbin surface ready" at 18:04:26, then LIMIT killed the run during Mun). Find out why from that KSP.log (the mod's hold reasons) before anything else.
 - **Scatter is not ported** (PqsStack AllowScatter=false). This fails in both games.
 - **Parallax Continued** (terrain shader + GPU scatter on PQS quads) has not been seen on a replaced body yet.
