@@ -121,7 +121,17 @@ namespace VolumetricAsteroidsDev
             var field = new DensityField(PlanetShape.Of(stack), voxel) { Near = PlanetNear.For(stack, voxel / DensityField.PerVoxel), Height = stack.Height, HeightRadius = stack.Sphere.Radius };
             Double3 side = Double3.Cross(dir, new Double3(0.6, 0.8, 0)).Normalized;
             Double3 ground = dir * stack.Height(dir), eye = ground + dir * 3;
-            Double3 at = (dir + side * (120 / stack.Sphere.Radius)).Normalized; at = at * stack.Height(at);
+            // 120 m from the ground spot along the real surface: on a small, very uneven body (LintMikey: R 550 m, heights to
+            // 2463 m) a fixed angle can land hundreds of metres away, outside the meshed pieces
+            double step = 120 / stack.Sphere.Radius;
+            Double3 at = default;
+            for (int i = 0; i < 40; i++)
+            {
+                at = (dir + side * step).Normalized; at = at * stack.Height(at);
+                double dist = (at - ground).Length;
+                if (Math.Abs(dist - 120) < 10) break;
+                step *= 120 / Math.Max(dist, 1);
+            }
             field.Dig(new DigCapsule(at, at + side * 6, 9));
             Debug.Log("[VolumetricAsteroidsDev] planetexact: " + name + " dug in " + sw.ElapsedMilliseconds + " ms");
             var tree = new LodTree(field, stack.Max + 4 * voxel, 2.5, new[] { eye });
