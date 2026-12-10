@@ -255,3 +255,38 @@ with-mod mods (mods.lock.json, 94 enabled) and planet interaction:
   HeatControl, SterlingSystems, ShuttleRevived, AblativeAirbrake, MarkIVSystem, TweakScaleRescaled, VABOrganizer, KSPShipyard, Stapler,
   ModuleManager, Harmony2, KSPBurst, KSPTextureLoader, ModLoadFixes, ToolbarController, ClickThroughBlocker, FireflyAPI, KerbalActuators,
   DynamicBatteryStorage, CommunityResourcePack, NFA-IntakeFix, OPM KSPedia map).
+
+## Volumetric-Planets status log (2026-12-10)
+
+### Finished (committed on Volumetric-Planets, not pushed)
+- **Digging on planets** (51ab1cc): the bore head digs a replaced planet's ground through the same code as asteroids
+  (same cut, timing, contact, collider batches via `IDigCollision`, same DigPacker/DigFolder save files). Dev test
+  `planetdig` passes 9/9: the craft sinks 7.2 m in 45 s under gravity, makes 159 cuts, the colliders follow, the height
+  query drops 9.5 m, and the hole and its collider survive save and reload. Installed in with-mod (deploy-user) with a
+  clean ManualTest save.
+- **Terrain on every rocky body**, stock + OPM + MPM (42 bodies), from ported PQS mods. Ovok's VertexHeightOblateAdvanced
+  and the MPM bodies' VertexMitchellNetravaliHeightMap are ported with proven bounds (74c4544). Parallax's two PQS mods are
+  honoured no-ops (513d7d6). Heights are within 1 mm of the stock stack.
+- **Scaled-body handover** (ef285ad): the scaled-space body hides over our terrain (the Ovok grey band is gone).
+- **Parallax terrain look**: per-piece material by altitude (f8c508e). Pieces built before Parallax loads get it
+  afterwards; rebuilt pieces keep all channels (f737d52).
+- **Noise bound fix** (c4d0f62): KSP's simplex kernel reach; the NoiseNearHolds test is deterministic.
+- **Tests**: LintMikey dig placement (ffebf50), camera kept above the ground in shots (2ca885b), ClickThroughBlocker popup
+  off (4390083), renderer dump (cf87293).
+
+### Committed but against a standing rule
+- **e51e029 and 9f2157a** run stock PQSLandControl scatter code on stand-in PQ quads. That breaks "stock PQS never runs on
+  a replaced body". The scatter placement must be ported into our own code; it only has to match stock most of the way.
+  The stand-in quads stay, only as Parallax's scatter feed.
+
+### Not finished
+- **Parallax scatter**: Kerbin has no grass or trees near KSC (39 quads fed vs stock's 337). Duna throws about 2,800
+  NullReferenceExceptions in Parallax ScatterData.InitializeDistribute and gets no scatter. Uncommitted WIP in
+  PlanetScatter.cs, the scatter part of PlanetTerrain.cs and devdriver/PlanetTest.cs: UV convention fix, terrain vertex
+  colours, quad rotation, KSC mask registration.
+- **Parallax look**: Ovok's snow is slightly greyer than stock's. The Mun and Duna horizons look domed near the camera
+  (not checked).
+- **Stock scatter**: only within 3 km; no distant scatter.
+- **Remaining checks**: the full with-mod mod set (FULLMODS) only at the very end; the "load error" line and about 60
+  exceptions in FULLMODS loads are not traced. Retooled has not been retested since the first planets run.
+- Slate, Tekto, Polta and Wal skip the open-edge check (test node limit).
