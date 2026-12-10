@@ -114,7 +114,10 @@ public class PlanetTests
 
     private static void NearHolds(PqsNoise n, string name)
     {
-        var rng = new Random(name.GetHashCode());
+        // string.GetHashCode differs per process: a fixed seed per name keeps failures reproducible
+        int seed = 17;
+        foreach (char c in name) seed = seed * 31 + c;
+        var rng = new Random(seed);
         double worst = 0;
         for (int i = 0; i < 1500; i++)
         {

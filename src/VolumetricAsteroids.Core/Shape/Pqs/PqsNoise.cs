@@ -135,6 +135,17 @@ namespace VolumetricAsteroids.Core.Pqs
             // second order: |value - v| <= |grad v| d + K d^2 / 2 (Taylor with the Hessian's norm bounded by K everywhere)
             double r2 = Math.Sqrt(gx * gx + gy * gy + gz * gz) * sd + 0.5 * KernelCurvature * sd * sd;
             r = Math.Min(r, r2 * (1 + 1e-9) + 1e-12);
+            // KSP's kernels reach 0.6 (squared), past the simplex's own corners, so the noise jumps where the ball leaves the
+            // simplex: there the value is the other simplex's kernel sum, which differs from this one's smooth sum by at most
+            // three corners each way, every one at least sqrt(0.5) - d from the ball's points.
+            double px = p.X * f, py = p.Y * f, pz = p.Z * f;
+            if (!(sd * (1 + 1e-9) + 1e-12 < FaceDistance(px, py, pz)))
+            {
+                double r0 = Math.Sqrt(0.5) - sd * (1 + 1e-9) - 1e-12;
+                if (!(r0 > 0.27)) return new Interval(-ValueMax, ValueMax);
+                double t = 0.6 - r0 * r0;
+                r += 6 * 32 * Math.Sqrt(2) * t * t * t * t * r0 * (1 + 1e-9);
+            }
             return new Interval(Math.Max(-ValueMax, v - r), Math.Min(ValueMax, v + r));
         }
 
@@ -151,6 +162,17 @@ namespace VolumetricAsteroids.Core.Pqs
                 worst = Math.Max(worst, 24 * t * t * t * r + 48 * t * t * r * r * r);
             }
             return 4 * 32 * Math.Sqrt(2) * (worst + 1e-6) * 1.0001;
+        }
+
+        /// <summary>Distance from a point (unit frequency) to the nearest face of its simplex: the skewed cube's faces and the
+        /// planes that order its corners, each sqrt 2 times the skewed-coordinate gap.</summary>
+        private static double FaceDistance(double xin, double yin, double zin)
+        {
+            double s = (xin + yin + zin) * (1.0 / 3.0);
+            double u = xin + s - FastFloor(xin + s), v = yin + s - FastFloor(yin + s), w = zin + s - FastFloor(zin + s);
+            double m = Math.Min(Math.Min(Math.Min(u, 1 - u), Math.Min(v, 1 - v)), Math.Min(w, 1 - w));
+            m = Math.Min(m, Math.Min(Math.Abs(u - v), Math.Min(Math.Abs(v - w), Math.Abs(u - w))));
+            return m / Math.Sqrt(2) - 1e-9;
         }
 
         /// <summary><see cref="Single"/> and its exact gradient.</summary>
