@@ -294,6 +294,25 @@ namespace VolumetricAsteroidsDev
             {
                 var mc = t.Collision.MaskCheck();
                 Check(mc.differ == 0, tag + ": colliders meshed with the drawn level-0 pieces' neighbour masks (" + mc.attached + " attached, " + mc.strip + " at a coarser border, " + mc.differ + " differ; " + t.Collision.Remasked + " remeshed after swaps)");
+                // "border": the camera far from the craft, so the full-detail zone (around the camera) ends among the craft's colliders
+                if (Only.Contains("border"))
+                {
+                    FlightCamera c2 = FlightCamera.fetch;
+                    // the craft's own viewpoint keeps detail full around it, so the border reaches its colliders only at middle
+                    // distances (900 m out found none): step out until colliders sit on it
+                    foreach (float far in new[] { 120f, 200f, 320f, 500f })
+                    {
+                        c2.SetDistance(far); c2.camPitch = 0.5f;
+                        float until = Time.realtimeSinceStartup + 12;
+                        while (Time.realtimeSinceStartup < until && t.Collision.MaskCheck().strip == 0) yield return new WaitForSecondsRealtime(0.5f);
+                        if (t.Collision.MaskCheck().strip > 0) break;
+                    }
+                    yield return new WaitForSecondsRealtime(5); // swaps settle and remeshed colliders attach
+                    var bc = t.Collision.MaskCheck();
+                    ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-first-" + safe + "-" + scene + "-border.png");
+                    Check(bc.strip > 0 && bc.differ == 0, tag + " border: camera " + S(Math.Round(c2.Distance)) + " m out, colliders at a coarser border " + bc.strip + " of " + bc.attached + " attached, " + bc.differ + " differ; " + t.Collision.Remasked + " remeshed after swaps");
+                    c2.SetDistance(scene == "pad" ? 70 : 25);
+                }
             }
         }
 

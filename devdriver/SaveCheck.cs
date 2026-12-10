@@ -47,7 +47,7 @@ namespace VolumetricAsteroidsDev
             {
                 foreach (Vessel v in FlightGlobals.VesselsLoaded)
                 {
-                    var x = v != null && v.rootPart != null ? v.rootPart.FindModuleImplementing<ModuleVolumetricAsteroid>() : null;
+                    var x = v != null ? v.FindPartModuleImplementing<ModuleVolumetricAsteroid>() : null;
                     if (x != null && (x.Shown || x.HasFailed)) { rock = v; m = x; return true; }
                 }
                 return false;
@@ -57,37 +57,153 @@ namespace VolumetricAsteroidsDev
             yield return new WaitForSecondsRealtime(5);
             Check(craft != null && craft.state != Vessel.State.DEAD && craft.parts.Count == parts, "the craft survives the load: " + (craft == null ? 0 : craft.parts.Count) + " of " + parts + " parts");
             // material facts, ours and stock's
-            var pieces = rock.GetComponentsInChildren<MeshRenderer>(true).Where(r => r.name == "piece" && r.enabled).ToArray();
+            var pieces = m.Surface.GetComponentsInChildren<MeshRenderer>(true).Where(r => r.name == "piece" && r.enabled).ToArray();
             foreach (Material x in pieces.SelectMany(r => r.sharedMaterials).Distinct())
                 Trace("NOTE our material " + x.name + ": shader " + x.shader.name + ", queue " + x.renderQueue + ", keywords " + string.Join(" ", x.shaderKeywords));
             Renderer sr = m.StockRenderer;
-            if (sr != null) foreach (Material x in sr.sharedMaterials) Trace("NOTE stock material " + x.name + ": shader " + x.shader.name + ", queue " + x.renderQueue + ", keywords " + string.Join(" ", x.shaderKeywords) + "; stock layer " + sr.gameObject.layer + ", ours " + pieces[0].gameObject.layer);
+            if (sr != null) foreach (Material x in sr.sharedMaterials) Trace("NOTE stock material " + x.name + ": shader " + x.shader.name + ", queue " + x.renderQueue + ", keywords " + string.Join(" ", x.shaderKeywords) + "; stock layer " + sr.gameObject.layer + ", ours " + (pieces.Length > 0 ? pieces[0].gameObject.layer.ToString() : "none"));
 
             GameEvents.onHideUI.Fire();
             Trace("NOTE report at the loaded view");
             yield return Frames(30);
+            yield return Shot("loaded");
             SurfaceReport.Write();
             yield return Frames(5);
             FlightCamera cam = FlightCamera.fetch;
+            foreach (Camera c in Camera.allCameras) Trace("NOTE camera " + c.name + ": near " + S(c.nearClipPlane) + ", far " + S(c.farClipPlane) + ", depth " + S(c.depth) + ", mask " + c.cullingMask);
+            if (Only("hover"))
+            {
+                // what moving the mouse over the rock does: the game highlights its part, then un-highlights it
+                Trace("NOTE before hover: " + Shared(m));
+                Part rp = m.part;
+                rp.SetHighlight(true, false);
+                yield return Frames(30);
+                rp.SetHighlight(false, false);
+                yield return Frames(30);
+                Trace("NOTE after hover: " + Shared(m) + ", restamps " + (m.Surface.GetType().GetProperty("Restamps")?.GetValue(m.Surface, null) ?? "n/a (old build)"));
+                yield return Shot("hovered");
+            }
+            if (craft != rock && Only("userview"))
+            {
+                yield return UserView(craft, m, "user");
+                if (Only("warp"))
+                {
+                    // what the user did before the quicksave: rails warp (both vessels packed for ~24 s), then back
+                    TimeWarp.fetch.Mode = TimeWarp.Modes.HIGH;
+                    TimeWarp.SetRate(3, true);
+                    yield return new WaitForSecondsRealtime(25);
+                    Trace("NOTE warped: rate " + S(TimeWarp.CurrentRate) + ", craft packed " + craft.packed + ", rock packed " + rock.packed);
+                    TimeWarp.SetRate(0, true);
+                    float w0 = Time.realtimeSinceStartup;
+                    while ((craft.packed || rock.packed) && Time.realtimeSinceStartup - w0 < 60) yield return null;
+                    Trace("NOTE after warp: rate " + S(TimeWarp.CurrentRate) + ", index " + TimeWarp.CurrentRateIndex + ", craft packed " + craft.packed + ", rock packed " + rock.packed + ", craft situation " + craft.situation + ", rock loaded " + rock.loaded);
+                    yield return new WaitForSecondsRealtime(3);
+                    yield return UserView(craft, m, "warp");
+                }
+            }
+            if (craft != rock && Only("craftviews"))
+            {
+                // the user's own view: around the active craft at close range
+                if (!Only("noprobe")) yield return Probe(m, "loaded");
+                foreach (float d in new[] { 25f, 80f })
+                    foreach (float pitch in new[] { 0.25f, -0.4f, 0.9f })
+                        for (int a = 0; a < 360; a += 60)
+                        {
+                            cam.SetDistance(d);
+                            FlightCamera.CamHdg = a * Mathf.Deg2Rad;
+                            FlightCamera.CamPitch = pitch;
+                            yield return Frames(40);
+                            string tag = "craft-" + a + "-" + Mathf.RoundToInt(pitch * 100) + "-" + Mathf.RoundToInt(d);
+                            yield return Shot(tag);
+                            if (!Only("noprobe")) yield return Probe(m, tag);
+                        }
+            }
+            if (Only("digviews"))
+            {
+                // aim the game's camera straight at the dug areas (and from inside the dug space), from the rock's saved edits
+                foreach (Vessel v in FlightGlobals.VesselsLoaded)
+                {
+                    var x = v != null ? v.FindPartModuleImplementing<ModuleVolumetricAsteroid>() : null;
+                    if (x == null || !x.Shown || x.Edits == null || x.Edits.IsEmpty) continue;
+                    Transform st = x.Surface.transform;
+                    double cs = x.Field.ChunkSize;
+                    var spots = new List<(Vector3 P, bool Void)>();
+                    foreach (var e in x.Edits.All())
+                    {
+                        double size = cs * (1 << e.Level), h = size * 0.5;
+                        spots.Add((st.TransformPoint(new Vector3((float)(e.Coord.X * size + h), (float)(e.Coord.Y * size + h), (float)(e.Coord.Z * size + h))), e.Node == VolumetricAsteroids.Core.EditNode.Void));
+                    }
+                    Vector3 c = st.position, dmid = spots.Aggregate(Vector3.zero, (s, p) => s + p.P) / spots.Count;
+                    Trace("NOTE digs on " + v.vesselName + ": " + spots.Count + " nodes, " + spots.Count(p => p.Void) + " all gone, centroid " + S((dmid - c).magnitude) + " m from the centre, rock-local " + st.InverseTransformPoint(dmid).ToString("F0"));
+                    // a few spots: the centroid, then the two farthest-apart dug nodes
+                    var aims = new List<Vector3> { dmid };
+                    Vector3 far1 = spots.OrderByDescending(p => (p.P - dmid).sqrMagnitude).First().P;
+                    Vector3 far2 = spots.OrderByDescending(p => (p.P - far1).sqrMagnitude).First().P;
+                    aims.Add(far1); aims.Add(far2);
+                    FlightCamera fc = cam;
+                    fc.enabled = false;
+                    try
+                    {
+                        for (int k = 0; k < aims.Count; k++)
+                        {
+                            Vector3 out1 = (aims[k] - c).normalized;
+                            foreach (float d in new[] { 40f, 120f })
+                                foreach (float tilt in new[] { 0f, 35f })
+                                {
+                                    // from outside, along the line from the centre, tilted round the up axis
+                                    Vector3 side = Vector3.Cross(out1, Vector3.up).normalized;
+                                    Vector3 dir = Quaternion.AngleAxis(tilt, side == Vector3.zero ? Vector3.forward : side) * out1;
+                                    fc.transform.position = aims[k] + dir * d;
+                                    fc.transform.rotation = Quaternion.LookRotation(aims[k] - fc.transform.position, (c - aims[k]).normalized == Vector3.up ? Vector3.forward : Vector3.up);
+                                    yield return Frames(40);
+                                    yield return Shot("dig-" + v.vesselName.Substring(0, Math.Min(6, v.vesselName.Length)).Replace(' ', '_') + "-" + k + "-" + d + "-" + tilt);
+                                }
+                        }
+                        // inside: from all-gone nodes (or the centroid), looking each of six ways
+                        var inside = spots.Where(p => p.Void).Select(p => p.P).OrderBy(p => (p - dmid).sqrMagnitude).Take(2).ToList();
+                        if (inside.Count == 0) inside.Add(dmid);
+                        for (int k = 0; k < inside.Count; k++)
+                        {
+                            Vector3 inw = (c - inside[k]).normalized;
+                            Vector3 t1 = Vector3.Cross(inw, Vector3.up).normalized, t2 = Vector3.Cross(inw, t1);
+                            var looks = new[] { inw, -inw, t1, -t1, t2, -t2 };
+                            for (int j = 0; j < looks.Length; j++)
+                            {
+                                fc.transform.position = inside[k];
+                                fc.transform.rotation = Quaternion.LookRotation(looks[j], Mathf.Abs(Vector3.Dot(looks[j], inw)) > 0.9f ? t1 : inw);
+                                yield return Frames(40);
+                                yield return Shot("tunnel-" + v.vesselName.Substring(0, Math.Min(6, v.vesselName.Length)).Replace(' ', '_') + "-" + k + "-" + j);
+                            }
+                        }
+                    }
+                    finally { fc.enabled = true; }
+                }
+            }
             FlightCamera.SetTarget(rock);
+            // distances from the rock's centre: just outside a big rock's surface (Extent + 50..150 m), else the old 60-140 m
+            float ext = (float)m.Extent;
+            float[] ds = ext > 40 ? new[] { ext + 50, ext + 100, ext + 150 } : new[] { 60f, 90f, 140f };
+            float mid = ds[1];
+            Trace("NOTE view distances " + string.Join(",", ds.Select(x => S(x))) + " (extent " + S(ext) + ")");
             try
             {
                 // the side where the hole showed in the first run, then the others
                 foreach (int a in new[] { 90, 0, 180, 270 })
-                    foreach (float d in new[] { 60f, 90f, 140f })
+                    foreach (float d in ds)
                     {
                         cam.SetDistance(d);
                         FlightCamera.CamHdg = a * Mathf.Deg2Rad;
                         FlightCamera.CamPitch = 0.25f;
                         yield return Frames(40);
+                        yield return Shot("view-" + a + "-" + Mathf.RoundToInt(d));
                         if (!Only("noprobe")) yield return Probe(m, a + "-" + d);
                     }
                 // the hole's side again, held for a while: does it move while the drill cuts?
-                cam.SetDistance(90);
+                cam.SetDistance(mid);
                 FlightCamera.CamHdg = 90 * Mathf.Deg2Rad;
                 FlightCamera.CamPitch = 0.25f;
                 if (!Only("noprobe")) { for (int i = 0; i < 4; i++) { yield return new WaitForSecondsRealtime(4); yield return Probe(m, "held-" + i); } yield return Fixes(m); }
-                foreach (float d in new[] { 140f, 90f })
+                foreach (float d in new[] { ds[2], mid })
                 {
                     cam.SetDistance(d);
                     yield return Frames(40);
@@ -101,6 +217,63 @@ namespace VolumetricAsteroidsDev
                 GameEvents.onShowUI.Fire();
             }
             _done = true;
+        }
+
+        // The user's screenshot8: above the craft, looking down onto the sunlit rock, 20-150 m. Camera placed by hand along
+        // the craft's axis (both ways) and the rock's outward direction, plain and tilted toward the sun.
+        private IEnumerator UserView(Vessel craft, ModuleVolumetricAsteroid m, string name)
+        {
+            FlightCamera fc = FlightCamera.fetch;
+            Camera eye = fc.mainCamera;
+            Transform st = m.Surface.transform;
+            Vector3 c = st.position, at = craft.CoM;
+            Vector3 sun = Planetarium.fetch != null && Planetarium.fetch.Sun != null ? (Planetarium.fetch.Sun.position - at).normalized : Vector3.up;
+            var axes = new List<(string N, Vector3 D)> { ("down", -craft.transform.up), ("sun", sun) };
+            foreach (var x in axes) Trace("NOTE userview axis " + x.N + ": sun dot " + S(Vector3.Dot(x.D, sun).ToString("F2")) + ", out dot " + S(Vector3.Dot(x.D, (at - c).normalized).ToString("F2")));
+            Trace("NOTE userview craft " + S((at - c).magnitude.ToString("F0")) + " m from the surface's centre; field there " + S(m.Field.Evaluate(Local(st, at)).ToString("F2")));
+            fc.enabled = false;
+            try
+            {
+                foreach (var x in axes)
+                    foreach (float d in new[] { 20f, 40f, 70f, 150f })
+                        foreach (float tilt in new[] { 0f, 30f })
+                        {
+                            Vector3 side = Vector3.Cross(x.D, sun); if (side.sqrMagnitude < 1e-4f) side = Vector3.Cross(x.D, Vector3.forward);
+                            Vector3 dir = Quaternion.AngleAxis(tilt, side.normalized) * x.D;
+                            fc.transform.position = at + dir * d;
+                            fc.transform.rotation = Quaternion.LookRotation(at - fc.transform.position, Mathf.Abs(Vector3.Dot(dir, sun)) > 0.95f ? Vector3.Cross(dir, side).normalized : sun);
+                            yield return Frames(40);
+                            float t0 = Time.realtimeSinceStartup;
+                            while (m.Surface.Busy && Time.realtimeSinceStartup - t0 < 15) yield return null;
+                            yield return Frames(5);
+                            string tag = name + "-" + x.N + "-" + d + "-" + tilt;
+                            yield return Shot(tag);
+                            var lines = m.Surface.Report(eye);
+                            Trace("NOTE " + tag + ": eye " + S((eye.transform.position - c).magnitude.ToString("F0")) + " m from centre, busy " + m.Surface.Busy + ", pending " + m.Surface.SwapPending + "; " + lines[0] + " | " + lines[1]);
+                            foreach (string l in lines.Skip(2).Take(30)) Trace("NOTE   " + l);
+                            if (!Only("noprobe")) yield return Probe(m, tag);
+                        }
+            }
+            finally { fc.enabled = true; }
+        }
+
+        private static VolumetricAsteroids.Core.Double3 Local(Transform st, Vector3 w) { Vector3 p = st.InverseTransformPoint(w); return new VolumetricAsteroids.Core.Double3(p.x, p.y, p.z); }
+
+        // shown pieces that share their _VolumetricAsteroidPiece value with another (so Unity may batch them)
+        private static string Shared(ModuleVolumetricAsteroid m)
+        {
+            var mpb = new MaterialPropertyBlock();
+            var seen = new Dictionary<float, int>();
+            int shown = 0;
+            foreach (MeshRenderer r in m.Surface.GetComponentsInChildren<MeshRenderer>(false))
+            {
+                if (r.name != "piece" || !r.enabled) continue;
+                shown++;
+                r.GetPropertyBlock(mpb);
+                float v = mpb.GetFloat("_VolumetricAsteroidPiece");
+                seen[v] = seen.TryGetValue(v, out int n) ? n + 1 : 1;
+            }
+            return shown + " pieces shown, " + seen.Values.Where(n => n > 1).Sum() + " share a piece value";
         }
 
         // Finds hole pixels at this view and says what is there. Two off-screen drawings of every shown piece with its own colour:
@@ -350,13 +523,13 @@ namespace VolumetricAsteroidsDev
             foreach (var g in others.GroupBy(r => (r.sharedMaterial != null && r.sharedMaterial.shader != null ? r.sharedMaterial.shader.name : "none") + " layer " + r.gameObject.layer))
             {
                 var list = g.ToArray();
-                yield return Try(list.Length + " renderers with " + g.Key + " off (first " + list[0].name + ")", () => { foreach (var r in list) r.enabled = false; }, () => { foreach (var r in list) if (r != null) r.enabled = true; });
+                yield return Try(list.Length + " renderers with " + g.Key + " off (first " + list[0].name + ")", () => { foreach (var r in list) if (r != null) r.enabled = false; }, () => { foreach (var r in list) if (r != null) r.enabled = true; });
             }
-            var mats = pieces.SelectMany(r => r.sharedMaterials).Distinct().ToArray();
+            var mats = pieces.Where(r => r != null).SelectMany(r => r.sharedMaterials).Distinct().ToArray();
             var queues = mats.Select(x => x.renderQueue).ToArray();
             yield return Try("our materials at queue 2450", () => { foreach (var x in mats) x.renderQueue = 2450; }, () => { for (int i = 0; i < mats.Length; i++) mats[i].renderQueue = queues[i]; });
-            yield return Try("our pieces cast no shadows", () => { foreach (var r in pieces) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; }, () => { foreach (var r in pieces) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On; });
-            yield return Try("our pieces receive no shadows", () => { foreach (var r in pieces) r.receiveShadows = false; }, () => { foreach (var r in pieces) r.receiveShadows = true; });
+            yield return Try("our pieces cast no shadows", () => { foreach (var r in pieces) if (r != null) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; }, () => { foreach (var r in pieces) if (r != null) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On; });
+            yield return Try("our pieces receive no shadows", () => { foreach (var r in pieces) if (r != null) r.receiveShadows = false; }, () => { foreach (var r in pieces) if (r != null) r.receiveShadows = true; });
             yield return Try("as is at the end", () => { }, () => { });
         }
 
@@ -698,7 +871,7 @@ namespace VolumetricAsteroidsDev
             int n = 0;
             string Label(string what) { n++; return view + "-" + (n < 10 ? "0" : "") + n + "-" + what; }
             yield return Shot(Label("as-is"));
-            var pieces = rock.GetComponentsInChildren<MeshRenderer>(true).Where(r => r.name == "piece" && r.enabled).ToArray();
+            var pieces = m.Surface.GetComponentsInChildren<MeshRenderer>(true).Where(r => r.name == "piece" && r.enabled).ToArray();
 
             Camera main = FlightCamera.fetch.mainCamera;
             // other cameras off: if the holes turn black, they show what those cameras drew behind the rock

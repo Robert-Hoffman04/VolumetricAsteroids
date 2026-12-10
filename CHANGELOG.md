@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased (Volumetric Planets)
+
+- Volumetric planets: rocky planets and moons with ported PQS mod stacks (stock, OPM, MPE, including `VertexHeightOblateAdvanced` and `VertexMitchellNetravaliHeightMap`) are replaced with diggable volumetric rock and full-resolution streamed colliders. Toggle with `planets = True/False` or per-body `planetBlacklist` in `Settings.cfg`.
+- Digging on planets: drills and the RC-500 Bore Head dig shafts, caves, and side tunnels into replaced bodies, with colliders, height queries, and compact `.vad` dig files saved and reloaded alongside the save.
+- Overhang and cave support: vessels parked or flying inside dug caves and side tunnels stay underground across rails time warp, scene switches, and quicksave reloads instead of being snapped to the roof or destroyed by stock's 2D terrain checks.
+- Parallax Continued integration: per-piece Parallax terrain materials by altitude, adaptive stand-in scatter quads covering the full scatter range (with KSC masking), per-quad `blockMap` scatter and collider removal around dig sites, and direct clearing of collideable Parallax boulders in front of drills.
+- Performance and responsiveness: cross-request `LodCache` for undug planet nodes, capped gameplay listing parallelism, incremental frame-budgeted scatter quad building, worker-thread piece altitude bounds, 512-piece planet pool, `MinFloor`-scaled ocean update slack, and wider collider prefetch.
+- Cheat menu "Set Position" middle-click in flight view now intersects replaced planet surfaces out to the horizon.
+- KSP Retooled (Unity 6 / PhysX 5): wakes sleeping rigidbodies when dug planet colliders swap.
+
 ## 0.0.4-alpha (2026-12-04)
 
 - With Kerbalism: rock around a crewed craft, in a tunnel or behind a rock, cuts its habitat radiation. 2 m of rock halves it (`rockShieldingHalving`); at least 2 percent always gets through (`rockShieldingFloor`). Switch it off with `rockShielding = False` in `Settings.cfg`. Nothing changes without Kerbalism or with Kerbalism's radiation off.

@@ -297,3 +297,100 @@ missing, port PQSLandControl scatter (stock), then add a Parallax hook (feed Par
 - Run runs/20261209-220327-stock (FULLMODS planets Ovok Mun Duna) PASS 29/29; nearest piece on all three = Custom/Parallax.
   Ovok/Mun oursonly shots textured like stock, no grey patch (Ovok slightly greyer than stock's whiter snow). Core test
   PlanetTests.NoiseNearHolds fails (pre-existing, Core untouched) so build ran with tests skipped.
+
+## NoiseNearHolds fixed + FULLMODS 4-body run (agent 2026-12-09 ~22:40)
+- Commit c4d0f62: real bound bug. KSP's simplex kernels reach r^2 0.6 (past the simplex's corners), so the noise jumps by small
+  amounts where a ball leaves its simplex; Taylor/Lipschitz bounds fail there. PqsSimplex.Octave now adds the far corners'
+  kernel bound (6 kernels at r >= sqrt0.5 - d) when the ball reaches a simplex face. Test was flaky because
+  string.GetHashCode is randomised per process; now a stable seed. 300-seed sweep passes; deploy.sh passes.
+- Run runs/20261209-221701-stock (FULLMODS planets Kerbin Ovok Mun Duna): 35/36 + known load-error line;
+  FAIL "Kerbin: scatter spawns near the vessel with our surface drawn".
+  Kerbin low oursonly: flat stock-like green, NO Parallax grass/trees/rocks near KSC. Ovok low oursonly: white wavy Parallax
+  texture, no rocks visible. No Kerbin stock reference taken (out of time budget) -> next: planets-off Kerbin reference, then
+  Parallax scatter on Kerbin (scatter check failing) and Ovok rocks.
+
+## Parallax scatter fed from stand-in quads (agent 2026-12-09 ~22:35)
+- Ovok inconsistency explained: the green horizon rocks in 220327 AND 221701 are STOCK PQSLandControl scatter (Ovok has a land
+  control; PlanetScatter feeds it; 221701 trace/shots just framed them less) - not Parallax. Parallax scatter was never hooked before.
+- PlanetScatter now also handles Parallax scatter bodies (ConfigLoader.parallaxScatterBodies, reflection): each stand-in max-level
+  quad gets a mesh from our heights (225 verts, cacheIndices[0]), a disabled MeshRenderer (matrix only), meshVertMin/Max,
+  quadScaleFactor, planeRotation, plane; quadPlanetUVs[quad] = (lon/2pi, lat/pi+0.5, 1) written directly (OnQuadBuilt NOT called:
+  it would build TerrainShaderQuadData on the stand-in), then ScatterComponent.OnQuadVisibleBuilt; Drop calls OnQuadDestroyed.
+  PlanetTest scatter check also accepts Parallax quads (traces "Parallax scatter quads: N").
+- Run runs/20261209-222945-stock (FULLMODS planets Kerbin Ovok) RESULT PASS 24/24 (exit 1 = known load-error line); 39 Parallax quads
+  on each body. Ovok low oursonly: new WHITE Parallax ice rocks near the vessel, plus stock green rocks; no artefacts.
+  Kerbin low oursonly (on the pad): still no grass/trees visible -> open. Next: planets-off Kerbin reference at the same spot
+  (Parallax may blacklist the KSC biome), else check uv convention (u/v vs stock vbData) and biome corners via a Parallax debug dump.
+
+## Parallax scatter: stock reference vs ours (agent 2026-12-09 ~22:50, NOT committed, left in working tree)
+- devdriver/PlanetTest.cs: PlxDump(b) traces "PLX <body>" = ScatterComponent.scatterQuadData totals per scatter + 6 nearest quads
+  (name, sub, meshVertMin/Max, quadPlanetUVs[0/112/224], allowScatter count, mesh colour 112, quad rotation, corner biomes, blockMap, scatters).
+  Runs in planets-off mode (after StockShots) and in the scatter check.
+- Off reference runs/20261209-223943-stock (planets=False, restored to True): Kerbin 337 Parallax quads (grass/trees/flowers/kelp...),
+  Duna 428 (slabs/rocks), **Ovok 0** -> stock+Parallax has NO Parallax scatter on Ovok at that spot; our Ovok "ice rocks" from 9f2157a
+  may be spawning where stock does not (Ovok 0 again in the on run, so recheck at the 222945 spot/timing). Nearest stock Kerbin quad
+  Zn1232223323 sub 10: uv (0.45694,0.50000,1), allow 225, colour RGBA(0.353,0.366,0.252,0.016), rot (0,140,0), biomes Shores,
+  blocked True (KSC PQSMod_MapDecalVertexRemoveScatter mask), scatters grass/tallgrass/fern/daisy/roses/shrub.
+- Found UV bug: stock u is NOT atan2(z,x): PQS.BuildVertexMapCoords uses lon = asin(x/|xz|) (z>=0) or pi - asin(..), u = lon/2pi.
+  PlanetScatter now sets vb.vertIndex/directionFromCenter/lat/lon/u/v exactly like stock before PQSLandControl.OnVertexBuild and
+  writes quadPlanetUVs from vb (allowScatter from the land controls).
+- On run runs/20261209-224553-stock PASS 30/30: same quad Zn1232223323 now has IDENTICAL uvs to stock, but: quadScatters EMPTY on the
+  nearest quad (totals over 39 quads: grass 28, fern 25, trees 1), colour white alpha 1 (stock: terrain colour, alpha ~0.016),
+  rotation identity (stock y 140), blocked False (our quads are not in maskedScattersPerQuad -> KSC mask not applied).
+  Duna: 0 Parallax quads in ours (vs 428 stock) -> Duna scatter not fed at all. Screenshots not compared (out of budget).
+- Next: (1) why the nearest quads get no quadScatters (ScatterEligible range-vs-threshold uses quad.subdivideThresholdFactor - set it
+  like stock; check sub vs maxLevel); (2) feed real terrain colours (PlanetPaint) so colour-driven distribution matches;
+  (3) register stand-ins with PQSMod_MapDecalVertexRemoveScatter.maskedScattersPerQuad like stock (KSC mask);
+  (4) Duna not fed; (5) Ovok: stock has no Parallax scatter there -> do not spawn it. Then sbs shots vs 223943 *-stockpqs.png.
+
+## Parallax feed, step 2 (agent 2026-12-09 ~23:05, NOT committed, working tree)
+- PlanetScatter: SetParent(pqs,false) -> quad world rotation now = stock (140); vertex colours from PqsStack.Sample (passed via
+  PlanetScatter.For(pqs, Stack)) -> col112 IDENTICAL to stock (0.353,0.366,0.252,0.016); Parallax KSC decal mod
+  (PQSMod_MapDecalVertexRemoveScatter) now gets OnQuadPreBuild/OnVertexBuild/OnQuadBuilt/OnQuadDestroy -> blocked True like stock.
+- Run runs/20261209-225539-stock PASS 30/30, but: Kerbin still 39 quads (stock 337) and no trees on the horizon in Kerbin-low
+  (stock shows tree lines); Duna still 0 quads with ~2830 NREs in Parallax.ScatterData.InitializeDistribute (0 in stock run 223943,
+  2833 in 224553, so pre-existing, not from this change). Not committed (visuals don't match).
+- Next: coverage = Parallax feeds quads far beyond our 3000 m Range at lower subdivision levels (stock nearest Duna quads are sub 9,
+  Kerbin sub 10; 337 quads) -> feed every level Parallax's scatter range covers, not only maxLevel within 3 km. Duna NRE: needs
+  Parallax source; ilspycmd here lacks a .NET runtime (installing one was refused by the permission classifier) - ask the user for
+  a decompile or runtime. subdivideThresholdFactor not touched (couldn't verify Parallax reads it).
+
+## Update 2026-12-09 (agent: planet digging finish), NOT passing, nothing installed or committed
+
+Runs: runs/20261209-233152-stock (stale DLL, ignore), runs/20261209-234435-stock (latest).
+IMPORTANT: tools/launch-test.sh does NOT build. Run tools/deploy.sh first; earlier "results" may have come from stale DLLs.
+
+Changes this round (uncommitted):
+- PlanetDigs.DigCapsule now applies the dig to the field at once (lock(t.Field)) and calls Collision.Redo right away at full
+  detail, so collision does not wait for the 4-7 s visual rebuild. The picture's swap triggers one more redo (Pending Left=1).
+- AsteroidSurface worker dig loop now also takes lock(surface.Field) (shared with asteroids; small change).
+- PlanetDigTest: bore head (VABoreHead) on probeCoreOcto2_v2 + 2x batteryBankMini, CheatOptions.InfiniteElectricity before
+  cutting, gravity only (no extra force), checks "craft sank > 1.5 m" and "tilt < 15 deg", reload waits for non-empty
+  edits (not Busy), reload collider ray waits up to 20 s.
+
+Latest result (8 ok, 2 FAIL): drill 44 cuts, craft upright (3.3 deg), height query 1.5 m lower, collider under hole 1.37 m
+lower, save file written, reload restores height. FAIL: craft sank only 0.41 m (probe still shows ~2 m air under the drill
+and 1 m below it, so the craft is held by something else: likely the bore head body/batteries resting on the rim, or an
+old collider not dropped; bore digRadius 4.0, bodyRadius 2.67 in the part cfg: check which collider the craft touches via
+Part.currentCollisions). FAIL: after reload no collider under the hole within 20 s (raycast "none").
+Screenshot volasteroids-dig-hole.png: the craft EXPLODED when the test lifts it 30 m with v.SetPosition (remove that lift;
+raycast past the craft by layer instead), no hole visible from 40 m, and a long thin dark crack line across the ground
+(this is the "column of dark marks": a seam between surface pieces, not dig related).
+Rebuilds repeating every ~5 s while drilling are the dig-driven surface rebuilds (listing ~2 s of a 3156-node sphere each),
+not a loop; only ~27 pieces are made each time.
+
+## Update 2026-12-10 (agent: planet digging, 3 runs), still NOT passing, nothing installed or committed
+Runs: runs/20261209-235508-stock, runs/20261209-235927-stock, runs/20261210-000504-stock (9/10 each; only "craft sank" fails).
+- FIXED (test): the 30 m SetPosition lift is gone (ray on layer 15 only, craft stays). Reload now PASSES: collider under the hole
+  1.37 m lower after reload, height restored. dig-hole shot is now pitch 1.0 / 15 m.
+- New diagnostics in devdriver/PlanetDigTest.cs: every 5 s Part.currentCollisions per part; after drilling a radial profile
+  (collider ray vs field first-rock, metres below the drill's origin, r = 0..4.5 m, 4 directions).
+- Findings: the ONLY contact is VABoreHead with a "planet chunk" MeshCollider, and its instance id changes every 5 s (Redo
+  replaces it: no stale collider, no PQS/other collider). Collider profile matches the field within ~0.1 m everywhere
+  (r0 2.14/2.2, r2 1.56/1.65, r2.7 1.1/1.1, r3.2 0.87/0.85, r>=3.8 0.8 = untouched ground). So collision is correct: the
+  dug HOLE ITSELF is a bowl too shallow at the head's rim. Part colliders reach 2.666 m off axis (= bodyRadius 2.67, so a
+  "wider housing" theory is ruled out; that change was tried and reverted).
+- Craft sinks 0.36-0.41 m in the first ~5 s, then stops while status stays 'Cutting'; only ~40 cuts in 45 s real
+  (Interval 0.25 s -> 180 expected). Next: trace each FixedUpdate of the drill (depth from FirstRock, front/back, whether
+  DigCapsule ran, game time vs real time: synchronous Redo of 8 chunks per cut may slow game time) to see why the rim stops
+  deepening. Likely the FirstRock scan / lag geometry for the ground (rim at r=2.67 should go adv below the housing per cut).

@@ -15,6 +15,7 @@ namespace VolumetricAsteroidsDev
     /// </summary>
     public class PlanetDigTest : DevTest
     {
+        public string BodyName;
         private bool _done;
         protected override bool Complete => _done;
 
@@ -27,7 +28,8 @@ namespace VolumetricAsteroidsDev
             g.Start();
             yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
             yield return new WaitForSecondsRealtime(3);
-            yield return Guarded(Dig(), "dig");
+            if ("overhang".Equals(BodyName, StringComparison.OrdinalIgnoreCase)) yield return Guarded(Overhang(), "overhang");
+            else yield return Guarded(Dig(), "dig");
             _done = true;
         }
 
@@ -107,8 +109,9 @@ namespace VolumetricAsteroidsDev
 
         private IEnumerator Dig()
         {
-            CelestialBody k = FlightGlobals.GetHomeBody();
-            const double lat = -0.0486, lon = -74.78; // grass west of the space center
+            CelestialBody k = string.IsNullOrEmpty(BodyName) ? FlightGlobals.GetHomeBody() : FlightGlobals.Bodies.FirstOrDefault(b => b.bodyName.Equals(BodyName, StringComparison.OrdinalIgnoreCase)) ?? FlightGlobals.GetHomeBody();
+            double lat = k == FlightGlobals.GetHomeBody() ? -0.0486 : 25.0;
+            double lon = k == FlightGlobals.GetHomeBody() ? -74.78 : 45.0;
             ConfigNode[] parts = PhysicsSpike.Stack("probeCoreOcto2_v2", "batteryBankMini", "batteryBankMini", "VABoreHead");
             ConfigNode n = ProtoVessel.CreateVesselNode("ground cutter", VesselType.Probe, new Orbit(0, 0, k.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), k), 0, parts);
             PlaceLanded(n, k, lat, lon, 3.2);
@@ -124,7 +127,7 @@ namespace VolumetricAsteroidsDev
             yield return Ready("dig");
             Vessel v = FlightGlobals.ActiveVessel;
             PlanetTerrain t = PlanetTerrain.Instance;
-            Check(t.Body == k && t.Field != null && t.Collision != null, "dig: Kerbin's ground is ours");
+            Check(t.Body == k && t.Field != null && t.Collision != null, "dig: " + k.bodyName + "'s ground is ours");
             Part dp = v.parts.First(p => p.partInfo.name == "VABoreHead");
             var drill = dp.FindModuleImplementing<ModuleAsteroidDigger>();
             Vector3 wUp = (dp.transform.position - k.position).normalized;
@@ -145,6 +148,14 @@ namespace VolumetricAsteroidsDev
             }
             Trace("dig: craft sank " + S(Math.Round(startAlt - v.altitude, 2)) + " m under gravity");
             Trace("dig: profile (r m: collider/field drop below the drill's origin)" + Profile(dp, k, t));
+            foreach (Collider col in Physics.OverlapSphere(dp.transform.position, 8f))
+            {
+                if (col == null || col.name == "planet chunk" || col.GetComponentInParent<Vessel>() == v) continue;
+                Vector3 d = col.bounds.center - dp.transform.position;
+                Vector3 pUp = (dp.transform.position - k.position).normalized;
+                float horiz = Vector3.ProjectOnPlane(d, pUp).magnitude;
+                Trace("dig: nearby collider '" + col.name + "' parent '" + (col.transform.parent?.name ?? "null") + "' layer " + col.gameObject.layer + " horiz " + S(Math.Round(horiz, 2)) + " m vert " + S(Math.Round(Vector3.Dot(d, pUp), 2)) + " m size " + col.bounds.size.ToString("F2"));
+            }
             Check(startAlt - v.altitude > 1.5, "dig: the craft sank into its hole under gravity");
             float tilt = Vector3.Angle(dp.transform.up, (dp.transform.position - k.position).normalized);
             Trace("dig: craft tilt after digging " + S(Math.Round(tilt, 1)) + " deg");
@@ -191,6 +202,101 @@ namespace VolumetricAsteroidsDev
             Trace("dig: after reload collider " + (hit ? rh.collider.name + " " + S(Math.Round(rh.distance - 10, 2)) + " m below the old ground" : "none"));
             Check(hit && rh.distance - 10 > 1.0, "dig: colliders have the hole after loading");
             yield return Shot("dig-reload", 0.7f, 0.5f, 40);
+        }
+
+        /// <summary>
+        /// Digging down and sideways under solid rock (an overhang/cave), then parking a probe inside the cave and verifying it
+        /// stays underground (not teleported onto the roof) across rails time warp and quicksave/reload.
+        /// </summary>
+        private IEnumerator Overhang()
+        {
+            CelestialBody k = FlightGlobals.GetHomeBody();
+            const double lat = -0.0486, lon = -74.78;
+            ConfigNode[] parts = PhysicsSpike.Stack("probeCoreOcto2_v2", "batteryBankMini");
+            ConfigNode n = ProtoVessel.CreateVesselNode("cave probe", VesselType.Probe, new Orbit(0, 0, k.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), k), 0, parts);
+            PlaceLanded(n, k, lat, lon, 1.5);
+            Vector3 up = k.bodyTransform.InverseTransformDirection((Vector3)k.GetSurfaceNVector(lat, lon));
+            n.SetValue("rot", KSPUtil.WriteQuaternion(Quaternion.FromToRotation(Vector3.up, up)), true);
+            Game g = HighLogic.CurrentGame.Updated();
+            g.flightState.protoVessels.Clear();
+            g.flightState.protoVessels.Add(new ProtoVessel(n, g));
+            GamePersistence.SaveGame(g, "persistent", Save, SaveMode.OVERWRITE);
+            Game g1 = GamePersistence.LoadGame("persistent", Save, true, false);
+            FlightDriver.StartAndFocusVessel(g1, 0);
+            yield return new WaitForSecondsRealtime(2);
+            yield return Ready("overhang");
+            Vessel v = FlightGlobals.ActiveVessel;
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Check(t.Body == k && t.Field != null && t.Collision != null, "overhang: Kerbin's ground is ours");
+
+            // Dig a vertical shaft 12 m down, then a horizontal side tunnel 14 m sideways (leaving ~8 m of solid rock roof overhead)
+            Double3 startLocal = t.Collision.Local(v.transform.position);
+            Double3 u = startLocal.Normalized;
+            double surfR = t.Stack.Height(u);
+            Double3 side = Double3.Cross(u, Math.Abs(u.Y) < 0.9 ? new Double3(0, 1, 0) : new Double3(1, 0, 0)).Normalized;
+            Double3 shaftTop = u * (surfR + 2.0);
+            Double3 shaftBot = u * (surfR - 12.0);
+            Double3 caveEnd = shaftBot + side * 14.0;
+            Check(PlanetDigs.DigCapsule(shaftTop, shaftBot, 4.0), "overhang: dug vertical shaft");
+            Check(PlanetDigs.DigCapsule(shaftBot, caveEnd, 4.0), "overhang: dug horizontal side tunnel");
+            yield return Until(() => !t.Surface.Busy && !t.Field.Edits.IsEmpty, 60, "overhang surface rebuilt");
+            yield return new WaitForSecondsRealtime(1);
+
+            // Verify there is solid rock roof overhead at caveEnd and open air inside the cave
+            Double3 caveDir = caveEnd.Normalized;
+            double caveRoof = t.Stack.Height(caveDir);
+            bool hasRoof = t.Field.Evaluate(caveDir * (caveRoof - 2.0)) > 0;
+            bool hasAir = t.Field.Evaluate(caveEnd) <= 0;
+            Trace("overhang: caveEnd depth " + S(Math.Round(caveRoof - caveEnd.Length, 2)) + " m, roof density " + S(Math.Round(t.Field.Evaluate(caveDir * (caveRoof - 2.0)), 2)) + ", cave density " + S(Math.Round(t.Field.Evaluate(caveEnd), 2)));
+            Check(hasRoof && hasAir, "overhang: cave has solid rock roof overhead and open cavity below");
+
+            // Place the probe ~1 m above the cave floor under the overhang (well under probeCoreOcto2's 6 m/s crash tolerance)
+            Double3 probeLocal = caveEnd - caveDir * 2.6;
+            t.Collision.Ensure(probeLocal, t.Collision.NearRange);
+            v.Landed = false;
+            v.GoOnRails();
+            v.SetPosition(t.Collision.WorldPoint(probeLocal));
+            v.SetWorldVelocity(Vector3d.zero);
+            yield return new WaitForFixedUpdate();
+            v.GoOffRails();
+            v.SetPosition(t.Collision.WorldPoint(probeLocal));
+            v.SetWorldVelocity(Vector3d.zero);
+            yield return new WaitForSecondsRealtime(3);
+            float waitLand = Time.realtimeSinceStartup + 15;
+            while ((v.situation != Vessel.Situations.LANDED || v.srfSpeed > 0.2) && Time.realtimeSinceStartup < waitLand) yield return null;
+            yield return new WaitForSecondsRealtime(1);
+            Double3 settledLocal = t.Collision.Local(v.transform.position);
+            double settledDepth = t.Stack.Height(settledLocal.Normalized) - settledLocal.Length;
+            Trace("overhang: settled inside cave, depth " + S(Math.Round(settledDepth, 2)) + " m below roof, situation " + v.situation + ", speed " + S(Math.Round(v.srfSpeed, 3)) + ", under " + Under(v));
+            Check(settledDepth > 8.0 && v.situation == Vessel.Situations.LANDED, "overhang: probe sits LANDED inside cave (" + S(Math.Round(settledDepth, 1)) + " m below roof)");
+
+            // Test 1: rails time warp (pack -> on rails -> exit warp -> unpack -> CheckGroundCollision)
+            TimeWarp.SetRate(1, true); // 5x rails warp
+            yield return Until(() => v.packed, 10, "packed in rails time warp");
+            yield return new WaitForSecondsRealtime(2);
+            TimeWarp.SetRate(0, true); // back to 1x
+            yield return Until(() => !v.packed, 30, "unpacked after time warp");
+            yield return new WaitForSecondsRealtime(2);
+            Double3 afterWarp = t.Collision.Local(v.transform.position);
+            double warpDepth = t.Stack.Height(afterWarp.Normalized) - afterWarp.Length;
+            Trace("overhang: after time warp depth " + S(Math.Round(warpDepth, 2)) + " m below roof, delta " + S(Math.Round(Math.Abs(warpDepth - settledDepth), 2)) + " m");
+            Check(warpDepth > 8.0 && Math.Abs(warpDepth - settledDepth) < 1.5, "overhang: stayed underground after rails time warp");
+
+            // Test 2: quicksave & reload
+            GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), "persistent", Save, SaveMode.OVERWRITE);
+            Guid me = v.id;
+            Game g2 = GamePersistence.LoadGame("persistent", Save, true, false);
+            FlightDriver.StartAndFocusVessel(g2, g2.flightState.protoVessels.FindIndex(p => p.vesselID == me));
+            yield return new WaitForSecondsRealtime(2);
+            yield return Ready("overhang reload");
+            t = PlanetTerrain.Instance;
+            yield return Until(() => t.Surface != null && t.Surface.Ready && t.Field != null && !t.Field.Edits.IsEmpty, 60, "overhang digs after reload");
+            yield return new WaitForSecondsRealtime(2);
+            v = FlightGlobals.ActiveVessel;
+            Double3 afterLoad = t.Collision.Local(v.transform.position);
+            double loadDepth = t.Stack.Height(afterLoad.Normalized) - afterLoad.Length;
+            Trace("overhang: after quicksave reload depth " + S(Math.Round(loadDepth, 2)) + " m below roof, situation " + v.situation);
+            Check(loadDepth > 8.0 && Math.Abs(loadDepth - settledDepth) < 1.5, "overhang: stayed underground after quicksave reload");
         }
     }
 }

@@ -22,6 +22,10 @@ ours() { host sh -c 'for p in $(pgrep -f "[K]SP_x64.exe"); do tr "\0" "\n" </pro
 [ -z "$(ours)" ] || { echo "$NAME already running" >&2; exit 1; }
 mkdir -p "$RUN" "$U" "$I/prefix"
 cp "$REPO/tools/instances/$NAME.toml" "$I/instance.toml"
+# kspvfs leaves an empty file in the writable layer as the mount point of every single-file mapping
+# (ModuleManager.4.3.0.dll, 999_Scale_Redist.dll). Once that mapping is gone, or not mounted, KSP reads the
+# 0-byte DLL, Version.Parse throws and no plugin loads. kspvfs makes the mount point again when it maps the file.
+find "$I/state/GameData" -maxdepth 1 -name '*.dll' -size 0 -print -delete 2>/dev/null
 # FULLMODS=1: also every mod the with-mod instance enables, for this run only (not what this instance already maps)
 rm -f "$I/mods.lock.json"
 if [ -n "${FULLMODS:-}" ]; then

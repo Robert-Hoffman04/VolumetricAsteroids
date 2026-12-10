@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using UnityEngine;
 using VolumetricAsteroids;
 using VolumetricAsteroids.Core;
@@ -115,6 +116,7 @@ namespace VolumetricAsteroidsDev
                 UnityEngine.Object.Destroy(watch.gameObject);
                 yield return new WaitForSecondsRealtime(8);
                 yield return StockShots(b, name);
+                PlxDump(b);
                 HighLogic.CurrentGame = g2;
                 yield break;
             }
@@ -422,7 +424,47 @@ namespace VolumetricAsteroidsDev
             Trace(b.bodyName + " scatter lowest points above surface (" + ours.Count + " cells): ours " + Stat(ours) + "; PQS " + Stat(stock));
             int plxq = PlanetScatter.ParallaxQuads;
             Trace(b.bodyName + " Parallax scatter quads: " + plxq);
+            PlxDump(b);
             if (b.bodyName == "Kerbin") Check(near.Count > 0 || plxq > 0, "Kerbin: scatter spawns near the vessel with our surface drawn");
+        }
+        // dev: Parallax per-quad scatter data near the vessel (quadPlanetUVs + scatters per quad), same in planets-on and -off runs
+        void PlxDump(CelestialBody b)
+        {
+            try
+            {
+                Type comp = null, mod = null;
+                foreach (var a in AppDomain.CurrentDomain.GetAssemblies())
+                { comp = comp ?? a.GetType("Parallax.ScatterComponent"); mod = mod ?? a.GetType("Parallax.PQSMod_Parallax"); }
+                if (comp == null) { Trace("PLX no Parallax"); return; }
+                var sqd = (System.Collections.IDictionary)comp.GetField("scatterQuadData").GetValue(null);
+                var uvd = (System.Collections.IDictionary)mod.GetField("quadPlanetUVs").GetValue(null);
+                Vector3 vp = FlightGlobals.ActiveVessel.transform.position;
+                var rows = new List<KeyValuePair<float, string>>();
+                var tot = new Dictionary<string, int>();
+                foreach (System.Collections.DictionaryEntry e in sqd)
+                {
+                    var q = (PQ)e.Key; if (q == null || q.sphereRoot != b.pqsController) continue;
+                    float d = (q.transform.position - vp).magnitude;
+                    var qs = (System.Collections.IList)e.Value.GetType().GetField("quadScatters", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance).GetValue(e.Value);
+                    var names = new List<string>();
+                    foreach (object sd in qs)
+                    {
+                        object sc = sd.GetType().GetField("scatter").GetValue(sd);
+                        string n = (string)sc.GetType().GetField("scatterName").GetValue(sc);
+                        names.Add(n); tot[n] = tot.TryGetValue(n, out int c) ? c + 1 : 1;
+                    }
+                    var cb = (string[])e.Value.GetType().GetField("cornerBiomes", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(e.Value);
+                    var uv = uvd.Contains(q) ? (Vector3[])uvd[q] : null;
+                    string us = uv == null ? "none" : uv[0].ToString("F5") + " " + uv[112].ToString("F5") + " " + uv[224].ToString("F5") + " allow " + uv.Count(v => v.z > 0.5f);
+                    Color[] col = q.mesh != null ? q.mesh.colors : null;
+                    rows.Add(new KeyValuePair<float, string>(d, q.name + " sub " + q.subdivision + " d " + Math.Round(d) + " min/max " + Math.Round(q.meshVertMin, 1) + "/" + Math.Round(q.meshVertMax, 1)
+                        + " uv " + us + " col112 " + (col != null && col.Length > 112 ? col[112].ToString() : "none") + " rot " + q.transform.rotation.eulerAngles
+                        + " biomes " + string.Join(",", cb) + " blocked " + (e.Value.GetType().GetField("blockMapPQSMod").GetValue(e.Value) != null) + " scatters " + string.Join(",", names)));
+                }
+                Trace("PLX " + b.bodyName + " quads " + rows.Count + " totals " + string.Join(" ", tot.Select(k => k.Key + "=" + k.Value)));
+                foreach (var r in rows.OrderBy(r => r.Key).Take(6)) Trace("PLX " + b.bodyName + " " + r.Value);
+            }
+            catch (Exception ex) { Trace("PLX dump failed " + ex); }
         }
     }
 
@@ -441,8 +483,11 @@ namespace VolumetricAsteroidsDev
             {
                 if (b == null || b.pqsController == null || !PlanetSphere.Off(b.pqsController)) continue;
                 b.pqsController.GetComponentsInChildren(true, _q);
-                built += _q.Count;
-                foreach (PQ q in _q) if (q.meshRenderer != null && q.meshRenderer.enabled && !q.meshRenderer.forceRenderingOff && q.gameObject.activeInHierarchy) n++;
+                foreach (PQ q in _q)
+                {
+                    if (q.gameObject.activeInHierarchy || q.isBuilt) built++;
+                    if (q.meshRenderer != null && q.meshRenderer.enabled && !q.meshRenderer.forceRenderingOff && q.gameObject.activeInHierarchy) n++;
+                }
                 if (b.pqsController.isActive || b.pqsController.isAlive) ActiveSpheres++;
             }
             if (n > 0) { FramesWithStock++; LastWithStock = Frames; } else if (FirstClear < 0) FirstClear = Frames;
@@ -450,5 +495,6 @@ namespace VolumetricAsteroidsDev
             Most = Math.Max(Most, n); MostBuilt = Math.Max(MostBuilt, built);
         }
         public string Report() => Frames + " frames; drawn PQ in " + FramesWithStock + " (most " + Most + "), built PQ in " + FramesWithQuads + " (first frame " + FirstQuads + ", scene " + HighLogic.LoadedScene + ", most " + MostBuilt + "), sphere active/alive in " + ActiveSpheres;
+
     }
 }

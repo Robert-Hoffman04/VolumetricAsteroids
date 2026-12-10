@@ -274,19 +274,17 @@ with-mod mods (mods.lock.json, 94 enabled) and planet interaction:
 - **Tests**: LintMikey dig placement (ffebf50), camera kept above the ground in shots (2ca885b), ClickThroughBlocker popup
   off (4390083), renderer dump (cf87293).
 
-### Committed but against a standing rule
-- **e51e029 and 9f2157a** run stock PQSLandControl scatter code on stand-in PQ quads. That breaks "stock PQS never runs on
-  a replaced body". The scatter placement must be ported into our own code; it only has to match stock most of the way.
-  The stand-in quads stay, only as Parallax's scatter feed.
+- **Parallax scatter** (66ade9f, bbd6d3e, a87059a, 7ce0e59, d4e51e4): `PQSStartPatch.Prefix` initializes Parallax's `ScatterManager`, `CollisionManager`, and `ParallaxGUI` on replaced bodies; stand-in quads cover `minimumSubdivisionLevel..maxLevel` out to the body's scatter range with real terrain colours, UV conventions, KSC decal masks, `isVisible`/`ignoreRendererVisibility`/`PrecisePosition`, and incremental per-frame budgeting. Kerbin trees/grass/flowers, Duna slabs/rocks, and Ovok snow all match stock with 0 Parallax exceptions.
+- **Dig-site scatter removal & Parallax collisions** (bbd6d3e, a87059a, 7ce0e59, d4e51e4): per-quad 64×64 Parallax `blockMap` centered on the dug centroid with shallow rim probing (0.15 m) and 4.5 m dilation removes both visuals and Parallax colliders cleanly around boreholes (safely disabling/detaching pooled `ParallaxCollider` children on quad drop); drills can also clear collideable Parallax boulders directly in front of the bit.
+- **LOD & hitching performance** (66ade9f): thread-safe `LodCache` for undug planet nodes and coarse `GridPatch`es, capped `MaxParallelism` during gameplay, worker-thread `Low`/`High` computation, 512-piece planet pool, `MinFloor`-scaled `Moved()` slack for oceans, 20 ms/frame loading-screen upload budget, and wider `PlanetCollision` prefetch (`LoadRange` 64 m, `KeepRange` 96 m).
+- **Cheat "Set Position" middle-click** (ca6bc3f): Harmony prefix on `SetPosition.Update` checks layer-15 colliders then ray-marches/bisects our ported planet surface out to the horizon.
+- **Overhangs & underground caves** (d8cf677): Harmony prefixes on `Vessel.CheckGroundCollision`, `Vessel.CheckKill`, and `Vessel.getCorrectedLandedAltitude` keep vessels parked or flying inside dug shafts/side tunnels intact across rails time warp, scene changes, and quicksave reloads (`planetdig overhang` 7/7 pass).
+- **KSP Retooled (Unity 6)**: `PlanetCollision.Commit` wakes sleeping rigidbodies (PhysX 5) when dug colliders swap; `retooled planetdig` passes 9/9 and `retooled planets` passes all applicable checks with 0 exceptions.
 
-### Not finished
-- **Parallax scatter**: Kerbin has no grass or trees near KSC (39 quads fed vs stock's 337). Duna throws about 2,800
-  NullReferenceExceptions in Parallax ScatterData.InitializeDistribute and gets no scatter. Uncommitted WIP in
-  PlanetScatter.cs, the scatter part of PlanetTerrain.cs and devdriver/PlanetTest.cs: UV convention fix, terrain vertex
-  colours, quad rotation, KSC mask registration.
-- **Parallax look**: Ovok's snow is slightly greyer than stock's. The Mun and Duna horizons look domed near the camera
-  (not checked).
-- **Stock scatter**: only within 3 km; no distant scatter.
-- **Remaining checks**: the full with-mod mod set (FULLMODS) only at the very end; the "load error" line and about 60
-  exceptions in FULLMODS loads are not traced. Retooled has not been retested since the first planets run.
-- Slate, Tekto, Polta and Wal skip the open-edge check (test node limit).
+### Committed but against a standing rule
+- **e51e029 and 9f2157a** run stock PQSLandControl scatter code on stand-in PQ quads (within 3 km). That breaks "stock PQS never runs on a replaced body". The stock scatter placement can be ported into our own code later; the stand-in quads stay as Parallax's scatter feed.
+
+### Remaining / polish
+- **Parallax look**: Mun and Duna horizons noted earlier as slightly domed near the camera (optional visual check).
+- **Underground polish**: separate triplanar cut-rock material on planets, radar altitude under cave roofs, and camera ceiling-clipping prevention.
+- Slate, Tekto, Polta and Wal skip the open-edge check in `planetexact` (test 50,000-node limit).

@@ -412,6 +412,15 @@ namespace VolumetricAsteroids
                 _entries[k.Key] = e;
                 Drop(old);
             }
+            // PhysX 5 (Unity 6 / KSP Retooled) does not always wake a sleeping rigidbody when the MeshCollider under it is replaced.
+            if (b.New.Count > 0)
+                for (int i = 0; i < FlightGlobals.VesselsLoaded.Count; i++)
+                {
+                    Vessel v = FlightGlobals.VesselsLoaded[i];
+                    if (v == null || v.packed) continue;
+                    for (int j = 0; j < v.parts.Count; j++)
+                        if (v.parts[j].rb != null && v.parts[j].rb.IsSleeping()) v.parts[j].rb.WakeUp();
+                }
         }
 
         public void Cancel(AsteroidCollision.Batch b) { foreach (object e in b.New.Values) Drop((Entry)e); }
