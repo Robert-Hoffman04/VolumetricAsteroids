@@ -194,7 +194,7 @@ namespace VolumetricAsteroids
             PlanetDigs.Attach(this);
             Surface.Dug = edits => PlanetDigs.Dug(this, edits);
             StartSites(pqs);
-            try { Scatter = PlanetScatter.For(pqs, Stack); } catch (Exception e) { Debug.LogException(e); }
+            try { Scatter = PlanetScatter.For(pqs, Stack, Field); } catch (Exception e) { Debug.LogException(e); }
             _link = pqs.GetComponentsInChildren<PQSMod_CelestialBodyTransform>(true).FirstOrDefault(m => m.sphere == pqs);
             Fade();
             Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": " + Stack.Mods.Count + " mods ported in " + PortMs.ToString("F0") + " ms, heights " + Stack.Min.ToString("F0") + " to "

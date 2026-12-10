@@ -63,16 +63,24 @@ namespace VolumetricAsteroids
         private readonly int _minSub; // lowest subdivision level Parallax scatters on for this body
         private readonly double _maxRange; // furthest scatter range on this body
         private readonly PqsStack _stack; // our mod stack: the vertex colours stock's quads carry
+        private readonly DensityField _field; // the planet's diggable field: digs suppress scatter via Parallax blockMap & allowScatter
         private readonly List<PQSMod> _masks; // Parallax KSC decal: registers quads in maskedScattersPerQuad from its quad hooks, as on stock quads
+        private readonly List<string> _allScatters; // all Parallax scatter names on this body (for dig blockMaps)
+        private readonly Dictionary<PQ, Texture2D> _digMasks = new Dictionary<PQ, Texture2D>();
+        private EditTree _lastEdits = EditTree.Empty;
+        private readonly List<(Double3 Center, double Half)> _dugChunks = new List<(Double3, double)>();
+        private bool _digDirty;
+        private float _nextDigRefresh;
 
-        private PlanetScatter(PQS pqs, List<PQSLandControl> lcs, bool plx, int minSub, double maxRange, PqsStack stack, List<PQSMod> masks)
+        private PlanetScatter(PQS pqs, List<PQSLandControl> lcs, bool plx, int minSub, double maxRange, PqsStack stack, DensityField field, List<PQSMod> masks, List<string> allScatters)
         {
-            _pqs = pqs; _lcs = lcs; _plx = plx; _minSub = minSub; _maxRange = maxRange; _stack = stack; _masks = masks;
+            _pqs = pqs; _lcs = lcs; _plx = plx; _minSub = minSub; _maxRange = maxRange; _stack = stack; _field = field; _masks = masks; _allScatters = allScatters;
         }
 
         // Parallax (reflection, optional)
-        private static Type _plxComp, _plxMod, _plxCfg, _plxStartPatch;
+        private static Type _plxComp, _plxMod, _plxCfg, _plxStartPatch, _plxDecal;
         private static FieldInfo _plxScatterBodies, _plxQuadData, _plxQuadUVs, _plxIgnoreVis;
+        private static FieldInfo _plxMaskedQuads, _plxDecalBlocked, _plxDecalRadius, _plxDecalNormPos, _plxDecalRot, _plxDecalTex;
         private static MethodInfo _plxOnVisibleBuilt, _plxOnDestroyed, _plxStartPrefix;
         private static bool _plxLooked;
 
@@ -86,6 +94,7 @@ namespace VolumetricAsteroids
                 _plxMod = _plxMod ?? a.assembly.GetType("Parallax.PQSMod_Parallax");
                 _plxCfg = _plxCfg ?? a.assembly.GetType("Parallax.ConfigLoader");
                 _plxStartPatch = _plxStartPatch ?? a.assembly.GetType("Parallax.Harmony_Patches.PQSStartPatch");
+                _plxDecal = _plxDecal ?? a.assembly.GetType("Parallax.PQS_Mods.PQSMod_MapDecalVertexRemoveScatter");
             }
             if (_plxCfg != null) _plxScatterBodies = _plxCfg.GetField("parallaxScatterBodies", BindingFlags.Public | BindingFlags.Static);
             if (_plxComp != null)
@@ -98,6 +107,15 @@ namespace VolumetricAsteroids
             if (_plxStartPatch != null) _plxStartPrefix = _plxStartPatch.GetMethod("Prefix", StaticAll);
             Type qd = _plxComp?.Assembly.GetType("Parallax.ScatterSystemQuadData");
             if (qd != null) _plxIgnoreVis = qd.GetField("ignoreRendererVisibility", All);
+            if (_plxDecal != null)
+            {
+                _plxMaskedQuads = _plxDecal.GetField("maskedScattersPerQuad", BindingFlags.Public | BindingFlags.Static);
+                _plxDecalBlocked = _plxDecal.GetField("blockedScatters", All);
+                _plxDecalRadius = _plxDecal.GetField("radius", All);
+                _plxDecalNormPos = _plxDecal.GetField("normalisedPosition", All);
+                _plxDecalRot = _plxDecal.GetField("rot", All);
+                _plxDecalTex = _plxDecal.GetField("colorMapT2D", All);
+            }
         }
 
         private static object GetParallaxScatterBody(PQS pqs)
@@ -113,7 +131,7 @@ namespace VolumetricAsteroids
             get { LookParallax(); return (_plxQuadData?.GetValue(null) as System.Collections.IDictionary)?.Count ?? -1; }
         }
 
-        public static PlanetScatter For(PQS pqs, PqsStack stack = null)
+        public static PlanetScatter For(PQS pqs, PqsStack stack = null, DensityField field = null)
         {
             if (!PQS.Global_AllowScatter || VbData == null || PQS.cacheVerts == null) return null;
             var lcs = pqs.GetComponentsInChildren<PQSLandControl>(true).Where(m => m.sphere == pqs && m.modEnabled && m.createScatter && m.scatters != null && m.scatters.Length > 0).ToList();
@@ -121,6 +139,7 @@ namespace VolumetricAsteroids
             bool plx = plxBody != null;
             int minSub = pqs.maxLevel;
             double maxRange = StockRange;
+            var allScatters = new List<string>();
             if (plx)
             {
                 // Because we shut PQS on replaced bodies, PQS.UpdateQuadsInit never fires; invoke Parallax's PQSStartPatch.Prefix
@@ -139,13 +158,15 @@ namespace VolumetricAsteroids
                 }
                 minSub = Math.Max(0, Math.Min(pqs.maxLevel, bodyMinSub));
 
-                // Find the furthest scatter range configured for this body
+                // Find the furthest scatter range and collect all scatter names for dig-site blockMaps
                 var fastScatters = plxBody.GetType().GetField("fastScatters", All)?.GetValue(plxBody) as Array;
                 if (fastScatters != null)
                 {
                     foreach (object sc in fastScatters)
                     {
                         if (sc == null) continue;
+                        if (sc.GetType().GetField("scatterName", All)?.GetValue(sc) is string sn && !string.IsNullOrEmpty(sn))
+                            allScatters.Add(sn);
                         object dp = sc.GetType().GetField("distributionParams", All)?.GetValue(sc);
                         if (dp != null && dp.GetType().GetField("range", All)?.GetValue(dp) is float r && r > maxRange)
                             maxRange = r;
@@ -155,7 +176,7 @@ namespace VolumetricAsteroids
                 Debug.Log("[VolumetricAsteroids] " + pqs.name + ": Parallax scatter fed from stand-in quads (sub " + minSub + ".." + pqs.maxLevel + ", range " + maxRange.ToString("F0") + " m)");
             }
             var masks = plx ? pqs.GetComponentsInChildren<PQSMod>(true).Where(m => m.sphere == pqs && m.modEnabled && m.GetType().FullName == "Parallax.PQS_Mods.PQSMod_MapDecalVertexRemoveScatter").ToList() : new List<PQSMod>();
-            return lcs.Count == 0 && !plx ? null : new PlanetScatter(pqs, lcs, plx, minSub, maxRange, stack, masks);
+            return lcs.Count == 0 && !plx ? null : new PlanetScatter(pqs, lcs, plx, minSub, maxRange, stack, field, masks, allScatters);
         }
 
         private struct Node { public string Name; public Vector3d Plane; public Quaternion RootRot; public double Scale; public int Sub; public int Plane0; public double Dist; }
@@ -170,6 +191,63 @@ namespace VolumetricAsteroids
             (" Zn", Vector3d.back, Quaternion.FromToRotation(Vector3.up, Vector3.back), 5),
         };
 
+        /// <summary>Called when the planet's field was dug: marks overlapping stand-in quads to refresh their dig masks.</summary>
+        public void OnDug()
+        {
+            _digDirty = true;
+        }
+
+        private void SyncDugChunks()
+        {
+            if (_field == null) return;
+            EditTree edits = _field.Edits;
+            if (edits == _lastEdits) return;
+            _lastEdits = edits;
+            _dugChunks.Clear();
+            if (edits == null || edits.IsEmpty) return;
+            double cs = _field.ChunkSize;
+            foreach (var (level, coord, _) in edits.All())
+            {
+                double size = cs * (1 << level);
+                double half = size * 0.5;
+                _dugChunks.Add((new Double3(coord.X * size + half, coord.Y * size + half, coord.Z * size + half), half * 1.7320508 + 4.0));
+            }
+        }
+
+        private void RefreshDugQuads(Vector3 vesselWorld)
+        {
+            SyncDugChunks();
+            if (_dugChunks.Count == 0 || _quads.Count == 0) return;
+            double r = _pqs.radius;
+            List<string> dirty = null;
+            foreach (var kv in _quads)
+            {
+                PQ q = kv.Value;
+                if (q == null) continue;
+                Vector3d planet = q.positionPlanet;
+                double reach = q.scalePlaneRelative * r * 1.6;
+                var qc = new Double3(planet.x, planet.y, planet.z);
+                for (int i = 0; i < _dugChunks.Count; i++)
+                {
+                    var d = _dugChunks[i];
+                    if ((qc - d.Center).Length <= reach + d.Half)
+                    {
+                        (dirty ?? (dirty = new List<string>())).Add(kv.Key);
+                        break;
+                    }
+                }
+            }
+            if (dirty == null) return;
+            for (int i = 0; i < dirty.Count; i++)
+            {
+                string k = dirty[i];
+                Drop(_quads[k]);
+                _quads.Remove(k);
+            }
+            _maxLevelQuads.RemoveAll(q => q == null);
+            Replan(vesselWorld);
+        }
+
         public void Update(Vector3 vesselWorld)
         {
             // Keep PrecisePosition up to date for max-level quads (ScatterSystemQuadData & CollisionManager read it in world space)
@@ -180,6 +258,13 @@ namespace VolumetricAsteroids
                     PQ q = _maxLevelQuads[i];
                     if (q != null) F_PrecisePos.SetValue(q, (Vector3d)q.transform.position);
                 }
+            }
+
+            if (_digDirty && Time.time >= _nextDigRefresh)
+            {
+                _digDirty = false;
+                _nextDigRefresh = Time.time + 1.0f;
+                RefreshDugQuads(vesselWorld);
             }
 
             if (!_planned || Time.time >= _nextPlan || (vesselWorld - _lastPlanPos).sqrMagnitude > 2500f)
@@ -342,6 +427,8 @@ namespace VolumetricAsteroids
             SetField(F_Verts, quad, verts);
             var vb = (PQS.VertexBuildData)VbData.GetValue(null);
             bool runStock = _lcs.Count > 0 && n.Sub == _pqs.maxLevel;
+            SyncDugChunks();
+            bool hasDug = _dugChunks.Count > 0 && QuadOverlapsDig(planet, n.Scale * _pqs.radius * 1.6);
             if (runStock) foreach (PQSLandControl lc in _lcs) lc.OnQuadPreBuild(quad);
             foreach (PQSMod mk in _masks) mk.OnQuadPreBuild(quad);
             var uvs = _plx ? new Vector3[cache.Length] : null;
@@ -355,13 +442,17 @@ namespace VolumetricAsteroids
                 vb.vertIndex = i;
                 vb.directionFromCenter = dir;
                 MapCoords(vb);
+                bool stockAllow = vb.allowScatter;
+                if (hasDug && IsDugAt(new Double3(dir.x, dir.y, dir.z), h)) vb.allowScatter = false;
                 if (runStock) foreach (PQSLandControl lc in _lcs) lc.OnVertexBuild(vb);
+                vb.allowScatter = stockAllow;
                 foreach (PQSMod mk in _masks) mk.OnVertexBuild(vb);
                 if (uvs != null) uvs[i] = new Vector3((float)vb.u, (float)vb.v, vb.allowScatter ? 1f : 0f);
             }
             vb.buildQuad = null;
             if (runStock) foreach (PQSLandControl lc in _lcs) lc.OnQuadBuilt(quad);
             foreach (PQSMod mk in _masks) mk.OnQuadBuilt(quad);
+            if (_plx && hasDug) ApplyDigBlockMap(quad, planet, n.Scale * _pqs.radius * 1.6);
             if (_plx) FeedParallax(quad, n, verts, uvs, planet);
             if (runStock)
             {
@@ -431,6 +522,102 @@ namespace VolumetricAsteroids
             return new Color(c[0], c[1], c[2], c[3]);
         }
 
+        private bool QuadOverlapsDig(Vector3d planet, double reach)
+        {
+            var qc = new Double3(planet.x, planet.y, planet.z);
+            for (int i = 0; i < _dugChunks.Count; i++)
+                if ((qc - _dugChunks[i].Center).Length <= reach + _dugChunks[i].Half) return true;
+            return false;
+        }
+
+        private bool IsDugAt(Double3 dir, double h)
+        {
+            if (_field == null || _field.Edits.IsEmpty) return false;
+            return _field.Evaluate(dir * (h - 0.75)) <= 0 || _field.Evaluate(dir * (h - 2.0)) <= 0;
+        }
+
+        /// <summary>
+        /// Builds a per-quad Parallax blockMap (PQSMod_MapDecalVertexRemoveScatter) masking out every dug area overlapping this
+        /// quad to ~0.5-2 m resolution, compositing with any existing KSC decal mask on the same quad.
+        /// </summary>
+        private void ApplyDigBlockMap(PQ quad, Vector3d planet, double reach)
+        {
+            if (_plxDecal == null || _plxMaskedQuads == null || _allScatters == null || _allScatters.Count == 0 || _field == null) return;
+            var qc = new Double3(planet.x, planet.y, planet.z);
+            var sum = new Double3(0, 0, 0);
+            int count = 0;
+            for (int i = 0; i < _dugChunks.Count; i++)
+                if ((qc - _dugChunks[i].Center).Length <= reach + _dugChunks[i].Half) { sum = sum + _dugChunks[i].Center; count++; }
+            if (count == 0) return;
+            Double3 centerDir = (sum * (1.0 / count)).Normalized;
+            double maxDist = 12.0;
+            Double3 centerPt = centerDir * _pqs.radius;
+            for (int i = 0; i < _dugChunks.Count; i++)
+                if ((qc - _dugChunks[i].Center).Length <= reach + _dugChunks[i].Half)
+                {
+                    double d = (_dugChunks[i].Center.Normalized * _pqs.radius - centerPt).Length + _dugChunks[i].Half;
+                    if (d > maxDist) maxDist = d;
+                }
+            double maskRadius = Math.Min(Math.Max(16.0, maxDist + 8.0), reach * 1.5);
+            Quaternion rot = Quaternion.FromToRotation(new Vector3((float)centerDir.X, (float)centerDir.Y, (float)centerDir.Z), Vector3.up);
+            Quaternion invRot = Quaternion.Inverse(rot);
+
+            // Check if this quad already had a KSC mask so we can preserve it inside our mask
+            var dict = _plxMaskedQuads.GetValue(null) as System.Collections.IDictionary;
+            if (dict == null) return;
+            object existing = dict.Contains(quad) ? dict[quad] : null;
+            Texture2D existingTex = existing != null ? _plxDecalTex?.GetValue(existing) as Texture2D : null;
+            Quaternion existingRot = existing != null && _plxDecalRot?.GetValue(existing) is Quaternion er ? er : Quaternion.identity;
+            double existingRad = existing != null && _plxDecalRadius?.GetValue(existing) is double erd ? erd : 0;
+
+            const int Res = 64;
+            var pixels = new Color32[Res * Res];
+            double r = _pqs.radius;
+            int blockedCount = 0;
+            bool canReadExisting = existingTex != null && existingTex.isReadable && existingRad > 0;
+            for (int py = 0; py < Res; py++)
+            {
+                double v = (py + 0.5) / Res;
+                double tz = (v * 2.0 - 1.0) * maskRadius / r;
+                for (int px = 0; px < Res; px++)
+                {
+                    double u = (px + 0.5) / Res;
+                    double tx = (u * 2.0 - 1.0) * maskRadius / r;
+                    double ty = Math.Sqrt(Math.Max(0.0, 1.0 - tx * tx - tz * tz));
+                    Vector3 d3 = (invRot * new Vector3((float)tx, (float)ty, (float)tz)).normalized;
+                    var dir = new Double3(d3.x, d3.y, d3.z);
+                    double h = _stack != null ? _stack.Height(dir) : _pqs.GetSurfaceHeight(new Vector3d(dir.X, dir.Y, dir.Z));
+                    bool blocked = IsDugAt(dir, h);
+                    if (!blocked && canReadExisting)
+                    {
+                        Vector3 vr = existingRot * d3;
+                        float ku = (float)((vr.x * r / existingRad + 1.0) * 0.5);
+                        float kv = (float)((vr.z * r / existingRad + 1.0) * 0.5);
+                        if (ku >= 0f && ku <= 1f && kv >= 0f && kv <= 1f)
+                            blocked = existingTex.GetPixelBilinear(ku, kv).g <= 0.01f;
+                    }
+                    if (blocked) blockedCount++;
+                    // Parallax blockMap: black (0) = blocked, white (255) = allowed (matches PQSMod_MapDecalVertexRemoveScatter.OnVertexBuild)
+                    byte val = blocked ? (byte)0 : (byte)255;
+                    pixels[py * Res + px] = new Color32(val, val, val, 255);
+                }
+            }
+            if (blockedCount == 0) return;
+
+            var tex = new Texture2D(Res, Res, TextureFormat.RGBA32, false, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
+            tex.SetPixels32(pixels);
+            tex.Apply(false, true);
+            Component decal = quad.gameObject.AddComponent(_plxDecal);
+            _plxDecalNormPos?.SetValue(decal, new Vector3d(centerDir.X, centerDir.Y, centerDir.Z));
+            _plxDecalRot?.SetValue(decal, rot);
+            _plxDecalRadius?.SetValue(decal, maskRadius);
+            _plxDecalTex?.SetValue(decal, tex);
+            _plxDecalBlocked?.SetValue(decal, _allScatters);
+            dict[quad] = decal;
+            _digMasks[quad] = tex;
+            Debug.Log("[VolumetricAsteroids] dig scatter mask on " + quad.name + ": radius " + maskRadius.ToString("F1") + " m, blocked " + blockedCount + "/" + (Res * Res) + " px");
+        }
+
         private void Drop(PQ quad)
         {
             if (quad == null) return;
@@ -439,6 +626,12 @@ namespace VolumetricAsteroids
                 {
                     _plxOnDestroyed?.Invoke(null, new object[] { quad });
                     (_plxQuadUVs?.GetValue(null) as System.Collections.IDictionary)?.Remove(quad);
+                    if (_digMasks.TryGetValue(quad, out Texture2D tex))
+                    {
+                        (_plxMaskedQuads?.GetValue(null) as System.Collections.IDictionary)?.Remove(quad);
+                        if (tex != null) UnityEngine.Object.Destroy(tex);
+                        _digMasks.Remove(quad);
+                    }
                     Mesh mesh = quad.mesh; if (mesh != null) UnityEngine.Object.Destroy(mesh);
                 }
                 catch (Exception e) { Debug.LogException(e); }

@@ -132,10 +132,11 @@ namespace VolumetricAsteroids
             return true;
         }
 
-        /// <summary>The surface showed digs: the save has them to write.</summary>
+        /// <summary>The surface showed digs: the save has them to write, and scatter around the dig refreshes.</summary>
         public static void Dug(PlanetTerrain t, EditTree edits)
         {
             if (t.Body != null && Bodies.TryGetValue(t.Body.bodyName, out Body b)) { b.Edits = edits; b.Stale = true; }
+            t.Scatter?.OnDug();
         }
 
         /// <summary>The ground's height under a dug place: from the undug height down to the first rock along the radius.</summary>
