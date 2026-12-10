@@ -30,9 +30,17 @@ namespace VolumetricAsteroids
             return fit;
         }
 
-        /// <summary>Every body of the live system and its verdict, for the log.</summary>
+        /// <summary>Every body of the live system and its verdict, for the log: what the body is, then whether its mod stack ports
+        /// (the same cached port Build uses, so "replaced" means the body really gets our terrain).</summary>
         public static List<KeyValuePair<CelestialBody, string>> Survey() =>
-            FlightGlobals.Bodies.Select(b => new KeyValuePair<CelestialBody, string>(b, Exempt(b))).ToList();
+            FlightGlobals.Bodies.Select(b => new KeyValuePair<CelestialBody, string>(b, Verdict(b))).ToList();
+
+        private static string Verdict(CelestialBody b)
+        {
+            string why = Exempt(b);
+            if (why != null) return why;
+            return PlanetSphere.Stack(b.pqsController, out why) == null ? why ?? "no port" : null;
+        }
 
         public static string Describe(List<KeyValuePair<CelestialBody, string>> survey) =>
             "replaced: " + string.Join(", ", survey.Where(v => v.Value == null).Select(v => v.Key.bodyName).ToArray())

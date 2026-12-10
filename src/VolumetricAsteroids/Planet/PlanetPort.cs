@@ -154,6 +154,16 @@ namespace VolumetricAsteroids
             Type t = m.GetType();
             string n = t.Name;
             if (Inert.Contains(n)) return new PqsNoOp(n);
+            if (t.FullName == "Parallax.PQS_Mods.PQSMod_MapDecalVertexRemoveScatter")
+            {
+                // Parallax Continued: marks the quads inside the decal so its GPU scatter skips them (blockedScatters); its vertex
+                // pass changes no height, and colour only with debugShowDecal. A scatter mask, so height/colour no-op.
+                if (F<bool>(m, "debugShowDecal")) throw new NotSupportedException("debugShowDecal");
+                return new PqsNoOp(n);
+            }
+            // Parallax Continued: records each quad vertex's u, v and allowScatter for its terrain shader and GPU scatter; changes
+            // neither height nor colour.
+            if (t.FullName == "Parallax.PQSMod_Parallax") return new PqsNoOp(n);
             if (!PlanetStack.Height(t) && !PlanetStack.Paint(t)) return new PqsNoOp(n);
             foreach (string method in new[] { "OnVertexBuildHeight", "OnVertexBuild" })
                 foreach (string p in Patched(t, method))
