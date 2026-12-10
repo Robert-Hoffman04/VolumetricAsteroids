@@ -166,6 +166,7 @@ namespace VolumetricAsteroids
                 PlanetCollision c = ground.Collision; DensityField f = ground.Field;
                 if (FirstRock(w => f.Evaluate(c.Local(w)) > 0, tip, ahead, out depth))
                 { rock = ground; local = c.Local; world = c.WorldPoint; cut = PlanetDigs.DigCapsule; }
+                else if (ClearParallaxBoulder(ground, tip, ahead, dt)) return;
             }
             float body = Mathf.Min(bodyRadius, digRadius * 0.95f);
             // a ball's front curves back off the axis: put it far enough ahead that it takes the rock across the drill's whole width
@@ -185,6 +186,29 @@ namespace VolumetricAsteroids
             status = Localizer.Format("#VolAst_Drill_cutting");
         }
 
+
+        private bool ClearParallaxBoulder(PlanetTerrain ground, Vector3 tip, Vector3 ahead, float dt)
+        {
+            if (ground.Stack == null || ground.Collision == null) return false;
+            float r = Mathf.Max(bodyRadius, reach) + 0.5f;
+            Collider hit = null;
+            foreach (Collider col in Physics.OverlapSphere(tip + ahead * (reach * 0.5f), r))
+                if (col != null && col.name.StartsWith("ParallaxCollider")) { hit = col; break; }
+            if (hit == null) return false;
+            double want = ecRate * dt, got = part.RequestResource(PartResourceLibrary.ElectricityHashcode, want);
+            if (got < want * 0.99) { status = Localizer.Format("#VolAst_Drill_noPower"); _driven = false; return true; }
+            _driven = true;
+            Double3 p = ground.Collision.Local(hit.bounds.center);
+            double l = p.Length;
+            if (!(l > 0)) return false;
+            Double3 u = p * (1.0 / l);
+            double h = ground.Stack.Height(u);
+            if (!PlanetDigs.DigCapsule(u * (h + 0.5), u * (h - 0.5), System.Math.Max(1.0, digRadius * 0.5)))
+            { status = Localizer.Format("#VolAst_Drill_notReady"); return true; }
+            Cutting = true; Digs++;
+            status = Localizer.Format("#VolAst_Drill_cutting");
+            return true;
+        }
 
         private List<ModuleVolumetricAsteroid> Rocks(Vector3 tip)
         {
