@@ -8,6 +8,7 @@
   doesn't have them, and scatter is missing, which is a real gap.
 
 ## Open
+- **FULLMODS: Kerbin surface never became ready** (`runs/20261209-175728-stock`: "timed out waiting for Kerbin surface ready" at 18:04:26, then LIMIT killed the run during Mun). Find out why from that KSP.log (the mod's hold reasons) before anything else.
 - **Scatter is not ported** (PqsStack AllowScatter=false). This fails in both games.
 - **Parallax Continued** (terrain shader + GPU scatter on PQS quads) has not been seen on a replaced body yet.
 - FULLMODS planet run did not finish: `runs/20261209-175022-stock` stalled at 120 s of log silence during loading (default QUIET).
