@@ -109,6 +109,15 @@ namespace VolumetricAsteroidsDev
             FlightDriver.StartAndFocusVessel(g2, g2.flightState.protoVessels.FindIndex(v => v.vesselID == me));
             yield return Until(() => HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && FlightGlobals.ActiveVessel != null
                 && FlightGlobals.ActiveVessel.id == me && !FlightGlobals.ActiveVessel.packed, 180, "flight at " + name);
+            if (!Settings.Planets)
+            {
+                // dev-only reference mode (planets setting off): stock PQS (+Parallax) from the same vessel spot and camera
+                UnityEngine.Object.Destroy(watch.gameObject);
+                yield return new WaitForSecondsRealtime(8);
+                yield return StockShots(b, name);
+                HighLogic.CurrentGame = g2;
+                yield break;
+            }
             yield return Until(() => PlanetTerrain.Instance != null && PlanetTerrain.Instance.Surface != null && PlanetTerrain.Instance.Surface.Ready, 240, name + " surface ready");
             PlanetTerrain t = PlanetTerrain.Instance;
             Trace(name + " never-stock frame check: " + watch.Report() + "; GetSurfaceHeight answered by ours " + PlanetQueries.Answered + " times");
@@ -198,6 +207,85 @@ namespace VolumetricAsteroidsDev
 
         private static double Gauss(System.Random r) => Math.Sqrt(-2 * Math.Log(1 - r.NextDouble())) * Math.Cos(2 * Math.PI * r.NextDouble());
 
+        // dev only: full renderer-state dump of the ground renderer nearest the camera (stock quad when planets are off, ours when on)
+        private static void DumpNearest(CelestialBody b, string name, Transform ours)
+        {
+            Camera c = FlightCamera.fetch.mainCamera; Vector3 cp = c.transform.position; Transform pqsT = b.pqsController.transform;
+            MeshRenderer best = null; float bd = float.MaxValue;
+            foreach (var r in UnityEngine.Object.FindObjectsOfType<MeshRenderer>())
+            {
+                if (!r.enabled || !r.gameObject.activeInHierarchy) continue;
+                Transform root = ours ?? pqsT; if (!r.transform.IsChildOf(root)) continue; if (ours == null && r.GetComponent<PQ>() == null) continue;
+                var mf = r.GetComponent<MeshFilter>(); if (mf == null || mf.sharedMesh == null) continue;
+                float d = Vector3.Distance(r.bounds.ClosestPoint(cp), cp); if (d < bd) { bd = d; best = r; }
+            }
+            string P = "DUMP " + name + " ";
+            if (best == null) { Trace(P + "no renderer"); return; }
+            Transform t = best.transform; Mesh m = best.GetComponent<MeshFilter>().sharedMesh;
+            Trace(P + "go " + best.name + " dist " + bd.ToString("F1") + " layer " + best.gameObject.layer + " shadows " + best.shadowCastingMode + " receive " + best.receiveShadows
+                + " lightProbe " + best.lightProbeUsage + " reflProbe " + best.reflectionProbeUsage + " motion " + best.motionVectorGenerationMode + " sortLayer " + best.sortingLayerID + "/" + best.sortingOrder
+                + " lightmap " + best.lightmapIndex + " bounds " + best.bounds.center.ToString("F1") + " ext " + best.bounds.extents.ToString("F1"));
+            Trace(P + "transform pos(pqs) " + pqsT.InverseTransformPoint(t.position).ToString("F1") + " rot(pqs) " + (Quaternion.Inverse(pqsT.rotation) * t.rotation).eulerAngles.ToString("F1") + " lossyScale " + t.lossyScale.ToString("F4"));
+            var attrs = new List<UnityEngine.Rendering.VertexAttributeDescriptor>(); m.GetVertexAttributes(attrs);
+            Trace(P + "mesh " + m.name + " verts " + m.vertexCount + " tris " + (m.triangles.Length / 3) + " sub " + m.subMeshCount + " layout " + string.Join(",", attrs.Select(a => a.attribute + ":" + a.format + "x" + a.dimension + "@s" + a.stream)));
+            Vector3[] v = m.vertices, n = m.normals; Color[] col = m.colors; double dot = 0, mn = 1; int cnt = 0;
+            for (int i = 0; i < v.Length && n.Length == v.Length; i++)
+            {
+                Vector3 w = t.TransformPoint(v[i]); Vector3 rad = (w - pqsT.position).normalized; float dd = Vector3.Dot(t.TransformDirection(n[i]).normalized, rad);
+                dot += dd; mn = Math.Min(mn, dd); cnt++;
+            }
+            Trace(P + "normal.radial mean " + (cnt > 0 ? dot / cnt : 0).ToString("F4") + " min " + mn.ToString("F4") + " normals " + n.Length + " colors " + col.Length
+                + (col.Length > 0 ? " c0 " + col[0].ToString("F3") + " cMid " + col[col.Length / 2].ToString("F3") : ""));
+            var block = new MaterialPropertyBlock(); best.GetPropertyBlock(block);
+            Trace(P + "propertyBlock empty " + block.isEmpty);
+            foreach (Material mat in best.sharedMaterials)
+            {
+                if (mat == null) { Trace(P + "null material"); continue; }
+                Shader sh = mat.shader;
+                Trace(P + "material " + mat.name + " shader " + sh.name + " queue " + mat.renderQueue + " keywords [" + string.Join(" ", mat.shaderKeywords) + "] passes " + mat.passCount);
+                for (int i = 0; i < sh.GetPropertyCount(); i++)
+                {
+                    string pn = sh.GetPropertyName(i); var ty = sh.GetPropertyType(i); string val;
+                    switch (ty)
+                    {
+                        case UnityEngine.Rendering.ShaderPropertyType.Color: val = mat.GetColor(pn).ToString("F4") + (block.isEmpty ? "" : " blk " + block.GetColor(pn).ToString("F4")); break;
+                        case UnityEngine.Rendering.ShaderPropertyType.Vector: val = mat.GetVector(pn).ToString("F4") + (block.isEmpty ? "" : " blk " + block.GetVector(pn).ToString("F4")); break;
+                        case UnityEngine.Rendering.ShaderPropertyType.Texture: { var tx = mat.GetTexture(pn); val = (tx == null ? "null" : tx.name + " " + tx.width + "x" + tx.height) + " st " + mat.GetTextureScale(pn).ToString("F4") + mat.GetTextureOffset(pn).ToString("F4") + (block.isEmpty ? "" : " blk " + (block.GetTexture(pn)?.name ?? "-")); break; }
+                        default: val = mat.GetFloat(pn).ToString("G6") + (block.isEmpty ? "" : " blk " + block.GetFloat(pn).ToString("G6")); break;
+                    }
+                    Trace(P + "prop " + pn + " " + ty + " = " + val);
+                }
+            }
+            foreach (string g in new[] { "_PlanetOrigin", "_TerrainShaderOffset", "_PlanetRadius", "_PlanetOpacity" })
+                Trace(P + "global " + g + " " + Shader.GetGlobalVector(g).ToString("F3") + " f " + Shader.GetGlobalFloat(g).ToString("G6"));
+        }
+
+        private IEnumerator StockShots(CelestialBody b, string name)
+        {
+            GameEvents.onHideUI.Fire();
+            FlightCamera cam = FlightCamera.fetch;
+            cam.SetDistance(40);
+            PQS pqs = b.pqsController;
+            foreach (float pitch in new[] { 0.35f, 0.08f })
+            {
+                cam.camPitch = pitch; cam.camHdg = 0.6f;
+                yield return new WaitForSecondsRealtime(2);
+                for (int k = 0; k < 40; k++)
+                {
+                    Vector3 cl0 = pqs.transform.InverseTransformPoint(cam.mainCamera.transform.position);
+                    Vector3d dir = ((Vector3d)cl0).normalized;
+                    if (cl0.magnitude > pqs.GetSurfaceHeight(dir) + 3) break;
+                    cam.camPitch += 0.03f; yield return new WaitForSecondsRealtime(0.25f);
+                }
+                Trace(name + " stock camera pitch after keeping above PQS ground " + cam.camPitch.ToString("F3"));
+                yield return new WaitForSecondsRealtime(3);
+                string tag = KSPUtil.ApplicationRootPath + "volasteroids-planet-" + name + "-" + (pitch > 0.2f ? "high" : "low");
+                if (pitch < 0.2f) DumpNearest(b, name, null);
+                ScreenCapture.CaptureScreenshot(tag + "-stockpqs.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
+            }
+            GameEvents.onShowUI.Fire();
+        }
+
         private IEnumerator Shots(PlanetTerrain t, string name)
         {
             GameEvents.onHideUI.Fire();
@@ -234,6 +322,7 @@ namespace VolumetricAsteroidsDev
                         + " m; vessel " + vd.Length.ToString("F1") + " m, surface there " + t.Stack.Height(vd.Normalized).ToString("F1") + " m; view angle to centre "
                         + Vector3.Angle(c0.transform.forward, pt.position - c0.transform.position).ToString("F1") + " deg, near " + c0.nearClipPlane + " far " + c0.farClipPlane);
                 }
+                if (pitch < 0.2f) DumpNearest(t.Body, name, t.Surface.transform);
                 ScreenCapture.CaptureScreenshot(tag + "-oursonly.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
                 // ours in one flat colour: anything else on the ground is not ours
                 var pieces = t.Surface.GetComponentsInChildren<MeshRenderer>().ToList();
