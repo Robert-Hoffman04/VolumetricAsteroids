@@ -210,6 +210,14 @@ namespace VolumetricAsteroids
             PqsStack stack = PlanetSphere.OceanStack(ocean, out string why);
             if (stack == null || ocean.surfaceMaterial == null) return;
             PlanetSphere.Shut(ocean);
+            // Scatterer replaces the stock ocean material with Scatterer/invisible and renders its own FFT ocean: don't waste
+            // 1,400+ invisible pieces drawing it.
+            if (ocean.surfaceMaterial.shader != null && ocean.surfaceMaterial.shader.name.IndexOf("invisible", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                OceanSphere = ocean;
+                Debug.Log("[VolumetricAsteroids] ocean " + ocean.name + ": material " + ocean.surfaceMaterial.shader.name + ", skipping invisible mesh");
+                return;
+            }
             var field = new DensityField(PlanetShape.Of(stack), Planets.Voxel) { Height = stack.Height, HeightRadius = stack.Sphere.Radius };
             var lod = new LodSurface { Field = field, LowestRadius = stack.Min - 1, HighestRadius = stack.Max + 1, OriginStep = 1000 };
             Ocean = AsteroidSurface.CreatePlanet(ocean.transform, lod, stack.Max + 4 * Planets.Voxel, 15, ocean.surfaceMaterial, new PlanetPaint(ocean, stack));
@@ -218,6 +226,7 @@ namespace VolumetricAsteroids
             Ocean.FirstRadius = Settings.PlanetFirstRadius;
             Ocean.MinFloor = OceanFloor;
             OceanSphere = ocean;
+            _oceanFx = ocean.GetComponentsInChildren<PQSMod_OceanFX>(true).FirstOrDefault(m => m.sphere == ocean && m.modEnabled);
         }
 
         // ---- sites (PQSCity, PQSCity2): what PQS's update loop does for them, with the sphere off ----
@@ -255,6 +264,7 @@ namespace VolumetricAsteroids
             Fade();
             ParallaxLook();
             if (_cities.Count > 0) UpdateSites();
+            if (_oceanFx != null && OceanSphere != null) UpdateOceanFx();
             if (Scatter != null && FlightGlobals.ActiveVessel != null) try { Scatter.Update(FlightGlobals.ActiveVessel.transform.position); } catch (Exception e) { Debug.LogException(e); Scatter = null; }
         }
 
@@ -350,6 +360,7 @@ namespace VolumetricAsteroids
         }
 
         private PQSMod_CelestialBodyTransform _link;
+        private PQSMod_OceanFX _oceanFx;
         /// <summary>Stock land-control scatter on the max-level quads around the vessel.</summary>
         public PlanetScatter Scatter { get; private set; }
         private float _visLog;
@@ -371,6 +382,15 @@ namespace VolumetricAsteroids
             if (alt == double.MinValue) return;
             pqs.targetAltitude = tgt != double.MinValue ? tgt : alt;
             pqs.visibleAltitude = alt;
+            // Mods like Scatterer read pqsController.isActive to distinguish local PQS space from scaled space (driving the FFT
+            // ocean, local atmosphere, godrays and caustics). Mirror PQSMod_CelestialBodyTransform's activation altitude while
+            // keeping isDisabled=true and isAlive=false so stock PQS never runs UpdateSphere.
+            double deact = _link != null
+                ? (GameSettings.TERRAIN_SHADER_QUALITY >= 2 && _link.highQualityShaderDeactivateAltitude > 0
+                    ? _link.highQualityShaderDeactivateAltitude : _link.deactivateAltitude)
+                : double.MaxValue;
+            pqs.isActive = !MapView.MapIsEnabled && alt < deact;
+            if (OceanSphere != null) OceanSphere.visibleAltitude = alt;
             if (Time.realtimeSinceStartup - _visLog > 5f && Body.scaledBody != null)
             {
                 _visLog = Time.realtimeSinceStartup;
@@ -397,15 +417,35 @@ namespace VolumetricAsteroids
             catch (Exception e) { Debug.LogException(e); _link = null; }
         }
 
+        private void UpdateOceanFx()
+        {
+            if (_oceanFx.waterMat == null) return;
+            try
+            {
+                Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+                if (cam != null)
+                {
+                    OceanSphere.secondaryTarget = cam.transform;
+                    OceanSphere.relativeSecondaryTargetPosition = OceanSphere.transform.InverseTransformPoint(cam.transform.position);
+                }
+                _oceanFx.OnUpdateFinished();
+            }
+            catch (Exception e) { Debug.LogException(e); _oceanFx = null; }
+        }
+
         public void Clear()
         {
             foreach (PQSSurfaceObject c in _cities) if (c != null) try { ((PQSMod)c).OnSphereInactive(); } catch (Exception e) { Debug.LogException(e); }
             _cities.Clear();
             if (Scatter != null) { Scatter.Clear(); Scatter = null; }
             if (Body != null && Field != null) PlanetDigs.Detach(this);
-            if (Body != null) PlanetQueries.Unregister(Body.pqsController);
+            if (Body != null)
+            {
+                PlanetQueries.Unregister(Body.pqsController);
+                if (Body.pqsController != null) Body.pqsController.isActive = false;
+            }
             if (_link != null) try { _link.FadeOutSphere(); } catch (Exception e) { Debug.LogException(e); }
-            _link = null;
+            _link = null; _oceanFx = null;
             if (Surface != null) { Surface.Stop(); Destroy(Surface.gameObject); }
             if (Ocean != null) { Ocean.Stop(); Destroy(Ocean.gameObject); }
             Ocean = null; OceanSphere = null;

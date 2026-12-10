@@ -29,6 +29,7 @@ namespace VolumetricAsteroidsDev
             yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
             yield return new WaitForSecondsRealtime(3);
             if ("overhang".Equals(BodyName, StringComparison.OrdinalIgnoreCase)) yield return Guarded(Overhang(), "overhang");
+            else if ("ocean".Equals(BodyName, StringComparison.OrdinalIgnoreCase)) yield return Guarded(OceanShot(), "ocean");
             else yield return Guarded(Dig(), "dig");
             _done = true;
         }
@@ -297,6 +298,41 @@ namespace VolumetricAsteroidsDev
             double loadDepth = t.Stack.Height(afterLoad.Normalized) - afterLoad.Length;
             Trace("overhang: after quicksave reload depth " + S(Math.Round(loadDepth, 2)) + " m below roof, situation " + v.situation);
             Check(loadDepth > 8.0 && Math.Abs(loadDepth - settledDepth) < 1.5, "overhang: stayed underground after quicksave reload");
+        }
+
+        /// <summary>Places a probe on Kerbin's shoreline east of KSC and captures low/high coastline screenshots facing the ocean.</summary>
+        private IEnumerator OceanShot()
+        {
+            CelestialBody k = FlightGlobals.GetHomeBody();
+            double lat = -0.0972, lon = -74.55;
+            // Walk east from KSC until terrain drops to ~4 m above sea level (right on the beach)
+            for (double l = -74.55; l <= -74.0; l += 0.005)
+            {
+                double h = k.TerrainAltitude(lat, l, true);
+                if (h > 1.0 && h < 8.0) { lon = l; break; }
+            }
+            Trace("ocean: beach spot lat " + S(Math.Round(lat, 4)) + " lon " + S(Math.Round(lon, 4)) + " alt " + S(Math.Round(k.TerrainAltitude(lat, lon, true), 2)) + " m");
+            ConfigNode[] parts = PhysicsSpike.Stack("probeCoreOcto2_v2", "batteryBankMini");
+            ConfigNode n = ProtoVessel.CreateVesselNode("beach probe", VesselType.Probe, new Orbit(0, 0, k.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), k), 0, parts);
+            PlaceLanded(n, k, lat, lon, 1.0);
+            Vector3 up = k.bodyTransform.InverseTransformDirection((Vector3)k.GetSurfaceNVector(lat, lon));
+            n.SetValue("rot", KSPUtil.WriteQuaternion(Quaternion.FromToRotation(Vector3.up, up)), true);
+            Game g = HighLogic.CurrentGame.Updated();
+            g.flightState.protoVessels.Clear();
+            g.flightState.protoVessels.Add(new ProtoVessel(n, g));
+            GamePersistence.SaveGame(g, "persistent", Save, SaveMode.OVERWRITE);
+            Game g1 = GamePersistence.LoadGame("persistent", Save, true, false);
+            FlightDriver.StartAndFocusVessel(g1, 0);
+            yield return new WaitForSecondsRealtime(2);
+            yield return Ready("ocean");
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Check(t.Body == k && t.Surface != null && t.Surface.Ready, "ocean: Kerbin surface ready");
+            if (t.Ocean != null) yield return Until(() => t.Ocean.Ready && !t.Ocean.Busy, 60, "ocean surface ready");
+            Trace("ocean: Ocean surface " + (t.Ocean != null ? t.Ocean.Pieces + " pieces, mat " + (t.OceanSphere?.surfaceMaterial?.shader?.name ?? "null") : "skipped (" + (t.OceanSphere?.surfaceMaterial?.shader?.name ?? "none") + ")"));
+            yield return new WaitForSecondsRealtime(3);
+            // Face east (out over the open ocean)
+            yield return Shot("ocean-low", 0.22f, 1.57f, 35);
+            yield return Shot("ocean-high", 0.45f, 1.57f, 220);
         }
     }
 }
