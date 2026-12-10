@@ -334,7 +334,6 @@ namespace VolumetricAsteroids
             SetField(F_QuadRot, quad, (QuaternionD)Quaternion.FromToRotation(Vector3.up, rel));
             SetField(F_QuadArea, quad, Math.Pow(_pqs.radius * 2.0, 2.0) * factor);
             SetField(F_IsVisible, quad, true);
-            SetField(F_IsBuilt, quad, true);
             SetField(F_SubThresholdFactor, quad, 1.0);
             SetField(F_PrecisePos, quad, (Vector3d)go.transform.position);
             Matrix4x4 m = Matrix4x4.TRS(n.Plane, n.RootRot, Vector3d.one * factor);

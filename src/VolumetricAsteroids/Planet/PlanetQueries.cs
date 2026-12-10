@@ -1,5 +1,9 @@
+using System;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
+using KSP.UI.Screens.DebugToolbar.Screens.Cheats;
+using UnityEngine;
 using VolumetricAsteroids.Core;
 using VolumetricAsteroids.Core.Pqs;
 
@@ -19,6 +23,69 @@ namespace VolumetricAsteroids
         public static void Unregister(PQS pqs) { if (pqs != null) Stacks.Remove(pqs); }
         public static bool TryGet(PQS pqs, out PqsStack stack) => Stacks.TryGetValue(pqs, out stack);
 
+        /// <summary>Intersects a world-space ray with a replaced planet's surface (first checking local layer-15 colliders, then
+        /// marching and bisecting against the ported height stack out to the horizon).</summary>
+        public static bool RaycastSurface(PlanetTerrain t, Ray ray, out Vector3 worldHit)
+        {
+            worldHit = Vector3.zero;
+            if (t == null || t.Stack == null || t.Collision == null) return false;
+            if (Physics.Raycast(ray.origin, ray.direction, out RaycastHit hit, 32768f, 1 << 15))
+            {
+                worldHit = hit.point;
+                return true;
+            }
+            Double3 o = t.Collision.Local(ray.origin);
+            Double3 d = (t.Collision.Local(ray.origin + ray.direction * 10f) - o).Normalized;
+            double top = t.Stack.Max + 10.0;
+            double b = Double3.Dot(o, d);
+            double c = o.LengthSquared - top * top;
+            double disc = b * b - c;
+            if (disc < 0) return false;
+            double sq = Math.Sqrt(disc);
+            double tMin = Math.Max(0.1, -b - sq);
+            double tMax = -b + sq;
+            if (tMax <= tMin) return false;
+            // Clamp to a reasonable horizon distance
+            double minR = Math.Max(1.0, t.Stack.Min - 10.0);
+            double horizon = o.Length > minR ? Math.Sqrt(o.LengthSquared - minR * minR) + 20000.0 : tMax;
+            tMax = Math.Min(tMax, Math.Min(horizon, 500000.0));
+
+            double prevT = tMin;
+            double prevVal = SignedHeight(t, o + d * prevT);
+            if (prevVal <= 0) { worldHit = t.Collision.WorldPoint(o + d * prevT); return true; }
+            double curT = prevT;
+            while (curT < tMax)
+            {
+                double step = Math.Max(2.0, Math.Min(500.0, 0.005 * curT + prevVal * 0.25));
+                curT = Math.Min(tMax, curT + step);
+                double val = SignedHeight(t, o + d * curT);
+                if (val <= 0)
+                {
+                    double lo = prevT, hi = curT;
+                    for (int i = 0; i < 20; i++)
+                    {
+                        double mid = 0.5 * (lo + hi);
+                        if (SignedHeight(t, o + d * mid) <= 0) hi = mid; else lo = mid;
+                    }
+                    worldHit = t.Collision.WorldPoint(o + d * hi);
+                    return true;
+                }
+                prevT = curT;
+                prevVal = val;
+            }
+            return false;
+        }
+
+        private static double SignedHeight(PlanetTerrain t, Double3 p)
+        {
+            double l = p.Length;
+            if (!(l > 0)) return -1;
+            Double3 dir = p * (1.0 / l);
+            double h = t.Stack.Height(dir);
+            if (t.Field != null && !t.Field.Edits.IsEmpty) h = PlanetDigs.Lower(t.Field, dir, h);
+            return l - h;
+        }
+
         [HarmonyPatch(typeof(PQS), nameof(PQS.GetSurfaceHeight), new[] { typeof(Vector3d), typeof(bool) })]
         public static class GetSurfaceHeightPatch
         {
@@ -30,6 +97,43 @@ namespace VolumetricAsteroids
                 PlanetTerrain t = PlanetTerrain.Instance;
                 if (t != null && t.Field != null && t.Body != null && t.Body.pqsController == __instance) __result = PlanetDigs.Lower(t.Field, dir, __result);
                 Answered++;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Stock's Cheat "Set Position" middle-click in flight view raycasts Local Scenery MeshColliders, which on replaced bodies
+        /// only exist within our collision bubble around loaded vessels. Intersect our planet surface directly so middle-click works
+        /// anywhere out to the horizon.
+        /// </summary>
+        [HarmonyPatch(typeof(SetPosition), "Update")]
+        public static class CheatSetPositionPatch
+        {
+            private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+            private static readonly MethodInfo M_ResetError = typeof(SetPosition).GetMethod("ResetErrorMsg", Any);
+            private static readonly MethodInfo M_SuggestedAlt = typeof(SetPosition).GetMethod("GetSugestedAltitude", Any);
+            private static readonly MethodInfo M_BodyIndex = typeof(SetPosition).GetMethod("GetSelectedBodyIndex", Any);
+            private static readonly MethodInfo M_BodyText = typeof(SetPosition).GetMethod("SetSelectedBodyText", Any);
+            private static readonly MethodInfo M_SetValues = typeof(SetPosition).GetMethod("SetPositionValues", Any);
+
+            public static bool Prefix(SetPosition __instance)
+            {
+                if (!CheatOptions.MiddleMouseClickSetPosition || !Input.GetMouseButtonDown(2) || MapView.MapIsEnabled) return true;
+                if (FlightGlobals.fetch == null || FlightGlobals.ActiveVessel == null || Camera.main == null) return true;
+                PlanetTerrain t = PlanetTerrain.Instance;
+                CelestialBody body = FlightGlobals.ActiveVessel.mainBody;
+                if (t == null || t.Body != body || t.Stack == null || t.Collision == null) return true;
+                if (M_SetValues == null || M_SuggestedAlt == null) return true;
+
+                M_ResetError?.Invoke(__instance, new object[] { string.Empty });
+                Ray ray = Camera.main.ScreenPointToRay(Input.mousePosition);
+                if (!RaycastSurface(t, ray, out Vector3 worldHit)) return false;
+
+                double alt = (double)M_SuggestedAlt.Invoke(__instance, new object[] { FlightGlobals.ActiveVessel });
+                body.GetLatLonAlt(worldHit, out double lat, out double lon, out _);
+                M_BodyIndex?.Invoke(__instance, new object[] { body });
+                M_BodyText?.Invoke(__instance, null);
+                M_SetValues.Invoke(__instance, new object[] { lat, lon, alt });
                 return false;
             }
         }
