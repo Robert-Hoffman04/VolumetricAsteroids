@@ -1,12 +1,14 @@
 # Changelog
 
-## Unreleased (Volumetric Planets)
+## 0.0.5-alpha (2026-12-10)
 
 - Volumetric planets: rocky planets and moons with ported PQS mod stacks (stock, OPM, MPE, including `VertexHeightOblateAdvanced` and `VertexMitchellNetravaliHeightMap`) are replaced with diggable volumetric rock and full-resolution streamed colliders. Toggle with `planets = True/False` or per-body `planetBlacklist` in `Settings.cfg`.
+- Stock-matched unmodified terrain: unmodified planet surfaces interpolate on stock KSP's cube-face PQS vertex grid (`14 * 2^maxLevel` per face), matching stock terrain smoothness and geometry while keeping 1 m volumetric digging on top.
 - Digging on planets: drills and the RC-500 Bore Head dig shafts, caves, and side tunnels into replaced bodies, with colliders, height queries, and compact `.vad` dig files saved and reloaded alongside the save.
 - Overhang and cave support: vessels parked or flying inside dug caves and side tunnels stay underground across rails time warp, scene switches, and quicksave reloads instead of being snapped to the roof or destroyed by stock's 2D terrain checks.
 - Parallax Continued integration: per-piece Parallax terrain materials by altitude, adaptive stand-in scatter quads covering the full scatter range (with KSC masking), per-quad `blockMap` scatter and collider removal around dig sites, and direct clearing of collideable Parallax boulders in front of drills.
-- Performance and responsiveness: cross-request `LodCache` for undug planet nodes, capped gameplay listing parallelism, incremental frame-budgeted scatter quad building, worker-thread piece altitude bounds, 512-piece planet pool, `MinFloor`-scaled ocean update slack, and wider collider prefetch.
+- Oceans (stock and Scatterer): stock oceans animate waves and specularity via `PQSMod_OceanFX`; Scatterer FFT oceans, local atmospheric scattering, godrays, and caustics activate properly on replaced bodies (with `Scatterer/invisible` meshes skipped).
+- Performance and responsiveness: cross-request `LodCache` for undug planet nodes, thread-local stock-grid vertex cache, capped gameplay listing parallelism, incremental frame-budgeted scatter quad building, worker-thread piece altitude bounds, 512-piece planet pool, `MinFloor`-scaled ocean update slack, and wider collider prefetch.
 - Cheat menu "Set Position" middle-click in flight view now intersects replaced planet surfaces out to the horizon.
 - KSP Retooled (Unity 6 / PhysX 5): wakes sleeping rigidbodies when dug planet colliders swap.
 
