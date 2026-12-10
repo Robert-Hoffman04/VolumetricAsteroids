@@ -112,6 +112,9 @@ namespace VolumetricAsteroids
             if (b.Edits != t.Field.Edits && !t.Field.Edits.IsEmpty) { b.Edits = t.Field.Edits; b.Stale = true; }
         }
 
+        /// <summary>Whether the current save has any digs (loaded or on disk) for this body.</summary>
+        public static bool HasDigs(string body) => !string.IsNullOrEmpty(body) && Bodies.TryGetValue(body, out Body b) && (b.File != null || b.Edits != null && !b.Edits.IsEmpty);
+
         /// <summary>The replaced body this vessel is on, with ground that can be dug now.</summary>
         public static bool Ground(Vessel v, out PlanetTerrain t)
         {

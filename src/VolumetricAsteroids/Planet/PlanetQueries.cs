@@ -137,5 +137,76 @@ namespace VolumetricAsteroids
                 return false;
             }
         }
+
+        /// <summary>
+        /// Stock's Vessel.CheckGroundCollision() casts a ray from 500 m above the surface straight downward whenever a landed
+        /// vessel unpacks (exiting rails time warp, loading a quicksave, or returning from another scene). Under a dug overhang
+        /// or side tunnel that ray hits the cave roof and teleports the vessel up onto the surface. Skip the sky-down raycast
+        /// whenever the vessel sits beneath solid rock in a dug cavity, keeping its exact 3D underground position.
+        /// </summary>
+        [HarmonyPatch(typeof(Vessel), nameof(Vessel.CheckGroundCollision))]
+        public static class OverhangGroundCollisionPatch
+        {
+            public static bool Prefix(Vessel __instance, ref bool __result)
+            {
+                if (__instance == null || __instance.skipGroundPositioning || __instance.mainBody == null) return true;
+                PlanetTerrain t = PlanetTerrain.Instance;
+                if (t == null || t.Body != __instance.mainBody || t.Field == null || t.Field.Edits.IsEmpty || t.Stack == null || t.Collision == null) return true;
+                Double3 p = t.Collision.Local(__instance.vesselTransform.position);
+                double r = p.Length;
+                if (!(r > 0)) return true;
+                Double3 dir = p * (1.0 / r);
+                double roof = t.Stack.Height(dir);
+                if (r >= roof - 0.5) return true;
+                // Check whether solid rock exists overhead between the vessel and the original surface
+                bool overhang = false;
+                for (double d = r + 1.0; d <= roof - 0.25; d += 0.5)
+                    if (t.Field.Evaluate(dir * d) > 0) { overhang = true; break; }
+                if (!overhang) return true;
+                t.Collision.Ensure(p, t.Collision.NearRange);
+                Debug.Log("[VolumetricAsteroids] " + __instance.vesselName + " is under a dug overhang (" + (roof - r).ToString("F1") + " m below surface): keeping underground position on unpack");
+                __result = true;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Stock's Vessel.CheckKill() explodes any non-landed vessel whose altitude drops below terrainAltitude (the 2D PQS height).
+        /// Inside a dug cave or side tunnel, terrainAltitude is the rock roof overhead, so jumping, flying, or dropping off a ledge
+        /// inside a cave would instantly explode the vessel. Skip CheckKill whenever the vessel is in open dug air.
+        /// </summary>
+        [HarmonyPatch(typeof(Vessel), nameof(Vessel.CheckKill))]
+        public static class OverhangCheckKillPatch
+        {
+            public static bool Prefix(Vessel __instance)
+            {
+                if (__instance == null || __instance.LandedOrSplashed || __instance.packed || __instance.mainBody == null) return true;
+                PlanetTerrain t = PlanetTerrain.Instance;
+                if (t == null || t.Body != __instance.mainBody || t.Field == null || t.Field.Edits.IsEmpty || t.Collision == null) return true;
+                Double3 p = t.Collision.Local(__instance.vesselTransform.position);
+                double l = p.Length;
+                if (!(l > 0)) return true;
+                Double3 u = p * (1.0 / l);
+                // Open air in our volumetric field (inside a dug shaft, cave, or tunnel, including touching its floor): never a "crashed through terrain" kill
+                if (t.Field.Evaluate(p) <= 0 || t.Field.Evaluate(p + u * 1.5) <= 0) return false;
+                return true;
+            }
+        }
+
+        /// <summary>
+        /// Stock's Vessel.getCorrectedLandedAltitude() clamps a loaded landed vessel's altitude up to Math.Max(alt, pqsHeight)
+        /// during scene/quicksave load, before PlanetTerrain has even built the cave colliders. On a body with saved digs, preserve
+        /// the vessel's exact saved 3D altitude so vessels parked inside caves or side tunnels aren't snapped onto the roof.
+        /// </summary>
+        [HarmonyPatch(typeof(Vessel), "getCorrectedLandedAltitude")]
+        public static class OverhangLandedAltitudePatch
+        {
+            public static bool Prefix(double alt, CelestialBody body, ref double __result)
+            {
+                if (body == null || !Settings.Planets || !PlanetDigs.HasDigs(body.bodyName)) return true;
+                __result = alt;
+                return false;
+            }
+        }
     }
 }
