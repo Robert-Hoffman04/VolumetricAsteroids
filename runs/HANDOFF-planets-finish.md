@@ -64,3 +64,13 @@ missing, port PQSLandControl scatter (stock), then add a Parallax hook (feed Par
   yet the popup still shows: tests create a new game each run and CTB 2.1.10 has a per-game `showPopup` parameter. Not fixed
   (no decompiler: ilspycmd needs .NET, not installed on host or sandbox). Next: decompile OneTimePopup, or set CTB's showPopup=false
   in the devdriver's new-game parameters.
+
+## Ovok visual + CTB (agent 2026-12-09 ~19:40)
+- CTB popup FIXED (dev only): devdriver/PlanetTest.cs NoPopups() sets ClickThroughFix.CTB.showPopup=false on the new game
+  (log: "devdriver: ClickThroughFix.CTB.showPopup = false"); runs/20261209-191535-stock shots have no dialog. Other devdriver tests
+  that create games (PlanetExactTest, PlanetGroundTest, DevTest, PlaySave) don't call it yet.
+- Ovok: tried HeightRadius = max(R, Stack.Max) for GridStep (lead a). Run 20261209-191535-stock PASS 17/17 but the low shot looks
+  the same; reverted (not committed). KEY CLUE: in -low-tinted.png the grey jagged striated band is NOT tinted, while our pieces
+  should be, so that band is probably not our mesh (stock scaled-space / another body / PQS leftover seen from the low camera; the
+  pink smooth body at the bottom is also untinted). Next: log which renderers/bodies lie along the camera ray at the band (or hide
+  scaled space / other bodies for the shot) before touching LodMesher.

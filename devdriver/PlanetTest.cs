@@ -21,12 +21,31 @@ namespace VolumetricAsteroidsDev
 
         private static readonly HashSet<string> Stock = new HashSet<string> { "Sun", "Kerbin", "Mun", "Minmus", "Moho", "Eve", "Gilly", "Duna", "Ike", "Dres", "Jool", "Laythe", "Vall", "Tylo", "Bop", "Pol", "Eeloo" };
 
+        // dev only: switch off per-game first-run popups (ClickThroughBlocker's showPopup) so they don't cover the shots
+        private static void NoPopups(Game g)
+        {
+            const System.Reflection.BindingFlags F = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            foreach (var f in typeof(GameParameters).GetFields(F))
+            {
+                if (!(f.GetValue(g.Parameters) is System.Collections.IEnumerable list)) continue;
+                foreach (object o in list)
+                {
+                    object node = o;
+                    var vp = o?.GetType().GetProperty("Value"); if (vp != null && o.GetType().Name.StartsWith("KeyValuePair")) node = vp.GetValue(o, null);
+                    if (!(node is GameParameters.CustomParameterNode)) continue;
+                    var sf = node.GetType().GetField("showPopup", F);
+                    if (sf != null && sf.FieldType == typeof(bool)) { sf.SetValue(node, false); Debug.Log("[VolAsteroids] devdriver: " + node.GetType().FullName + ".showPopup = false"); }
+                }
+            }
+        }
+
         protected override IEnumerator Run()
         {
             yield return new WaitForSecondsRealtime(5);
             Game g = GamePersistence.CreateNewGame(Save, Game.Modes.SANDBOX, GameParameters.GetDefaultParameters(Game.Modes.SANDBOX,
                 GameParameters.Preset.Normal), "Squad/Flags/default", GameScenes.SPACECENTER, EditorFacility.VAB);
             HighLogic.CurrentGame = g; HighLogic.SaveFolder = Save;
+            NoPopups(g);
             g.Start();
             yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
             yield return new WaitForSecondsRealtime(5);
