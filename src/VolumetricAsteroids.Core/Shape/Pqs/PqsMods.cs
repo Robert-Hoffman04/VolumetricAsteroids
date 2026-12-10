@@ -996,3 +996,194 @@ namespace VolumetricAsteroids.Core.Pqs
         }
     }
 }
+
+namespace VolumetricAsteroids.Core.Pqs
+{
+    /// <summary>VertexMitchellNetravaliHeightMap (Niako, Kopernicus expansion): PQSMod_VertexHeightMap with a 4x4 Mitchell-Netravali
+    /// cubic filter over the map's pixels (x wraps, y clamps). Same arithmetic as the mod; its PX/PY scratch arrays are locals here.</summary>
+    public sealed class PqsMitchellHeightMap : PqsMod
+    {
+        private readonly PqsMap _map; private readonly double _deformity, _offset, _c;
+        private readonly double _n6BnC, _n32BnC2, _32BCn2, _6BC, _2B2C, _2BCn3, _n52Bn2C3, _n2BnC, _2BC, _6B, _n3B1;
+        /// <summary>Most negative weight mass one 1D pass can put on its four pixels (weights sum to 1).</summary>
+        private readonly double _neg;
+
+        public PqsMitchellHeightMap(PqsMap map, double deformity, double offset, double b, double c)
+        {
+            _map = map; _deformity = deformity; _offset = offset; _c = c; Name = "VertexMitchellNetravaliHeightMap";
+            _n6BnC = -1.0 / 6.0 * b - c; _n32BnC2 = -1.5 * b - c + 2.0; _32BCn2 = 0.0 - _n32BnC2; _6BC = 0.0 - _n6BnC;
+            _2B2C = 0.5 * b + 2.0 * c; _2BCn3 = 2.0 * b + c - 3.0; _n52Bn2C3 = -2.5 * b - 2.0 * c + 3.0;
+            _n2BnC = -0.5 * b - c; _2BC = 0.0 - _n2BnC; _6B = 1.0 / 6.0 * b; _n3B1 = -1.0 / 3.0 * b + 1.0;
+            // the weight of each pixel is a cubic in d: its lowest value on d in [0, 1] (a little past for rounding)
+            double[][] w =
+            {
+                new[] { _n6BnC, _2B2C, _n2BnC, _6B },
+                new[] { _n32BnC2, _2BCn3, 0.0, _n3B1 },
+                new[] { _32BCn2, _n52Bn2C3, _2BC, _6B },
+                new[] { _6BC, -c, 0.0, 0.0 },
+            };
+            double neg = 0;
+            foreach (double[] k in w) neg += Math.Max(0, -CubicMin(k[0], k[1], k[2], k[3], -1e-6, 1 + 1e-6));
+            _neg = neg * (1 + 1e-9) + 1e-12;
+            // most total |slope| of the four weights over d (each weight's slope is a quadratic)
+            double ds = 0;
+            foreach (double[] k in w)
+            {
+                Func<double, double> g = x => (3 * k[0] * x + 2 * k[1]) * x + k[2];
+                double m = Math.Max(Math.Abs(g(0)), Math.Abs(g(1)));
+                if (Math.Abs(k[0]) > 1e-15) { double x = -2 * k[1] / (6 * k[0]); if (x > 0 && x < 1) m = Math.Max(m, Math.Abs(g(x))); }
+                ds += m;
+            }
+            _slope = ds * (1 + 1e-9) + 1e-12;
+        }
+        private readonly double _slope;
+
+        private static double CubicMin(double a, double b, double c, double d, double lo, double hi)
+        {
+            Func<double, double> f = x => ((a * x + b) * x + c) * x + d;
+            double m = Math.Min(f(lo), f(hi));
+            // f' = 3a x^2 + 2b x + c
+            double qa = 3 * a, qb = 2 * b, qc = c;
+            if (Math.Abs(qa) < 1e-15) { if (Math.Abs(qb) > 1e-15) { double x = -qc / qb; if (x > lo && x < hi) m = Math.Min(m, f(x)); } }
+            else
+            {
+                double disc = qb * qb - 4 * qa * qc;
+                if (disc >= 0)
+                    foreach (double x in new[] { (-qb + Math.Sqrt(disc)) / (2 * qa), (-qb - Math.Sqrt(disc)) / (2 * qa) })
+                        if (x > lo && x < hi) m = Math.Min(m, f(x));
+            }
+            return m - 1e-12;
+        }
+
+        public override bool ChangesHeight => true;
+
+        private double Run(double p0, double p1, double p2, double p3, double d) =>
+            (_n6BnC * p0 + _n32BnC2 * p1 + _32BCn2 * p2 + _6BC * p3) * d * d * d + (_2B2C * p0 + _2BCn3 * p1 + _n52Bn2C3 * p2 - _c * p3) * d * d
+            + (_n2BnC * p0 + _2BC * p2) * d + _6B * p0 + _n3B1 * p1 + _6B * p2;
+
+        private static int ClampLoop(int value, int min, int max) { int n = max - min; return value >= min ? (value < max ? value : value - n) : value + n; }
+        private static int ClampI(int value, int min, int max) => value >= min ? (value < max ? value : max - 1) : min;
+
+        public double Interpolate(double u, double v)
+        {
+            int w = _map.Width, h = _map.Height;
+            int x = (int)Math.Floor(u * (double)w), y = (int)Math.Floor(v * (double)h);
+            double du = (u - (double)x / (double)w) * (double)w, dv = (v - (double)y / (double)h) * (double)h;
+            double y0 = 0, y1 = 0, y2 = 0, y3 = 0;
+            for (int i = -1; i < 3; i++)
+            {
+                int py = ClampI(y + i, 0, h);
+                double r = Run(_map.Pixel(ClampLoop(x - 1, 0, w), py), _map.Pixel(ClampLoop(x, 0, w), py), _map.Pixel(ClampLoop(x + 1, 0, w), py), _map.Pixel(ClampLoop(x + 2, 0, w), py), du);
+                if (i == -1) y0 = r; else if (i == 0) y1 = r; else if (i == 1) y2 = r; else y3 = r;
+            }
+            return Run(y0, y1, y2, y3, dv);
+        }
+
+        public override void Height(PqsVertex v) => v.Height += _offset + _deformity * Interpolate(v.U, v.V);
+
+        public override Interval Bound(PqsCone c, Interval h)
+        {
+            c.MapBox(out double u0, out double u1, out double v0, out double v1);
+            int w = _map.Width, hh = _map.Height;
+            Interval p;
+            if (!(u1 - u0 < 1) || !(v1 - v0 < 1)) p = _map.All();
+            else
+            {
+                v0 = Math.Max(0, v0); v1 = Math.Min(1, v1);
+                p = _map.PixelRange((int)Math.Floor(u0 * w) - 2, (int)Math.Floor(u1 * w) + 3, (int)Math.Floor(v0 * hh) - 2, (int)Math.Floor(v1 * hh) + 3);
+            }
+            // each pass keeps a weighted sum (weights summing to 1) within [lo - n W, hi + n W] for inputs of width W
+            double e = ((1 + 2 * _neg) * (1 + 2 * _neg) - 1) * 0.5 * (p.Hi - p.Lo);
+            Interval r = new Interval(p.Lo - e, p.Hi + e);
+            if (u1 - u0 < 1 && v1 - v0 < 1 && (u1 - u0) * w < 64 && (v1 - v0) * hh < 64)
+            {
+                // the filtered map is continuous with slope per pixel at most S * (pixel half-range) along u and S * (row-result
+                // half-range) along v, row results lying within r: from the box centre's value
+                double lu = _slope * 0.5 * (p.Hi - p.Lo) * (1 + 2 * _neg), lv = _slope * 0.5 * (r.Hi - r.Lo);
+                double ctr = Interpolate((u0 + u1) * 0.5, (v0 + v1) * 0.5);
+                double rad = lu * (u1 - u0) * w * 0.5 + lv * (v1 - v0) * hh * 0.5;
+                rad = rad * (1 + 1e-9) + 1e-9 * (Math.Abs(p.Lo) + Math.Abs(p.Hi) + 1);
+                r = new Interval(Math.Max(r.Lo, ctr - rad), Math.Min(r.Hi, ctr + rad));
+            }
+            return Add(h, Pad(new Interval(_offset + Math.Min(_deformity * r.Lo, _deformity * r.Hi), _offset + Math.Max(_deformity * r.Lo, _deformity * r.Hi))));
+        }
+    }
+
+    /// <summary>VertexHeightOblateAdvanced (Duckweed): radius * (deformity(u, v) - 1), the body stretched to an ellipsoid and/or a rotating
+    /// equipotential. Constants as the mod's PrecalculateValues leaves them. Contact binaries are not ported.</summary>
+    public sealed class PqsOblate : PqsMod
+    {
+        public enum Modes { PointEquipotential = 0, UniformEquipotential = 1, Blend = 2, CustomEllipsoid = 3 }
+        private readonly Modes _mode; private readonly double _radius, _crit, _aSqr, _bSqr, _cSqr;
+
+        public PqsOblate(int mode, double radius, double criticality, double aSqr, double bSqr, double cSqr)
+        {
+            if (mode < 0 || mode > 3) throw new NotSupportedException("oblate mode " + mode);
+            _mode = (Modes)mode; _radius = radius; _crit = criticality; _aSqr = aSqr; _bSqr = bSqr; _cSqr = cSqr; Name = "VertexHeightOblateAdvanced";
+        }
+        public override bool ChangesHeight => true;
+
+        private static double Point(double theta, double k)
+        {
+            if (theta <= 0.0 || theta >= Math.PI || k == 0.0) return 1.0;
+            double n = 3.0 * Math.Cos((Math.PI + Math.Acos(k * Math.Sin(theta))) / 3.0) / (k * Math.Sin(theta));
+            return n > 1.5 ? 1.5 : n < 1.0 ? 1.0 : double.IsNaN(n) ? 1.0 : n;
+        }
+
+        private double Ellipsoid(double phi, double theta) =>
+            1.0 / Math.Sqrt(Math.Pow(Math.Sin(theta), 2.0) * Math.Pow(Math.Cos(phi), 2.0) / _aSqr + Math.Pow(Math.Sin(theta), 2.0) * Math.Pow(Math.Sin(phi), 2.0) / _bSqr + Math.Pow(Math.Cos(theta), 2.0) / _cSqr);
+
+        public double Deformity(double u, double v)
+        {
+            double phi = Math.PI * 2.0 * u, theta = Math.PI * v;
+            switch (_mode)
+            {
+                case Modes.PointEquipotential: return Point(theta, _crit);
+                case Modes.Blend: return Point(theta, _crit) * Ellipsoid(phi, theta);
+                default: return Ellipsoid(phi, theta);
+            }
+        }
+
+        public override void Height(PqsVertex v) => v.Height += _radius * (Deformity(v.U, v.V) - 1.0);
+
+        /// <summary>cos over [x0, x1].</summary>
+        private static Interval Cos(double x0, double x1)
+        {
+            if (x1 - x0 >= 2 * Math.PI) return new Interval(-1, 1);
+            double a = Math.Cos(x0), b = Math.Cos(x1), lo = Math.Min(a, b), hi = Math.Max(a, b);
+            if (Math.Floor(x1 / (2 * Math.PI)) > Math.Floor(x0 / (2 * Math.PI)) || x0 % (2 * Math.PI) == 0) hi = 1;
+            if (Math.Floor((x1 - Math.PI) / (2 * Math.PI)) > Math.Floor((x0 - Math.PI) / (2 * Math.PI))) lo = -1;
+            return new Interval(lo, hi);
+        }
+        /// <summary>sin^2 over [x0, x1] as (1 - cos 2x) / 2.</summary>
+        private static Interval Sin2(double x0, double x1) { Interval c = Cos(2 * x0, 2 * x1); return new Interval((1 - c.Hi) * 0.5, (1 - c.Lo) * 0.5); }
+
+        public override Interval Bound(PqsCone c, Interval h)
+        {
+            c.MapBox(out double u0, out double u1, out double v0, out double v1);
+            v0 = Math.Max(0, v0); v1 = Math.Min(1, v1);
+            if (!(u1 - u0 < 1)) { u0 = 0; u1 = 1; }
+            double t0 = Math.PI * v0, t1 = Math.PI * v1;
+            Interval st2 = Sin2(t0, t1);
+            Interval def = new Interval(1, 1);
+            if (_mode != Modes.PointEquipotential)
+            {
+                // q = sin^2 t (cos^2 p / a^2 + sin^2 p / b^2) + (1 - sin^2 t) / c^2 = sin^2 t (A - 1/c^2) + 1/c^2
+                Interval cp2 = Sin2(Math.PI * 2 * u0 + Math.PI / 2, Math.PI * 2 * u1 + Math.PI / 2);
+                Interval A = Add(Scale(cp2, 1 / _aSqr - 1 / _bSqr), new Interval(1 / _bSqr, 1 / _bSqr));
+                Interval q = Add(Mul(st2, Add(A, new Interval(-1 / _cSqr, -1 / _cSqr))), new Interval(1 / _cSqr, 1 / _cSqr));
+                double qlo = Math.Max(q.Lo, Math.Min(1 / _aSqr, Math.Min(1 / _bSqr, 1 / _cSqr)) * (1 - 1e-12));
+                def = new Interval(1 / Math.Sqrt(Math.Max(q.Hi, qlo)), 1 / Math.Sqrt(qlo));
+            }
+            if (_mode == Modes.PointEquipotential || _mode == Modes.Blend)
+            {
+                // increasing in k sin(theta), between 1 and 1.5
+                double s0 = Math.Sqrt(Math.Max(0, st2.Lo)), s1 = Math.Sqrt(Math.Min(1, st2.Hi));
+                double p0 = s0 < 1e-6 ? 1.0 : Point(Math.Asin(s0), _crit), p1 = Point(Math.Asin(s1), _crit);
+                def = Mul(def, new Interval(Math.Max(1.0, p0 - 1e-9), Math.Min(1.5, p1 + 1e-9)));
+            }
+            Interval add = new Interval(_radius * (def.Lo - 1.0), _radius * (def.Hi - 1.0));
+            return Add(h, Pad(add));
+        }
+    }
+}

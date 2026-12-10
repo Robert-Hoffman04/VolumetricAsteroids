@@ -252,6 +252,38 @@ namespace VolumetricAsteroids.Core.Pqs
             return new Interval(lo, hi);
         }
 
+        /// <summary>MapSO.GetPixelFloat(int, int): one pixel by MapSO's index arithmetic.</summary>
+        public float Pixel(int x, int y, int channel = 0) => Px(x, y, channel);
+
+        /// <summary>Lowest and highest pixel over columns x0..x1 (wrapping) and rows y0..y1 (clamped to the map).</summary>
+        public Interval PixelRange(int x0, int x1, int y0, int y1, int channel = 0)
+        {
+            y0 = Math.Max(0, y0); y1 = Math.Min(Height - 1, y1);
+            if (x1 - x0 + 1 >= Width) { x0 = 0; x1 = Width - 1; }
+            float lo = float.MaxValue, hi = float.MinValue;
+            if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) <= 4096)
+            {
+                for (int y = y0; y <= y1; y++)
+                    for (int x = x0; x <= x1; x++)
+                    {
+                        float v = _px[(y * Width + ((x % Width) + Width) % Width) * Channels + channel];
+                        if (v < lo) lo = v;
+                        if (v > hi) hi = v;
+                    }
+                return new Interval(lo, hi);
+            }
+            int tx0 = (int)Math.Floor((double)x0 / Tile), tx1 = (int)Math.Floor((double)x1 / Tile);
+            if (tx1 - tx0 + 1 >= _tw) { tx0 = 0; tx1 = _tw - 1; }
+            for (int ty = y0 / Tile; ty <= y1 / Tile; ty++)
+                for (int tx = tx0; tx <= tx1; tx++)
+                {
+                    int t = ty * _tw + ((tx % _tw) + _tw) % _tw;
+                    if (_tmin[channel][t] < lo) lo = _tmin[channel][t];
+                    if (_tmax[channel][t] > hi) hi = _tmax[channel][t];
+                }
+            return new Interval(lo, hi);
+        }
+
         public Interval All(int channel = 0)
         {
             float lo = float.MaxValue, hi = float.MinValue;

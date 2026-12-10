@@ -168,6 +168,17 @@ namespace VolumetricAsteroids
             foreach (string method in new[] { "OnVertexBuildHeight", "OnVertexBuild" })
                 foreach (string p in Patched(t, method))
                     if (!KnownPatches.Contains(p)) throw new NotSupportedException(method + " patched by " + p);
+            if (t.FullName == "NiakoKerbalMods.NiakoKopernicus.PQSMod_VertexMitchellNetravaliHeightMap")
+            {
+                var a = (PQSMod_VertexHeightMap)m;
+                return new PqsMitchellHeightMap(HeightMap(a.heightMap), a.heightMapDeformity, a.heightMapOffset, F<double>(m, "B"), F<double>(m, "C"));
+            }
+            if (t.Name == "PQSMod_VertexHeightOblateAdvanced")
+            {
+                int mode = Convert.ToInt32(F<object>(m, "oblateMode"));
+                if (mode == 4) throw new NotSupportedException("ContactBinary");
+                return new PqsOblate(mode, F<double>(m, "radius"), F<double>(m, "criticality"), F<double>(m, "aSqr"), F<double>(m, "bSqr"), F<double>(m, "cSqr"));
+            }
             switch (m)
             {
                 case PQSMod_VertexSimplexHeightAbsolute a when t == typeof(PQSMod_VertexSimplexHeightAbsolute):
@@ -320,7 +331,19 @@ namespace VolumetricAsteroids
             var stack = new PqsStack(sphere, mods);
             // a bound far wider than the body (some mods' noise is only boundable very loosely) would make every node near the
             // body look like surface: keep the game's terrain until there is a usable bound
-            if (!(stack.Min > -sphere.Radius) || !(stack.Max < sphere.Radius * 4))
+            // the body's real extent from the ported heights themselves (a fixed multiple of the radius wrongly dropped small
+            // bodies whose map deformity is several radii, e.g. MPE's LintMikey and KiKi)
+            double sMin = double.MaxValue, sMax = double.MinValue;
+            const int N = 4096;
+            for (int i = 0; i < N; i++)
+            {
+                double y = 1 - 2 * (i + 0.5) / N, r = Math.Sqrt(Math.Max(0, 1 - y * y)), a = i * 2.399963229728653;
+                double hgt = stack.Height(new Double3(r * Math.Cos(a), y, r * Math.Sin(a)));
+                sMin = Math.Min(sMin, hgt); sMax = Math.Max(sMax, hgt);
+            }
+            double slack = Math.Max(sMax - sMin, sphere.Radius * 0.1);
+            bool tight = stack.Min > 0 && stack.Max - stack.Min < 3 * slack && stack.Max < sMax + 2 * slack;
+            if (!tight && (!(stack.Min > -sphere.Radius) || !(stack.Max < sphere.Radius * 4)))
             { why = "no usable height bound (" + stack.Min.ToString("G3") + " to " + stack.Max.ToString("G3") + " m)"; return null; }
             return stack;
         }

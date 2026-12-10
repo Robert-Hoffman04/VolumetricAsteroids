@@ -230,7 +230,7 @@ Requirement status (read from the code on `Volumetric-Planets` at b9096b9 and pa
 - Auto-detect by what a body is (star / no PQS / `hasSolidSurface` / size fit), never by name: **present**. A past FULLMODS run
   (`runs/20261204-191831-stock`) replaced all 42 stock + OPM + MPM rocky bodies and kept Sun, Jool, Sarnus, Urlum, Neidon.
 - Bodies with a PQS mod we have no port of are left to the game whole (`PlanetPort`); with-mod has two custom PQS mods
-  (VertexHeightOblateAdvanced, VertexMitchellNetravaliHeightMap): no body was dropped in the run above, so none of with-mod's bodies use them.
+  (VertexHeightOblateAdvanced, VertexMitchellNetravaliHeightMap): several with-mod bodies do use them (OuterParallax-OPM's OPMUpdates.cfg): Ovok uses VertexHeightOblateAdvanced (CustomEllipsoid a=1.45), and Slate, Tekto, Polta, Priax, Wal, Tal, Thatmo, Nissee, Plock and Karen use VertexMitchellNetravaliHeightMap. The run above predates that mod set. Both mods are now ported in Core (PqsOblate, PqsMitchellHeightMap; ContactBinary oblate mode left unported).
 - Terrain from ported PQS mods in Core, no sampling; stock sphere off; colliders full-res; PQSCity/PQSCity2 driven; height queries: **present**.
 - **Scatter: missing.** `PqsStack` sets `AllowScatter = false` and `PqsMods.cs` says "Scatter is not ported". With the sphere off,
   stock's `PQSLandControl` scatter (rocks, trees, boulders spawned per quad) never appears on replaced bodies. Needs a port of
