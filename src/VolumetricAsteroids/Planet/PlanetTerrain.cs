@@ -191,6 +191,7 @@ namespace VolumetricAsteroids
             Collision.CoarserOf = k => Surface != null && Surface.Level0.TryGetValue(k, out int m) ? m : 0;
             Surface.Swapped += () => { if (Collision != null) Collision.Remask(); };
             StartSites(pqs);
+            try { Scatter = PlanetScatter.For(pqs); } catch (Exception e) { Debug.LogException(e); }
             _link = pqs.GetComponentsInChildren<PQSMod_CelestialBodyTransform>(true).FirstOrDefault(m => m.sphere == pqs);
             Fade();
             Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": " + Stack.Mods.Count + " mods ported in " + PortMs.ToString("F0") + " ms, heights " + Stack.Min.ToString("F0") + " to "
@@ -221,6 +222,8 @@ namespace VolumetricAsteroids
         private void StartSites(PQS pqs)
         {
             _cities.Clear();
+            if (Scatter != null) Scatter.Clear();
+            Scatter = null;
             foreach (PQSSurfaceObject o in pqs.GetComponentsInChildren<PQSSurfaceObject>(true))
                 if ((o is PQSCity || o is PQSCity2) && o.sphere == pqs) _cities.Add(o);
             Target();
@@ -248,9 +251,12 @@ namespace VolumetricAsteroids
             Visible();
             Fade();
             if (_cities.Count > 0) UpdateSites();
+            if (Scatter != null && FlightGlobals.ActiveVessel != null) try { Scatter.Update(FlightGlobals.ActiveVessel.transform.position); } catch (Exception e) { Debug.LogException(e); Scatter = null; }
         }
 
         private PQSMod_CelestialBodyTransform _link;
+        /// <summary>Stock land-control scatter on the max-level quads around the vessel.</summary>
+        public PlanetScatter Scatter { get; private set; }
         private float _visLog;
 
         /// <summary>What a live sphere's UpdateQuads sets each frame and the scaled body's faders (stock ScaledSpaceFader, Kopernicus

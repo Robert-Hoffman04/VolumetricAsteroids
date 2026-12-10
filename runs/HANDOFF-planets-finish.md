@@ -74,3 +74,58 @@ missing, port PQSLandControl scatter (stock), then add a Parallax hook (feed Par
   should be, so that band is probably not our mesh (stock scaled-space / another body / PQS leftover seen from the low camera; the
   pink smooth body at the bottom is also untinted). Next: log which renderers/bodies lie along the camera ray at the band (or hide
   scaled space / other bodies for the shot) before touching LodMesher.
+
+## Ovok band probe (agent 2026-12-09 ~19:45, not fixed, nothing committed)
+- Added (uncommitted) devdriver/PlanetTest.cs BandProbe: in the low shot logs every non-ours Renderer whose bounds each camera's
+  viewport ray (4 points in the band) hits, then shots with groups disabled: -noscaled (layers 9/10), -nolocal (15/4), -noothers.
+- Run runs/20261209-192238-stock (FULLMODS Ovok, PASS 17/17). Hits: only GalaxyCube, scaledSpace/Ovok (Custom/ParallaxScaled,
+  Kopernicus, camera inside its bounds), Sarnus + atmosphere (the pink dome = Sarnus scaled, not ours), Scatterer/EVE helpers.
+  No local-space Renderer other than ours lies on the band rays.
+- BUT all three hide shots look identical to -tinted, including Sarnus still showing in -noscaled: disabling Renderer.enabled for
+  one frame did not take (Kopernicus/Parallax re-enable scaled renderers, or capture lag). So hiding is inconclusive.
+- Also odd: the probe cube at screen centre is magenta in the hide shots (tinted) but grey in -tinted: tint/hide timing is off by
+  frames. Next: hold each hide for ~10 frames + WaitForSecondsRealtime(1) before capture, hide via gameObject.SetActive(false)
+  / layer move; and consider non-Renderer draws (Graphics.DrawMesh*: Parallax Continued terrain/scatter, EVE) which this probe
+  cannot see -> run once with Parallax removed from the FULLMODS set to split ours vs Parallax.
+
+## Scaled-space handover (agent 2026-12-09 ~19:45, uncommitted)
+- Cause found: stock ScaledSpaceFader and Kopernicus SharedScaledSpaceFader decide whether to hide the scaled body from
+  `pqsController.visibleAltitude`. Only a live PQS updates that value (PQS.UpdateQuads: the higher of the target and secondary-target
+  altitudes, minus the radius). Our sphere is shut, so the value went stale and the scaled body stayed drawn. Fix (uncommitted):
+  PlanetTerrain.Visible() sets pqs.visibleAltitude and targetAltitude every frame from the vessel and camera, and logs the scaled
+  renderer's state every 5 s.
+- Run runs/20261209-193737-stock (FULLMODS Ovok Kerbin): 23/24 pass; the only FAIL is the known Kerbin scatter gap. Log shows
+  "scaled Ovok: visibleAltitude 5578 m, renderer off" (on only in the first sample); Kerbin's is off too.
+  Ovok-low-tinted/-oursonly: the grey band is GONE, but the frame now shows only stars, with Sarnus at the bottom and no Ovok ground.
+  Not committed because of that. Either the low camera looks away from Ovok (so the band was the scaled body beyond our pieces' reach),
+  or our pieces leave a hole that the scaled body used to cover. Ovok-high and Kerbin-low look right.
+- Next: log the low camera's angle to Ovok's centre and to its horizon (is Ovok in the view at all?). If it is, extend the coarse LOD
+  to cover the whole visible disc, as stock PQS covers out to the horizon.
+
+## Ovok low shot = camera inside the rock (agent 2026-12-09 ~19:50)
+- Not a coverage hole: LodTree.Select lists every surface node of the whole body (no horizon/distance cull), so our pieces cover
+  everything stock PQS would. Logged (uncommitted, devdriver/PlanetTest.cs Shots "shot camera"): run runs/20261209-194421-stock,
+  Ovok low camera is 31573.7 m from the centre where the surface is 31584.3 m: 10.6 m UNDER the ground (Ovok's slope is steep
+  relative to the radial up the FlightCamera pitches by). Backfaces cull, so only stars + Sarnus show; before the Visible() fix the
+  scaled Ovok drew there. Kerbin low camera is 11 m above ground (fine). Same run 23/24 (only Kerbin scatter FAIL).
+- Committed the Visible() scaled-space handover fix.
+- Next: stock FlightCamera keeps itself above terrain (it reads the PQS surface height / raycasts terrain). Find what it uses
+  (likely pqsController.GetSurfaceHeight or a layer-15 raycast) and make it see our surface, so the camera can't go under the
+  ground on Ovok; then rerun the Ovok low shot.
+
+## Done (Ovok camera under ground, 2026-12-09)
+- Cause: the dev test set camPitch 0.08 directly. Stock FlightCamera (UpdateCameraTransform) only keeps the camera minHeight above the
+  layer-15 ground straight below the pivot (SRF_* frames), so on a slope the camera sits inside the hill with any terrain. Our colliders
+  are found (log: "stock ground ray under pivot hits planet chunk", mode AUTO/SRF_NORTH). Test fix (devdriver/PlanetTest.cs Shots): lift
+  pitch until the camera is 3 m above our surface where it is. runs/20261209-195050-stock: camera 3.4 m above ground, Ovok low/high
+  shots show ground, no band; checks 17/17 (exit 1 = FULLMODS load-error check only). Low and high now both end at pitch 0.41 on Ovok.
+
+## Stock scatter (agent 2026-12-09 ~20:05)
+- DONE: src/VolumetricAsteroids/Planet/PlanetScatter.cs. Rebuilds the max-level PQ quads within 3 km of the vessel the way PQS
+  does (same names, plane maths, quadArea, verts) as inactive PQ objects, runs stock PQSLandControl's OnQuadPreBuild/OnVertexBuild
+  (after pqs.GetSurfaceHeight)/OnQuadBuilt, then fires onVisible/onUpdate. Stock places the scatter itself (same seed, density,
+  colliders). Quads leaving range fire onDestroy. Stock run runs/20261209-200049-stock: scatter check ok (39 quads, lowest points
+  match PQS: median 0.19 m). Remaining FAILs are unrelated: Sarnus/Urlum/Neidon absent in stock, plus the load error from KSPCF/KSPBurst.
+- Limits: leaves only at maxLevel inside 3 km (stock also scatters coarser leaves farther away); the 0.5 s refresh builds
+  synchronously. The KSC low shot shows little scatter (the KSC area is mostly grass).
+- Next: Parallax (FULLMODS). Ovok's ground renders flat untextured grey (runs/20261209-195050-stock), part of the Parallax-look work.
