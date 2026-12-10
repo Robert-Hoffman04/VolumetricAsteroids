@@ -129,3 +129,34 @@ missing, port PQSLandControl scatter (stock), then add a Parallax hook (feed Par
 - Limits: leaves only at maxLevel inside 3 km (stock also scatters coarser leaves farther away); the 0.5 s refresh builds
   synchronously. The KSC low shot shows little scatter (the KSC area is mostly grass).
 - Next: Parallax (FULLMODS). Ovok's ground renders flat untextured grey (runs/20261209-195050-stock), part of the Parallax-look work.
+
+## Parallax look (agent 2026-12-09 ~20:20, NOT committed, code left uncommitted)
+- Decompiled ParallaxContinued.dll (ilspycmd, read only). Terrain: PQSMod_Parallax.OnQuadBuilt -> TerrainShaderQuadData sets the quad's
+  MeshRenderer.sharedMaterial to ConfigLoader.parallaxTerrainBodies[name].parallaxMaterials.{parallaxLow..parallaxFull} chosen by
+  quad.meshVertMin/Max vs _LowMidBlend*/_MidHighBlend*, keyword PARALLAX_FULL etc; max-level quads near camera get JobifiedSubdivision
+  (reads mesh verts/normals/colors). Globals _PlanetOrigin/_TerrainShaderOffset/_PlanetRadius come from RuntimeOperations.Update;
+  _PlanetOpacity is read from pqs.surfaceMaterial. Bodies load via EventHandler.RequestLoad(name) on main-body change (async).
+  Scatter: Harmony prefix on PQ.SetVisible/SetInvisible + PQS.DestroyQuad call ScatterComponent.OnQuadVisibleBuilt(quad) ->
+  ScatterSystemQuadData(body, quad), which reads quad.mesh verts/normals/triangles, PQSMod_Parallax.quadPlanetUVs[quad] (u,v,allowScatter
+  per vert, filled by its OnVertexBuild+OnQuadBuilt), quad.plane/positionPlanePosition/quadRoot/quadScaleFactor, meshRenderer matrix,
+  quad.subdivision >= minimumSubdivisionLevel.
+- Change (uncommitted): AsteroidSurface.SetPlanetMaterial + PlanetTerrain.ParallaxLook (reflection; requests load; swaps our pieces to
+  parallaxFull with PARALLAX_FULL). Run runs/20261209-201359-stock: log "planet Kerbin/Ovok drawn with Parallax terrain material
+  Custom/Parallax(Clone)", checks 23/24 (known Kerbin scatter FAIL + load error). Ovok-low-oursonly: the FAR band is white Parallax-textured
+  with Parallax rocks, but the NEAR ground is still flat grey. Not verified as working, so not committed.
+- Next: (1) find why near pieces stay grey: likely Parallax shader inputs our mesh lacks (vertex colour alpha / uv layout, or the
+  near pieces are the ones whose Unshare/tint swaps material back) - log near piece sharedMaterial + mesh.colors, compare with a stock
+  Parallax quad (planets toggle off run). Also pick Low/Mid/High material per piece like DetermineMaterial instead of Full.
+  (2) Scatter: in PlanetScatter's stand-in quads also run PQSMod_Parallax.OnVertexBuild/OnQuadBuilt, give them meshRenderer + mesh,
+  then call ScatterComponent.OnQuadVisibleBuilt(quad) / OnQuadDestroyed on removal (reflection).
+
+## Parallax per-piece material (agent 2026-12-09 ~20:30, committed)
+- PlanetTerrain.ParallaxLook now picks per piece like TerrainShaderQuadData.DetermineMaterial (piece min/max altitude vs the body's
+  _LowMidBlend*/_MidHighBlend*, keyword per material) via AsteroidSurface.SetPlanetPicker/PickPlanet (Fill computes each piece's range).
+- runs/20261209-202300-stock (Kerbin Ovok Mun Duna, FULLMODS): Ovok near AND far ground now Parallax-textured (grey near patch gone;
+  it was inside Parallax's 30 m tessellation range, with the single Full material). 35/36 checks, only the known Kerbin scatter FAIL.
+  Kerbin KSC low shot: grass/KSC look plausible but no obvious Parallax detail in that shot - not confirmed.
+- Stock reference shot (planets off, same camera) NOT obtained: tried hiding ours and re-enabling stock PQ renderers under the pqs
+  transform in-place -> 0 stock quads found (our mod keeps none built). Needs a separate run with Settings.Planets=false and the same
+  camera script. Comparing Ovok relief against stock is still open.
+- Next: that reference run; Parallax scatter (step (2) above).

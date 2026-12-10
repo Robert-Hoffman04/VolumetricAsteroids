@@ -24,7 +24,7 @@ namespace VolumetricAsteroids
     /// </summary>
     public sealed class AsteroidSurface : MonoBehaviour
     {
-        private sealed class Piece { public GameObject Go; public Mesh Mesh; public MeshRenderer Renderer; public Material[] Materials; public int Fills; }
+        private sealed class Piece { public GameObject Go; public Mesh Mesh; public MeshRenderer Renderer; public Material[] Materials; public int Fills; public float Low, High; }
 
         // A mesh ready for Unity; made in the background.
         private sealed class Made
@@ -412,6 +412,27 @@ namespace VolumetricAsteroids
             return s;
         }
 
+        /// <summary>Picks each planet piece's materials from its lowest and highest distance from the body's centre (e.g. Parallax's
+        /// low/mid/high terrain materials); null keeps the body's own material.</summary>
+        public Func<float, float, Material[]> PickPlanet;
+
+        /// <summary>Sets <see cref="PickPlanet"/> and redraws every piece with it.</summary>
+        public void SetPlanetPicker(Func<float, float, Material[]> pick)
+        {
+            PickPlanet = pick;
+            foreach (Piece p in _shown.Values)
+            {
+                if (p == null || p.Materials == _both && _both != _outside) continue;
+                if (p.Low == float.MaxValue || p.Low == 0 && p.High == 0)
+                {
+                    Vector3[] v = p.Mesh.vertices; Vector3 o = p.Go.transform.localPosition; p.Low = float.MaxValue; p.High = float.MinValue;
+                    foreach (Vector3 x in v) { float h = (x + o).magnitude; if (h < p.Low) p.Low = h; if (h > p.High) p.High = h; }
+                }
+                Material[] mats = pick(p.Low, p.High) ?? _outside;
+                p.Renderer.sharedMaterials = mats; p.Materials = mats;
+            }
+        }
+
         /// <summary>About how many triangles the whole surface has at full detail: two per voxel face of a sphere that wide.</summary>
         public static double FullDetailTriangles(double extent, double voxel) => 8 * Math.PI * extent * extent / (voxel * voxel);
 
@@ -702,7 +723,11 @@ namespace VolumetricAsteroids
                 mesh.SetTriangles(m.Cut, 1, false);
             }
             mesh.SetTriangles(m.Triangles, 0, false);
-            Material[] materials = m.Cut != null ? _both : _outside;
+            float lo = float.MaxValue, hi = float.MinValue;
+            if (PickPlanet != null)
+                foreach (Vector3 v in m.Positions) { float h = (v + m.Origin).magnitude; if (h < lo) lo = h; if (h > hi) hi = h; }
+            p.Low = lo; p.High = hi;
+            Material[] materials = m.Cut != null ? _both : PickPlanet != null ? PickPlanet(lo, hi) ?? _outside : _outside;
             if (p.Materials != materials) { p.Renderer.sharedMaterials = materials; p.Materials = materials; }
             mesh.bounds = m.Bounds;
             mesh.UploadMeshData(false);

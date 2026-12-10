@@ -250,8 +250,86 @@ namespace VolumetricAsteroids
             if (Body == null) return;
             Visible();
             Fade();
+            ParallaxLook();
             if (_cities.Count > 0) UpdateSites();
             if (Scatter != null && FlightGlobals.ActiveVessel != null) try { Scatter.Update(FlightGlobals.ActiveVessel.transform.position); } catch (Exception e) { Debug.LogException(e); Scatter = null; }
+        }
+
+        private object _parallax;
+        private float _parallaxCheck;
+
+        /// <summary>Parallax Continued swaps each stock quad's material in PQSMod_Parallax.OnQuadBuilt (TerrainShaderQuadData) to one of
+        /// its per-body terrain materials, picked by the quad's lowest/highest vertex altitude against the body's _LowMidBlend*/
+        /// _MidHighBlend* heights (DetermineMaterial), each with its keyword. Our pieces aren't PQ quads, so we pick the same way per piece
+        /// once Parallax has loaded the body (it loads asynchronously on the dominant body change).</summary>
+        private void ParallaxLook()
+        {
+            if (Surface == null || Time.realtimeSinceStartup - _parallaxCheck < 1f) return;
+            _parallaxCheck = Time.realtimeSinceStartup;
+            object tb = ParallaxBody(Body.bodyName);
+            if (tb == null || tb == _parallax) return;
+            object mats = tb.GetType().GetField("parallaxMaterials")?.GetValue(tb);
+            Material Get(string f, string kw) { var m = mats?.GetType().GetField(f)?.GetValue(mats) as Material; if (m != null) m.EnableKeyword(kw); return m; }
+            Material full = Get("parallaxFull", "PARALLAX_FULL"), low = Get("parallaxLow", "PARALLAX_SINGLE_LOW"), mid = Get("parallaxMid", "PARALLAX_SINGLE_MID"),
+                high = Get("parallaxHigh", "PARALLAX_SINGLE_HIGH"), lowMid = Get("parallaxLowMid", "PARALLAX_DOUBLE_LOWMID"), midHigh = Get("parallaxMidHigh", "PARALLAX_DOUBLE_MIDHIGH");
+            if (full == null) { PlxLog(Body.bodyName, "loaded but parallaxFull null"); return; }
+            object props = tb.GetType().GetField("terrainShaderProperties")?.GetValue(tb);
+            var floats = props?.GetType().GetField("shaderFloats")?.GetValue(props) as IDictionary;
+            float F(string k) => floats != null && floats.Contains(k) ? (float)floats[k] : 0f;
+            float lms = F("_LowMidBlendStart"), lme = F("_LowMidBlendEnd"), mhs = F("_MidHighBlendStart"), mhe = F("_MidHighBlendEnd");
+            float r = (float)Body.Radius;
+            Material[] A(Material m) => m != null ? new[] { m } : new[] { full };
+            Material[] aFull = A(full), aLow = A(low), aMid = A(mid), aHigh = A(high), aLowMid = A(lowMid), aMidHigh = A(midHigh);
+            _parallax = tb;
+            // TerrainShaderQuadData.DetermineMaterial, on altitudes above the body's radius
+            Surface.SetPlanetPicker((lo, hi) =>
+            {
+                float min = lo - r, max = hi - r;
+                if (min < lme && max > mhs) return aFull;
+                if (min > mhe) return aHigh;
+                if (min > lme && max < mhs) return aMid;
+                if (max < lms) return aLow;
+                if (min < lme && max > lms) return aLowMid;
+                if (min < mhe && max > mhs) return aMidHigh;
+                return aFull;
+            });
+            Debug.Log("[VolumetricAsteroids] planet " + Body.bodyName + " drawn with Parallax terrain materials (" + full.shader.name + "), blends " + lms + "/" + lme + "/" + mhs + "/" + mhe
+                + ", tessellation range " + (full.HasProperty("_MaxTessellationRange") ? full.GetFloat("_MaxTessellationRange").ToString() : "-"));
+        }
+
+        private static System.Reflection.FieldInfo _plxBodies;
+        private static bool _plxLooked;
+
+        private static float _plxLog;
+        private static void PlxLog(string body, string why)
+        {
+            if (Time.realtimeSinceStartup - _plxLog < 10f) return;
+            _plxLog = Time.realtimeSinceStartup;
+            Debug.Log("[VolumetricAsteroids] Parallax look for " + body + ": " + why);
+        }
+
+        private static object ParallaxBody(string body)
+        {
+            if (!_plxLooked)
+            {
+                _plxLooked = true;
+                Type t = AssemblyLoader.loadedAssemblies.Select(a => a.assembly.GetType("Parallax.ConfigLoader", false)).FirstOrDefault(x => x != null);
+                _plxBodies = t != null ? t.GetField("parallaxTerrainBodies", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static) : null;
+            }
+            if (_plxBodies == null) { PlxLog(body, "no Parallax.ConfigLoader"); return null; }
+            var all = _plxBodies.GetValue(null) as IDictionary;
+            if (all == null || !all.Contains(body)) { PlxLog(body, "not a Parallax terrain body"); return null; }
+            object tb = all[body];
+            var loaded = tb.GetType().GetProperty("Loaded");
+            if (loaded != null && !(bool)loaded.GetValue(tb, null))
+            {
+                // Parallax's EventHandler loads the current main body; ask it too in case it hasn't (same call it makes)
+                PlxLog(body, "not loaded yet, requesting");
+                try { _plxBodies.DeclaringType.Assembly.GetType("Parallax.EventHandler")?.GetMethod("RequestLoad")?.Invoke(null, new object[] { body, "VolumetricAsteroids" }); }
+                catch (Exception e) { Debug.LogException(e); }
+                return null;
+            }
+            return tb;
         }
 
         private PQSMod_CelestialBodyTransform _link;
