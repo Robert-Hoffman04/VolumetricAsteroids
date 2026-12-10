@@ -173,6 +173,7 @@ namespace VolumetricAsteroids
             Stack = PlanetSphere.Stack(pqs, out string unported);
             PortMs = PlanetSphere.PortMs.TryGetValue(pqs, out double ms) ? ms : 0;
             if (Stack == null) { Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " keeps its terrain: " + unported); return false; }
+            Stack.StockGridCells = pqs.maxLevel > 0 ? Math.Max(1, PQS.cacheSideVertCount - 1) * (1 << Math.Min(pqs.maxLevel, 16)) : 0;
             PlanetSphere.Shut(pqs);
             Body = b;
             PlanetQueries.Register(pqs, Stack);

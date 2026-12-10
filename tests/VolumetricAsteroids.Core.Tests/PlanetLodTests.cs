@@ -126,4 +126,53 @@ public class PlanetLodTests
         var u3 = new HashSet<LodKey>(new LodTree(f, s.Max + 2, 2.5, new[] { eye2 }).Select());
         Assert.True(c3.SetEquals(u3));
     }
+
+    [Fact]
+    public void StockGridMatchesCornersIsEdgeContinuousAndBounded()
+    {
+        PqsStack s = Stack();
+        s.StockGridCells = 28; // 14 * 2^1
+
+        // 1. Exact match at grid vertices
+        for (int ix = 0; ix <= 28; ix += 7)
+            for (int iy = 0; iy <= 28; iy += 7)
+            {
+                double u = -1.0 + 2.0 * ix / 28, v = -1.0 + 2.0 * iy / 28;
+                Double3 d = new Double3(1.0, u, v).Normalized;
+                Assert.True(Math.Abs(s.Height(d) - s.RawHeight(d)) < 1e-9);
+            }
+
+        // 2. Watertight continuity across cube-face edges (+X/+Y, +X/-Y, +X/+Z, +Y/+Z)
+        Double3[] edges =
+        {
+            new Double3(1, 1, 0.37),
+            new Double3(1, -1, -0.42),
+            new Double3(1, 0.61, 1),
+            new Double3(-0.23, 1, 1),
+        };
+        foreach (Double3 e in edges)
+        {
+            Double3 a = new Double3(e.X + 1e-7, e.Y - 1e-7, e.Z).Normalized;
+            Double3 b = new Double3(e.X - 1e-7, e.Y + 1e-7, e.Z).Normalized;
+            Assert.True(Math.Abs(s.Height(a) - s.Height(b)) < 1e-3);
+        }
+
+        // 3. Cone bound encloses stock-grid Height everywhere inside the cone
+        var rng = new Random(42);
+        for (int i = 0; i < 40; i++)
+        {
+            Double3 ax = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1).Normalized;
+            double ang = 0.02 + rng.NextDouble() * 0.1;
+            Interval iv = s.Bound(new PqsCone(ax, ang));
+            Double3 e1 = Double3.Cross(ax, Math.Abs(ax.X) < 0.6 ? new Double3(1, 0, 0) : new Double3(0, 1, 0)).Normalized;
+            Double3 e2 = Double3.Cross(ax, e1);
+            for (int k = 0; k < 25; k++)
+            {
+                double t = rng.NextDouble() * ang * 0.99, phi = rng.NextDouble() * Math.PI * 2;
+                Double3 p = (ax * Math.Cos(t) + (e1 * Math.Cos(phi) + e2 * Math.Sin(phi)) * Math.Sin(t)).Normalized;
+                double h = s.Height(p);
+                Assert.True(h >= iv.Lo - 1e-9 && h <= iv.Hi + 1e-9, $"h={h} outside [{iv.Lo}, {iv.Hi}]");
+            }
+        }
+    }
 }

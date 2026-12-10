@@ -10,6 +10,8 @@ namespace VolumetricAsteroids.Core.Pqs
     public sealed class PqsStack
     {
         public const int Channels = 8;
+        private static int _nextId;
+        private readonly int _id = System.Threading.Interlocked.Increment(ref _nextId);
         private readonly PqsMod[] _mods;
         private readonly PqsMod[] _heightMods, _paintMods, _heightOnly;
         private readonly int _slots;
@@ -17,8 +19,21 @@ namespace VolumetricAsteroids.Core.Pqs
         public IReadOnlyList<PqsMod> Mods => _mods;
         public double Min { get; }
         public double Max { get; }
+        /// <summary>When positive, <see cref="Height"/> and <see cref="Densities"/> bilinearly interpolate heights sampled on stock
+        /// KSP's cube-face PQS vertex grid (N = 14 * 2^maxLevel intervals per cube face), so unmodified terrain matches stock KSP's
+        /// exact mesh smoothness without exposing sub-quad-spacing noise/decal bumps.</summary>
+        public int StockGridCells { get; set; }
 
         [ThreadStatic] private static PqsVertex _vertex;
+        [ThreadStatic] private static StockCache _stockCache;
+
+        private sealed class StockCache
+        {
+            public const int Mask = 4095;
+            public int StackId, Cells;
+            public readonly ulong[] Keys = new ulong[Mask + 1];
+            public readonly double[] Vals = new double[Mask + 1];
+        }
 
         public PqsStack(PqsSphere sphere, IList<PqsMod> mods)
         {
@@ -91,10 +106,95 @@ namespace VolumetricAsteroids.Core.Pqs
             v.U = lon / Math.PI * 0.5;
         }
 
+        /// <summary>Exact continuous PQS mod stack height along a direction (without stock-grid interpolation).</summary>
+        public double RawHeight(Double3 d)
+        {
+            PqsVertex v = Vertex();
+            Start(v, d);
+            for (int i = 0; i < _heightOnly.Length; i++) _heightOnly[i].HeightOnly(v);
+            return v.Height;
+        }
+
+        private double StockCorner(StockCache cache, PqsVertex v, int face, int ix, int iy, int n)
+        {
+            ulong key = ((ulong)(uint)(face + 1) << 48) | ((ulong)(uint)ix << 24) | (ulong)(uint)iy;
+            int slot = (int)((key * 0x9E3779B97F4A7C15UL) >> 52) & StockCache.Mask;
+            if (cache.Keys[slot] == key) return cache.Vals[slot];
+            double cu = -1.0 + 2.0 * ix / n, cv = -1.0 + 2.0 * iy / n;
+            Double3 dir;
+            switch (face)
+            {
+                case 0: dir = new Double3(1.0, cu, cv); break;
+                case 1: dir = new Double3(-1.0, cu, cv); break;
+                case 2: dir = new Double3(cu, 1.0, cv); break;
+                case 3: dir = new Double3(cu, -1.0, cv); break;
+                case 4: dir = new Double3(cu, cv, 1.0); break;
+                default: dir = new Double3(cu, cv, -1.0); break;
+            }
+            Start(v, dir);
+            PqsMod[] mods = _heightOnly;
+            for (int i = 0; i < mods.Length; i++) mods[i].HeightOnly(v);
+            double h = v.Height;
+            cache.Keys[slot] = key;
+            cache.Vals[slot] = h;
+            return h;
+        }
+
+        private StockCache GetStockCache(int n)
+        {
+            StockCache c = _stockCache ?? (_stockCache = new StockCache());
+            if (c.StackId != _id || c.Cells != n)
+            {
+                Array.Clear(c.Keys, 0, c.Keys.Length);
+                c.StackId = _id;
+                c.Cells = n;
+            }
+            return c;
+        }
+
+        private double StockGridHeight(StockCache cache, PqsVertex v, double x, double y, double z, int n)
+        {
+            double ax = Math.Abs(x), ay = Math.Abs(y), az = Math.Abs(z);
+            int face;
+            double u, w;
+            if (ax >= ay && ax >= az)
+            {
+                if (ax == 0.0) return Sphere.Radius;
+                face = x >= 0.0 ? 0 : 1;
+                u = y / ax; w = z / ax;
+            }
+            else if (ay >= az)
+            {
+                face = y >= 0.0 ? 2 : 3;
+                u = x / ay; w = z / ay;
+            }
+            else
+            {
+                face = z >= 0.0 ? 4 : 5;
+                u = x / az; w = y / az;
+            }
+            double gx = (u + 1.0) * 0.5 * n;
+            double gy = (w + 1.0) * 0.5 * n;
+            if (gx < 0.0) gx = 0.0; else if (gx > n) gx = n;
+            if (gy < 0.0) gy = 0.0; else if (gy > n) gy = n;
+            int ix = (int)gx; if (ix >= n) ix = n - 1;
+            int iy = (int)gy; if (iy >= n) iy = n - 1;
+            double fx = gx - ix, fy = gy - iy;
+            double h00 = StockCorner(cache, v, face, ix, iy, n);
+            double h10 = StockCorner(cache, v, face, ix + 1, iy, n);
+            double h01 = StockCorner(cache, v, face, ix, iy + 1, n);
+            double h11 = StockCorner(cache, v, face, ix + 1, iy + 1, n);
+            double h0 = h00 + (h10 - h00) * fx;
+            double h1 = h01 + (h11 - h01) * fx;
+            return h0 + (h1 - h0) * fy;
+        }
+
         /// <summary>Surface distance from the centre along a direction (need not be unit).</summary>
         public double Height(Double3 d)
         {
             PqsVertex v = Vertex();
+            int n = StockGridCells;
+            if (n > 0) return StockGridHeight(GetStockCache(n), v, d.X, d.Y, d.Z, n);
             Start(v, d);
             // mods that only paint (or keep what they found for painting) cannot change a later mod's height
             for (int i = 0; i < _heightOnly.Length; i++) _heightOnly[i].HeightOnly(v);
@@ -106,6 +206,18 @@ namespace VolumetricAsteroids.Core.Pqs
         public void Densities(SampleBlock b)
         {
             PqsVertex v = Vertex();
+            int n = StockGridCells;
+            if (n > 0)
+            {
+                StockCache cache = GetStockCache(n);
+                for (int i = 0; i < b.Count; i++)
+                {
+                    double x = b.X[i], y = b.Y[i], z = b.Z[i];
+                    double s = StockGridHeight(cache, v, x, y, z, n) - Math.Sqrt(x * x + y * y + z * z);
+                    if (s > b.D[i]) b.D[i] = s;
+                }
+                return;
+            }
             PqsMod[] mods = _heightOnly;
             for (int i = 0; i < b.Count; i++)
             {
@@ -150,6 +262,8 @@ namespace VolumetricAsteroids.Core.Pqs
         /// <summary>Lowest and highest height over a cone of directions.</summary>
         public Interval Bound(PqsCone c)
         {
+            int n = StockGridCells;
+            if (n > 0) c = new PqsCone(c.Dir, Math.Min(Math.PI, c.Angle + 2.83 / n));
             var h = new Interval(Sphere.Radius, Sphere.Radius);
             for (int i = 0; i < _mods.Length; i++) if (_mods[i].ChangesHeight) h = _mods[i].Bound(c, h);
             return h;
