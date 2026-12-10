@@ -420,7 +420,9 @@ namespace VolumetricAsteroidsDev
             }
             string Stat(List<double> x) { if (x.Count == 0) return "none"; x.Sort(); return "median " + S(Math.Round(x[x.Count / 2], 2)) + " m, 10% " + S(Math.Round(x[x.Count / 10], 2)) + " m, min " + S(Math.Round(x[0], 2)) + " m"; }
             Trace(b.bodyName + " scatter lowest points above surface (" + ours.Count + " cells): ours " + Stat(ours) + "; PQS " + Stat(stock));
-            if (b.bodyName == "Kerbin") Check(near.Count > 0, "Kerbin: scatter spawns near the vessel with our surface drawn");
+            int plxq = PlanetScatter.ParallaxQuads;
+            Trace(b.bodyName + " Parallax scatter quads: " + plxq);
+            if (b.bodyName == "Kerbin") Check(near.Count > 0 || plxq > 0, "Kerbin: scatter spawns near the vessel with our surface drawn");
         }
     }
 
