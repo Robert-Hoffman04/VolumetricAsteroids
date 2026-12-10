@@ -533,7 +533,7 @@ namespace VolumetricAsteroids
         private bool IsDugAt(Double3 dir, double h)
         {
             if (_field == null || _field.Edits.IsEmpty) return false;
-            return _field.Evaluate(dir * (h - 0.75)) <= 0 || _field.Evaluate(dir * (h - 2.0)) <= 0;
+            return _field.Evaluate(dir * (h - 0.15)) <= 0 || _field.Evaluate(dir * (h - 1.0)) <= 0 || _field.Evaluate(dir * (h - 2.5)) <= 0;
         }
 
         /// <summary>
@@ -559,6 +559,28 @@ namespace VolumetricAsteroids
                     if (d > maxDist) maxDist = d;
                 }
             double maskRadius = Math.Min(Math.Max(16.0, maxDist + 8.0), reach * 1.5);
+            double r = _pqs.radius;
+
+            // Coarse 16x16 pass to centre the blockMap on the actual dug surface rather than the 16 m chunk centres
+            Quaternion rot0 = Quaternion.FromToRotation(new Vector3((float)centerDir.X, (float)centerDir.Y, (float)centerDir.Z), Vector3.up);
+            Quaternion invRot0 = Quaternion.Inverse(rot0);
+            var dugSum = new Double3(0, 0, 0);
+            int dugHits = 0;
+            for (int py = 0; py < 16; py++)
+            {
+                double tz = (((py + 0.5) / 16.0) * 2.0 - 1.0) * maskRadius / r;
+                for (int px = 0; px < 16; px++)
+                {
+                    double tx = (((px + 0.5) / 16.0) * 2.0 - 1.0) * maskRadius / r;
+                    double ty = Math.Sqrt(Math.Max(0.0, 1.0 - tx * tx - tz * tz));
+                    Vector3 d3 = (invRot0 * new Vector3((float)tx, (float)ty, (float)tz)).normalized;
+                    var dir = new Double3(d3.x, d3.y, d3.z);
+                    double h = _stack != null ? _stack.Height(dir) : _pqs.GetSurfaceHeight(new Vector3d(dir.X, dir.Y, dir.Z));
+                    if (IsDugAt(dir, h)) { dugSum = dugSum + dir; dugHits++; }
+                }
+            }
+            if (dugHits > 0) centerDir = dugSum.Normalized;
+
             Quaternion rot = Quaternion.FromToRotation(new Vector3((float)centerDir.X, (float)centerDir.Y, (float)centerDir.Z), Vector3.up);
             Quaternion invRot = Quaternion.Inverse(rot);
 
@@ -573,7 +595,6 @@ namespace VolumetricAsteroids
             const int Res = 64;
             var dugGrid = new bool[Res * Res];
             var existingBlocked = new bool[Res * Res];
-            double r = _pqs.radius;
             bool anyDug = false;
             bool canReadExisting = existingTex != null && existingTex.isReadable && existingRad > 0;
             for (int py = 0; py < Res; py++)
@@ -602,9 +623,9 @@ namespace VolumetricAsteroids
             }
             if (!anyDug) return;
 
-            // Dilate dug pixels by ~2.5 m so large boulders/slabs whose centres sit just outside the hole rim don't overhang into it
+            // Dilate dug pixels by ~4.5 m so large boulders/slabs whose pivots sit outside the hole rim don't overhang into it
             double pixelSize = 2.0 * maskRadius / Res;
-            int dilate = Math.Max(1, Math.Min(4, (int)Math.Ceiling(2.5 / Math.Max(0.1, pixelSize))));
+            int dilate = Math.Max(1, Math.Min(8, (int)Math.Ceiling(4.5 / Math.Max(0.1, pixelSize))));
             int d2 = dilate * dilate;
             var pixels = new Color32[Res * Res];
             int blockedCount = 0;
