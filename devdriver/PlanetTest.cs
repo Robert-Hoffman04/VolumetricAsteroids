@@ -208,9 +208,32 @@ namespace VolumetricAsteroidsDev
             {
                 cam.camPitch = pitch; cam.camHdg = 0.6f;
                 yield return new WaitForSecondsRealtime(2);
+                // Stock FlightCamera only keeps the camera minHeight above the layer-15 ground straight below the pivot (and only in
+                // SRF_* frames), so on a slope the camera itself can sit in the hill, stock terrain or ours. Aim like a player: lift
+                // the pitch until the camera is a few metres above our surface where it actually is.
+                {
+                    Transform pt0 = t.Surface.transform.parent;
+                    bool hit = Physics.Raycast(FlightGlobals.ActiveVessel.transform.position + (Vector3)FlightGlobals.upAxis * 40, -(Vector3)FlightGlobals.upAxis, out RaycastHit rh, 80, 1 << 15, QueryTriggerInteraction.Ignore);
+                    Trace(name + " camera mode " + cam.mode + " FoR " + cam.FoRMode + " pitch " + cam.camPitch.ToString("F3") + "; stock ground ray under pivot " + (hit ? "hits " + rh.collider.name : "misses"));
+                    for (int k = 0; k < 40; k++)
+                    {
+                        Vector3 cl0 = pt0.InverseTransformPoint(cam.mainCamera.transform.position); var c0d = new Double3(cl0.x, cl0.y, cl0.z);
+                        if (c0d.Length > t.Stack.Height(c0d.Normalized) + 3) break;
+                        cam.camPitch += 0.03f; yield return new WaitForSecondsRealtime(0.25f);
+                    }
+                    Trace(name + " camera pitch after keeping above our ground " + cam.camPitch.ToString("F3"));
+                }
                 yield return Until(() => !t.Surface.Busy, 60, "surface settles");
                 yield return new WaitForSecondsRealtime(1);
                 string tag = KSPUtil.ApplicationRootPath + "volasteroids-planet-" + name + "-" + (pitch > 0.2f ? "high" : "low");
+                {
+                    Transform pt = t.Surface.transform.parent; Camera c0 = FlightCamera.fetch.mainCamera;
+                    Vector3 cl = pt.InverseTransformPoint(c0.transform.position), vl = pt.InverseTransformPoint(FlightGlobals.ActiveVessel.transform.position);
+                    var cd = new Double3(cl.x, cl.y, cl.z); double cr = cd.Length; var vd = new Double3(vl.x, vl.y, vl.z);
+                    Trace(name + " shot camera " + (pitch > 0.2f ? "high" : "low") + ": " + cr.ToString("F1") + " m from centre, surface there " + t.Stack.Height(cd.Normalized).ToString("F1")
+                        + " m; vessel " + vd.Length.ToString("F1") + " m, surface there " + t.Stack.Height(vd.Normalized).ToString("F1") + " m; view angle to centre "
+                        + Vector3.Angle(c0.transform.forward, pt.position - c0.transform.position).ToString("F1") + " deg, near " + c0.nearClipPlane + " far " + c0.farClipPlane);
+                }
                 ScreenCapture.CaptureScreenshot(tag + "-oursonly.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
                 // ours in one flat colour: anything else on the ground is not ours
                 var pieces = t.Surface.GetComponentsInChildren<MeshRenderer>().ToList();
@@ -218,10 +241,49 @@ namespace VolumetricAsteroidsDev
                 foreach (var r in pieces) r.sharedMaterials = r.sharedMaterials.Select(_ => tint).ToArray();
                 yield return null;
                 ScreenCapture.CaptureScreenshot(tag + "-tinted.png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(0.5f);
+                if (pitch < 0.2f) yield return BandProbe(t, tag);
                 for (int i = 0; i < pieces.Count; i++) if (pieces[i] != null) pieces[i].sharedMaterials = was[i];
             }
             UnityEngine.Object.Destroy(tint);
             GameEvents.onShowUI.Fire();
+        }
+
+        /// <summary>Which renderers lie along camera rays into the low shot's lower band, and shots with candidate groups hidden.</summary>
+        private IEnumerator BandProbe(PlanetTerrain t, string tag)
+        {
+            var ours = new HashSet<Renderer>(t.Surface.GetComponentsInChildren<Renderer>(true));
+            var all = UnityEngine.Object.FindObjectsOfType<Renderer>().Where(r => r.enabled && r.gameObject.activeInHierarchy && !ours.Contains(r)).ToList();
+            foreach (Camera c in Camera.allCameras)
+            {
+                foreach (var vp in new[] { new Vector3(0.5f, 0.15f, 0), new Vector3(0.2f, 0.12f, 0), new Vector3(0.85f, 0.1f, 0), new Vector3(0.5f, 0.05f, 0) })
+                {
+                    Ray ray = c.ViewportPointToRay(vp);
+                    foreach (var r in all)
+                    {
+                        if ((c.cullingMask & (1 << r.gameObject.layer)) == 0) continue;
+                        if (!r.bounds.IntersectRay(ray, out float d)) continue;
+                        string path = r.name; for (Transform p = r.transform.parent; p != null; p = p.parent) path = p.name + "/" + path;
+                        var m = r.sharedMaterial;
+                        string owners = string.Join(",", r.GetComponents<Component>().Concat(r.GetComponentsInParent<MonoBehaviour>(true).Cast<Component>()).Select(x => x?.GetType().Assembly.GetName().Name).Distinct().ToArray());
+                        Trace("band hit cam " + c.name + " vp " + vp.ToString("F2") + " d " + S(Math.Round(d)) + " " + r.GetType().Name + " " + path + " layer " + r.gameObject.layer
+                            + " mat " + (m != null ? m.name + "/" + m.shader.name : "null") + " owners " + owners);
+                    }
+                }
+            }
+            // hide groups one at a time
+            var groups = new List<KeyValuePair<string, List<Renderer>>>
+            {
+                new KeyValuePair<string, List<Renderer>>("noscaled", all.Where(r => r.gameObject.layer == 10 || r.gameObject.layer == 9).ToList()),
+                new KeyValuePair<string, List<Renderer>>("nolocal", all.Where(r => r.gameObject.layer == 15 || r.gameObject.layer == 4).ToList()),
+                new KeyValuePair<string, List<Renderer>>("noothers", all.Where(r => r.gameObject.layer != 10 && r.gameObject.layer != 9 && r.gameObject.layer != 15 && r.gameObject.layer != 4 && r.gameObject.layer != 0).ToList()),
+            };
+            foreach (var g in groups)
+            {
+                foreach (var r in g.Value) r.enabled = false;
+                yield return null;
+                ScreenCapture.CaptureScreenshot(tag + "-" + g.Key + ".png"); yield return null; yield return null; yield return new WaitForSecondsRealtime(0.5f);
+                foreach (var r in g.Value) if (r != null) r.enabled = true;
+            }
         }
 
         /// <summary>Stock's scatter near the vessel: still made, and where its objects' lowest points sit against our surface and PQS's.</summary>
