@@ -160,3 +160,140 @@ missing, port PQSLandControl scatter (stock), then add a Parallax hook (feed Par
   transform in-place -> 0 stock quads found (our mod keeps none built). Needs a separate run with Settings.Planets=false and the same
   camera script. Comparing Ovok relief against stock is still open.
 - Next: that reference run; Parallax scatter (step (2) above).
+
+## Stock reference run (agent 2026-12-09 ~20:35, dev test change uncommitted)
+- devdriver/PlanetTest.cs: dev-only mode when Settings.Planets is false: Visit skips our surface checks and StockShots takes
+  `-stockpqs.png` from the same vessel spot/camera (pitch lifted above pqs.GetSurfaceHeight + 3 m). Run with deploy Settings.cfg
+  planets=False (restored to True after): runs/20261209-202918-stock (14/14 checks; exit 1 = known FULLMODS load-error line).
+- Side-by-side vs 202300: runs/20261209-202918-stock/compare-{Ovok,Mun,Duna}.png (left stock, right ours, top high, bottom low).
+- Findings: (1) biggest gap on all three: Parallax scatter (rocks/slabs/boulders) missing in ours -> step (2) of the Parallax plan.
+  (2) Ovok: ours is greyer/darker and smoother; stock is bright white with crisp tessellated (displaced) relief up close -> Parallax
+  tessellation/displacement not active on our pieces (JobifiedSubdivision/vertex inputs) and likely lighting/colour input (vertex colour
+  or _PlanetOpacity/normals). Large-scale shape matches (same horizon line). (3) Duna/Mun: ours horizon bulges (convex dome) vs stock
+  flat-ish horizon line, and Duna shows white stock-scatter rocks on our horizon; near-ground fine relief is flat in ours.
+
+## Parallax shader inputs (agent 2026-12-09 ~20:45, NOT committed, reverted)
+- Decompile (ilspycmd of ParallaxContinued.dll, kept in scratchpad plx/): the terrain shader's per-quad inputs are only: the material
+  (DetermineMaterial pick + keywords), mesh pos/normal/COLOR (JobifiedSubdivision layout: pos, normal, color float4 - no uv/tangent),
+  and globals _PlanetOrigin/_TerrainShaderOffset/_PlanetRadius/_PlanetOpacity from RuntimeOperations.Update (already set for the
+  current main body, so ours get them). PQSMod_Parallax.OnVertexBuild only fills quadPlanetUVs (u,v,allowScatter) for scatter, not
+  the shader. TerrainShaderQuadData.Initialize also enables EMISSION (body.emissive), ADVANCED_BLENDING, AMBIENT_OCCLUSION
+  (parallaxGlobalSettings.terrainGlobalSettings) on the material, and for maxLevel quads within one quad width of the camera swaps
+  the mesh for a JobifiedSubdivision mesh (subdivisionLevel, default 1, radius 100) = the extra close-range density stock has.
+- Tried: enabling those keywords on our materials (patch in scratchpad plx-keywords.patch). Run runs/20261209-203718-stock 29/29,
+  log "keywords ADVANCED_BLENDING AMBIENT_OCCLUSION INFLUENCE_MAPPING PARALLAX_FULL". compare-{Ovok,Mun,Duna}.png there: Ovok shows a
+  big flat grey stepped patch with orange edges in front of the camera (worse), still greyer than stock -> reverted, not committed.
+  Note: in this run Parallax/stock rocks appear on the horizon in ours too.
+- Next: (1) find what the grey stepped patch is (pieces near camera, likely Parallax's 30 m tessellation range pieces again, or the
+  shader variant with AO/ADVANCED_BLENDING missing an input) - log near-piece material + keywords. (2) brightness: compare our
+  vertex colours (PlanetPaint, stack channels 0-3) with a stock Ovok quad's mesh.colors in a planets-off run; Parallax uses COLOR.
+  (3) relief: subdivide our pieces within one max-level quad width of the camera like JobifiedSubdivision.
+
+## Parallax vertex colour (agent 2026-12-09 ~21:00, nothing committed, probe reverted)
+- Decompile: Parallax never writes vertex colour itself; its shader reads the stock PQS vertColor (StructureGroundTerrain.GetTerrainColor
+  rebuilds it by running the mods' OnVertexBuildHeight/OnVertexBuild). So "same as stock" = the mod stack's vertColor.
+- Dev probe (patch: scratchpad colour-probe.patch) logged our PqsStack colour vs the stock mods' vertColor (with lat/lon/u/v set like
+  PQS) at 4 spots near the vessel, FULLMODS Ovok Mun Duna (both runs passed 29/29):
+  Ovok ours == stock exactly (0.785,0.783,0.774,a 0.696). Duna RGB exact, alpha 0.115 vs 0.120. Mun RGB exact, ALPHA 0.525 vs 1.000.
+  -> vertex colour is NOT why Ovok is greyer/smoother; the grey stepped patch with keywords on is not a colour-input problem either.
+  Mun alpha mismatch is real (some mod's alpha, probably a blend/height-colour mod's alpha handling, differs in our port) - fix in the port.
+  (probe skips OnMeshBuild/OnQuadBuilt hooks; a mod setting alpha there would also show as this mismatch.)
+- Not done: keyword reapply (no colour fix to justify it), close-range JobifiedSubdivision port. No comparison shots made this round.
+- Next: (1) Mun alpha: find which ported mod's alpha diverges (PaintSteps per mod vs stock per-mod vertColor). (2) Ovok grey/smooth:
+  remaining candidates are geometry density (JobifiedSubdivision, level 1 radius 100 on maxLevel quads) and normals (Parallax
+  displaces along the mesh normal; check our normals vs PQS's); log near-piece material keywords for the stepped patch.
+
+## Mun alpha + normals triage (agent 2026-12-09 ~21:15, nothing committed, no KSP run)
+- Mun alpha 0.525 vs probe "stock" 1.000 is a PROBE ARTEFACT, not a port bug. Mun has PQSMod_VertexColorMap@999999999 and
+  PQSMod_AltitudeAlpha@999999999 (same order). Stock PQS.SetupMods sorts with List.Sort (unstable) and keeps that array in PQS.mods;
+  PlanetStack.Mods reads that field, so our stack runs VertexColorMap then AltitudeAlpha (alpha = AltitudeAlpha's 0.525) exactly like
+  the stock runtime. The probe used a stable OrderBy over GetComponentsInChildren -> AltitudeAlpha first, then VertexColorMap overwrote
+  the whole colour (a=1). Stock decompiles (ilspycmd needs DOTNET_ROOT=~/.dotnet DOTNET_ROLL_FORWARD=Major; out in scratchpad ac/)
+  confirm both mods match our port. If a hard oracle is wanted: log a stock Mun quad's mesh.colors alpha in a planets-off run.
+- Normals: ours = central-difference density gradient, step h = VoxelSize/2 (Core/Lod/LodMesher.cs ~line 335-349). PQS = quad-grid
+  normals at its vertex spacing. Not compared in game yet (budget). Next: in a run, log at 4 spots our mesh normal vs PQS's
+  (finite difference of pqs.GetSurfaceHeight at the max-level quad vertex spacing) and the voxel size there; if ours are smoother
+  (h larger than PQS spacing) shrink h / use the surface-height grid difference for planet pieces.
+- Subdivision (Parallax JobifiedSubdivision, level 1, radius 100) not started.
+
+## Normals vs PQS spacing (agent 2026-12-09 ~21:30, nothing committed, no KSP run)
+- Hypothesis "our normals are smoother than PQS" is REFUTED by spacing alone. Planet pieces never use the Project() gradient
+  (Height != null -> radial projection, normals untouched); their normals come from Cell(): density gradient over the cell corners,
+  i.e. spacing = level voxel = Planets.Voxel(1 m) * 2^level, density = RadialGrid height grid at GridStep(level) (1-2 cells).
+  PQS max-level vertex spacing (maxLevel 9 from the log, ~14 segments per quad edge, face edge ~pi*R/2):
+  Mun ~44 m, Duna ~70 m, Ovok (R~26 km) ~6 m. Ours near camera (levels 0-3) = 1-8 m: equal or FINER than PQS. Ours only gets
+  coarser than PQS beyond level ~5-6 (far field), irrelevant to close-up smoothness. So no normal change was made (it would only
+  sharpen/alter something that already out-resolves stock).
+- Same arithmetic says Parallax JobifiedSubdivision (level 1 on max-level quads -> ~22 m Mun, ~3 m Ovok) adds less density than our
+  near pieces already have, so porting it is unlikely to fix the look; not started.
+- Remaining candidates for Ovok grey/smooth: Parallax tessellation/displacement depending on something other than density
+  (e.g. per-quad material properties set in TerrainShaderQuadData: _MaxTessellation/_TessellationEdgeLength/_PlanetOpacity, or the
+  material instance per quad with distance-based props), or lighting (our normals in which space? check mesh normals are object-space
+  of the piece transform, same as PQS quads). Suggest: dump one stock Ovok quad's material float/vector props vs ours in a run.
+
+## Renderer-state diff (agent 2026-12-09 ~21:20, dev dump committed, no fix)
+- devdriver/PlanetTest.cs DumpNearest: at the low shot logs the nearest ground renderer (planets off: nearest PQ under pqs; on: nearest
+  piece) - layer/shadow/probe flags, transform, mesh layout, normal.radial, colours, MaterialPropertyBlock, every shader property, keywords.
+- Runs (FULLMODS, `planets Ovok`, both PASS): off = runs/20261209-211046-stock (210533 dumped a scatter rock - ignore), on =
+  runs/20261209-211438-stock. Dumps: runs/20261209-211438-stock/dump-{stock,ours}.txt.
+- Diff: material Custom/Parallax(Clone), all 33 shader props + textures IDENTICAL; globals identical; layer 15, shadows on/receive
+  identical. Differences: (1) keywords stock [ADVANCED_BLENDING AMBIENT_OCCLUSION INFLUENCE_MAPPING PARALLAX_SINGLE_MID] vs ours
+  [INFLUENCE_MAPPING PARALLAX_SINGLE_MID] (already tried at 20:37 -> grey stepped patch; not retried). (2) reflectionProbeUsage stock
+  BlendProbesAndSkybox vs ours BlendProbes (env-map term, _EnvironmentMapFactor 0.15 -> could darken ours slightly). (3) stock quad
+  normals exactly radial (normal.radial mean=min=1.0000 over 225 verts) vs ours 0.936 on a slope piece - BUT the stock pick was a quad
+  843 m from the camera (Parallax's near subdivided meshes likely have no PQ component so the filter skipped them): normals NOT conclusive.
+  (4) colour stream UNorm8 (ours) vs Float32 (stock), values equal. (5) ours has a property block holding only our NoBatch float.
+- Next: set reflectionProbeUsage = BlendProbesAndSkybox on planet pieces (cheap, ours to supply) + compare; widen the stock filter to
+  any MeshRenderer with the Parallax material under pqs (incl. subdivision children) to get the true near-quad normals.
+
+## Float colours + keywords + probe usage (agent 2026-12-09 ~21:35, NOT committed, reverted)
+- Tried all three together: Paint -> float Color, mesh.colors (layout now Color:Float32x4 like stock), Parallax keywords
+  (patch plx-keywords: ADVANCED_BLENDING AMBIENT_OCCLUSION per global settings, EMISSION if emissive), reflectionProbeUsage
+  BlendProbesAndSkybox on planet pieces. Patch: scratchpad plx-float-keywords-probe.patch.
+- NOTE: build.sh alone does NOT update the instance; tools/deploy.sh is required (first run 212055 used old DLLs - ignore it).
+- Run runs/20261209-212701-stock (FULLMODS planets Ovok Mun Duna) PASS 29/29, log keywords on all three bodies:
+  ADVANCED_BLENDING AMBIENT_OCCLUSION INFLUENCE_MAPPING PARALLAX_FULL (no EMISSION; none emissive).
+- Side-by-sides runs/20261209-212701-stock/sbs-{Ovok,Mun,Duna}-low.png (stock 202918 left, ours oursonly right):
+  Ovok: near field a flat GREY patch with a lit gradient (artefact back); Mun: near ground darker, blocky/pixel-stepped with a
+  hard edge to the lighter far band; Duna: OK-ish, flat. => 8-bit colour quantisation hypothesis REFUTED (float colours, still stepped).
+- The patch covers the near pieces only (far band normal) -> suspect ADVANCED_BLENDING/AO need an input our near pieces lack or
+  differ in: e.g. TexCoord/tangent semantics, or a per-quad property Parallax sets in TerrainShaderQuadData for near quads.
+  Next: dump a near piece with keywords on vs stock's NEAR quad (widen stock filter) and diff uv/uv1/tangent ranges.
+
+## Near-piece dump, widened stock filter (agent 2026-12-09 ~21:50, nothing committed; keyword patch applied for the runs then reverted)
+- Decompile (scratchpad plx/): JobifiedSubdivision REPLACES the PQ's own sharedMesh (same GameObject, same shared material
+  body.parallaxMaterials.*, keywords set on that shared material); subdivided mesh carries only position/normal/colour (no uv/tangent).
+  Material choice = DetermineMaterial by quad.meshVertMin/Max vs blend heights.
+- DumpNearest (devdriver/PlanetTest.cs, uncommitted change) now: stock = any renderer with a Custom/Parallax (non-scatter) material under a PQS;
+  logs local vertex range, parent, uv0-3 ranges, tangents, colour alpha.
+- Off run runs/20261209-213533-stock (PASS): nearest Parallax renderer is still PQ "Zn3301000" 843 m away, keywords
+  ADVANCED_BLENDING AMBIENT_OCCLUSION INFLUENCE_MAPPING PARALLAX_SINGLE_MID; uv0 = planet-relative x,y, uv1.x = z, uv1.y = 1.000 everywhere,
+  normals exactly radial (so stock vertNormals likely zero at OnQuadBuilt -> 1 - dot = 1).
+- On run runs/20261209-214148-stock (PASS, keywords patch on): **nearest piece (dist 0, parent VolumetricPlanetSurface) is drawn with
+  material NewMunLocalSpace, shader "Terrain/PQS/PQS Main - Extras", NO Parallax material** -> the grey flat near patch is our near pieces
+  falling back to the stock PQS material, not a Parallax keyword/input issue. Also our uv1.y = 0.064 (1 - cos slope, matches stock's
+  formula) vs stock's effective 1.0.
+- Next: find why the near (finest) pieces keep the PQS fallback material in PlanetTerrain (material assignment per piece/LOD level,
+  timing before Parallax materials load, or a separate near-piece path); then reapply plx-float-keywords-probe.patch and redo sbs shots.
+  Secondary: try uv2.y = 1 like stock actually renders.
+
+## Cut-piece material fix tried (agent 2026-12-09 ~21:55, NOT committed, left applied in working tree)
+- Found: AsteroidSurface.Build picked `m.Cut != null ? _both : PickPlanet(...)`; for planets _both == _outside (stock PQS material),
+  so every piece with a cut submesh kept NewMunLocalSpace. Changed to `m.Cut != null && _both != _outside ? _both : ...`;
+  plx-float-keywords-probe.patch also applied (uncommitted).
+- FULLMODS run runs/20261209-214855-stock PASS 29/29, but sbs-{Ovok,Mun,Duna}.png (stock left, ours right) still show the flat
+  grey/dark near patch (Ovok worst: whole near ground flat dark grey). Probe still reports NewMunLocalSpace on Ovok's near piece.
+  So cut pieces were not (or not the only) cause. Next: log per-piece material in Build for the nearest piece; check whether near
+  pieces are drawn by another AsteroidSurface instance (e.g. ground/collider patch, PlanetGroundTest path, ocean) not given SetPlanetPicker,
+  or whether ParallaxLook's `tb == _parallax` early-out skips a re-created Surface after a swap.
+- DUMP confirms the nearest Ovok piece has sub 1 (no cut) and still NewMunLocalSpace -> the picker never reached it: suspect pieces built/reused while PickPlanet==null and never revisited (SetPlanetPicker iterates only _shown), or a pooled piece reset at line ~746 (sharedMaterials=_outside) with p.Materials left equal to the picked array so the 'p.Materials != materials' check skips reassigning. That last one looks most likely: NewPiece/reset sets Renderer but not p.Materials.
+
+## Near-piece material path FOUND + fixed (agent 2026-12-09 ~22:15, committed)
+- Instrumented run runs/20261209-215654-stock: the first pieces were filled while PickPlanet was null (log "picker False"); SetPlanetPicker
+  then ran with shown 0 (the set was still pending in a Request), so those pieces were swapped in later with _outside (NewMunLocalSpace)
+  and Low/High never computed. Probe confirmed the dumped renderer is our piece (path .../VolumetricPlanetSurface/piece, in _shown).
+- Fix: Fill always computes Low/High on planets; Swap re-picks any planet piece still on _outside once the picker exists; PlanetTerrain
+  resets _parallax on teardown; RenewPiece copies float colours/uv2-4/tangents; probe usage BlendProbesAndSkybox; keywords patch kept.
+- Run runs/20261209-220327-stock (FULLMODS planets Ovok Mun Duna) PASS 29/29; nearest piece on all three = Custom/Parallax.
+  Ovok/Mun oursonly shots textured like stock, no grey patch (Ovok slightly greyer than stock's whiter snow). Core test
+  PlanetTests.NoiseNearHolds fails (pre-existing, Core untouched) so build ran with tests skipped.

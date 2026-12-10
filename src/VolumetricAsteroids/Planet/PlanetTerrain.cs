@@ -65,7 +65,7 @@ namespace VolumetricAsteroids
             _sphereUv = !_relative;
         }
 
-        public override void Paint(Double3 p, Vector3 n, out Color32 color, out Vector2 uv, out Vector2 uv2, out Vector2 uv3, out Vector2 uv4, out Vector4 tangent)
+        public override void Paint(Double3 p, Vector3 n, out Color color, out Vector2 uv, out Vector2 uv2, out Vector2 uv3, out Vector2 uv4, out Vector4 tangent)
         {
             float[] c = _buffer ?? (_buffer = new float[PqsStack.Channels]);
             _stack.Sample(p, c);
@@ -269,7 +269,21 @@ namespace VolumetricAsteroids
             object tb = ParallaxBody(Body.bodyName);
             if (tb == null || tb == _parallax) return;
             object mats = tb.GetType().GetField("parallaxMaterials")?.GetValue(tb);
-            Material Get(string f, string kw) { var m = mats?.GetType().GetField(f)?.GetValue(mats) as Material; if (m != null) m.EnableKeyword(kw); return m; }
+            // TerrainShaderQuadData.Initialize also enables these per quad material; no stock quad is built on a replaced body to do it
+            object gs = null;
+            try { object g = tb.GetType().Assembly.GetType("Parallax.ConfigLoader")?.GetField("parallaxGlobalSettings")?.GetValue(null); gs = g?.GetType().GetField("terrainGlobalSettings")?.GetValue(g); } catch { }
+            bool GB(string f) { try { return gs?.GetType().GetField(f)?.GetValue(gs) is bool b && b; } catch { return false; } }
+            bool emissive = tb.GetType().GetField("emissive")?.GetValue(tb) is bool e && e, adv = GB("advancedTextureBlending"), ao = GB("ambientOcclusion");
+            Material Get(string f, string kw)
+            {
+                var m = mats?.GetType().GetField(f)?.GetValue(mats) as Material;
+                if (m == null) return null;
+                m.EnableKeyword(kw);
+                if (emissive) m.EnableKeyword("EMISSION");
+                if (adv) m.EnableKeyword("ADVANCED_BLENDING");
+                if (ao) m.EnableKeyword("AMBIENT_OCCLUSION");
+                return m;
+            }
             Material full = Get("parallaxFull", "PARALLAX_FULL"), low = Get("parallaxLow", "PARALLAX_SINGLE_LOW"), mid = Get("parallaxMid", "PARALLAX_SINGLE_MID"),
                 high = Get("parallaxHigh", "PARALLAX_SINGLE_HIGH"), lowMid = Get("parallaxLowMid", "PARALLAX_DOUBLE_LOWMID"), midHigh = Get("parallaxMidHigh", "PARALLAX_DOUBLE_MIDHIGH");
             if (full == null) { PlxLog(Body.bodyName, "loaded but parallaxFull null"); return; }
@@ -294,7 +308,7 @@ namespace VolumetricAsteroids
                 return aFull;
             });
             Debug.Log("[VolumetricAsteroids] planet " + Body.bodyName + " drawn with Parallax terrain materials (" + full.shader.name + "), blends " + lms + "/" + lme + "/" + mhs + "/" + mhe
-                + ", tessellation range " + (full.HasProperty("_MaxTessellationRange") ? full.GetFloat("_MaxTessellationRange").ToString() : "-"));
+                + ", keywords " + string.Join(" ", full.shaderKeywords) + ", tessellation range " + (full.HasProperty("_MaxTessellationRange") ? full.GetFloat("_MaxTessellationRange").ToString() : "-"));
         }
 
         private static System.Reflection.FieldInfo _plxBodies;
@@ -391,7 +405,7 @@ namespace VolumetricAsteroids
             if (Ocean != null) { Ocean.Stop(); Destroy(Ocean.gameObject); }
             Ocean = null; OceanSphere = null;
             if (Collision != null) Destroy(Collision.gameObject);
-            Surface = null; Field = null; Stack = null; Body = null; Collision = null;
+            Surface = null; Field = null; Stack = null; Body = null; Collision = null; _parallax = null; // a new surface needs the picker again
         }
 
         private void OnDestroy()

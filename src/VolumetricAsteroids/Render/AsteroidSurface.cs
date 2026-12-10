@@ -14,7 +14,7 @@ namespace VolumetricAsteroids
     public abstract class SurfacePaint
     {
         /// <param name="position">The vertex in the parent's frame.</param>
-        public abstract void Paint(Double3 position, Vector3 normal, out Color32 color, out Vector2 uv, out Vector2 uv2, out Vector2 uv3, out Vector2 uv4, out Vector4 tangent);
+        public abstract void Paint(Double3 position, Vector3 normal, out Color color, out Vector2 uv, out Vector2 uv2, out Vector2 uv3, out Vector2 uv4, out Vector4 tangent);
     }
 
     /// <summary>
@@ -33,6 +33,7 @@ namespace VolumetricAsteroids
             public Vector3[] Positions, Normals;
             public Vector2[] Uv;
             public Color32[] Colors;
+            public Color[] FColors; // only with Paint: float colours like PQS quads (Parallax reads them as data)
             public int[] Triangles, Cut;
             public Vector4[] Tangents; // only with Cut or Paint
             public Vector2[] Uv2, Uv3, Uv4; // only with Paint
@@ -211,8 +212,12 @@ namespace VolumetricAsteroids
             {
                 Mesh old = p.Mesh;
                 var m = new Mesh { name = old.name };
-                m.vertices = old.vertices; m.normals = old.normals; m.uv = old.uv; m.colors32 = old.colors32;
-                if (old.subMeshCount > 1) m.tangents = old.tangents;
+                m.vertices = old.vertices; m.normals = old.normals; m.uv = old.uv;
+                if (old.HasVertexAttribute(VertexAttribute.Color) && old.GetVertexAttributeFormat(VertexAttribute.Color) == VertexAttributeFormat.Float32) m.colors = old.colors; else m.colors32 = old.colors32;
+                if (old.HasVertexAttribute(VertexAttribute.TexCoord1)) m.uv2 = old.uv2;
+                if (old.HasVertexAttribute(VertexAttribute.TexCoord2)) m.uv3 = old.uv3;
+                if (old.HasVertexAttribute(VertexAttribute.TexCoord3)) m.uv4 = old.uv4;
+                if (old.HasVertexAttribute(VertexAttribute.Tangent)) m.tangents = old.tangents;
                 m.subMeshCount = old.subMeshCount;
                 for (int i = 0; i < old.subMeshCount; i++) m.SetTriangles(old.GetTriangles(i), i, false);
                 m.bounds = old.bounds;
@@ -409,12 +414,25 @@ namespace VolumetricAsteroids
             s._block = new MaterialPropertyBlock();
             s._block.SetFloat(NoBatch, 1);
             s._both = s._outside;
+            s._planet = true;
             return s;
         }
 
         /// <summary>Picks each planet piece's materials from its lowest and highest distance from the body's centre (e.g. Parallax's
         /// low/mid/high terrain materials); null keeps the body's own material.</summary>
         public Func<float, float, Material[]> PickPlanet;
+        private bool _planet;
+
+        /// <summary>For the probe: what this surface knows about a renderer.</summary>
+        public string Describe(Renderer r)
+        {
+            string where = "none";
+            Piece f = null;
+            foreach (Piece p in _shown.Values) if (p != null && p.Renderer == r) { where = "shown"; f = p; }
+            if (f == null) foreach (Piece p in _pool) if (p.Renderer == r) { where = "pool"; f = p; }
+            return "surface#" + GetInstanceID() + " in " + where + ", piece materials " + (f?.Materials == null ? "null" : f.Materials[0].name) + ", picker " + (PickPlanet != null)
+                + ", fills " + (f != null ? f.Fills : 0) + ", low/high " + (f != null ? f.Low + "/" + f.High : "-");
+        }
 
         /// <summary>Sets <see cref="PickPlanet"/> and redraws every piece with it.</summary>
         public void SetPlanetPicker(Func<float, float, Material[]> pick)
@@ -430,6 +448,7 @@ namespace VolumetricAsteroids
                 }
                 Material[] mats = pick(p.Low, p.High) ?? _outside;
                 p.Renderer.sharedMaterials = mats; p.Materials = mats;
+                p.Renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox;
             }
         }
 
@@ -647,7 +666,7 @@ namespace VolumetricAsteroids
             var r = new Made { Key = m.Key, Positions = new Vector3[total], Normals = new Vector3[total], Uv = new Vector2[total], Colors = new Color32[total], Triangles = outside.ToArray() };
             if (cut.Count > 0 || paint != null) r.Tangents = new Vector4[total];
             if (cut.Count > 0) r.Cut = cut.ToArray();
-            if (paint != null) { r.Uv2 = new Vector2[total]; r.Uv3 = new Vector2[total]; r.Uv4 = new Vector2[total]; }
+            if (paint != null) { r.FColors = new Color[total]; r.Uv2 = new Vector2[total]; r.Uv3 = new Vector2[total]; r.Uv4 = new Vector2[total]; }
             var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
             Vector3 hi = -lo;
             float s = 1 / RockMaterial.CutPeriod;
@@ -661,7 +680,7 @@ namespace VolumetricAsteroids
                 float height = m.Open[v] < 0.99f ? Mathf.Max(m.Uv[2 * v + 1], RockMaterial.TintLow) : m.Uv[2 * v + 1];
                 if (i < n && paint != null)
                 {
-                    paint.Paint(m.Origin + new Double3(p.x, p.y, p.z), r.Normals[i], out r.Colors[i], out r.Uv[i], out r.Uv2[i], out r.Uv3[i], out r.Uv4[i], out r.Tangents[i]);
+                    paint.Paint(m.Origin + new Double3(p.x, p.y, p.z), r.Normals[i], out r.FColors[i], out r.Uv[i], out r.Uv2[i], out r.Uv3[i], out r.Uv4[i], out r.Tangents[i]);
                 }
                 else if (i < n)
                 {
@@ -714,7 +733,8 @@ namespace VolumetricAsteroids
             Mesh mesh = p.Mesh;
             // Not Clear(): it keeps the channels, and a reused mesh's left-over tangents, all zero, make stock's shader draw black.
             mesh.Clear(false);
-            mesh.vertices = m.Positions; mesh.normals = m.Normals; mesh.uv = m.Uv; mesh.colors32 = m.Colors;
+            mesh.vertices = m.Positions; mesh.normals = m.Normals; mesh.uv = m.Uv;
+            if (m.FColors != null) mesh.colors = m.FColors; else mesh.colors32 = m.Colors;
             if (m.Uv2 != null) { mesh.uv2 = m.Uv2; mesh.uv3 = m.Uv3; mesh.uv4 = m.Uv4; mesh.tangents = m.Tangents; }
             if (m.Cut != null)
             {
@@ -724,10 +744,13 @@ namespace VolumetricAsteroids
             }
             mesh.SetTriangles(m.Triangles, 0, false);
             float lo = float.MaxValue, hi = float.MinValue;
-            if (PickPlanet != null)
+            // planets always: a piece made before the picker arrives (still in a pending set) is picked for when it's shown
+            if (_planet)
                 foreach (Vector3 v in m.Positions) { float h = (v + m.Origin).magnitude; if (h < lo) lo = h; if (h > hi) hi = h; }
             p.Low = lo; p.High = hi;
-            Material[] materials = m.Cut != null ? _both : PickPlanet != null ? PickPlanet(lo, hi) ?? _outside : _outside;
+            // planets have no separate cut material (_both is _outside): their cut pieces still take the picked one (Parallax)
+            Material[] materials = m.Cut != null && _both != _outside ? _both : PickPlanet != null ? PickPlanet(lo, hi) ?? _outside : _outside;
+            if (PickPlanet != null) p.Renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox; // as stock's terrain quads
             if (p.Materials != materials) { p.Renderer.sharedMaterials = materials; p.Materials = materials; }
             mesh.bounds = m.Bounds;
             mesh.UploadMeshData(false);
@@ -768,6 +791,13 @@ namespace VolumetricAsteroids
                 if (p == null) continue;
                 pieces++; for (int i = 0; i < p.Mesh.subMeshCount; i++) triangles += (int)p.Mesh.GetIndexCount(i) / 3;
                 if (!p.Renderer.enabled) p.Renderer.enabled = true;
+                // made while the picker was missing (SetPlanetPicker only sees shown pieces): pick now
+                if (_planet && PickPlanet != null && p.Materials == _outside && p.Low <= p.High)
+                {
+                    Material[] mats = PickPlanet(p.Low, p.High) ?? _outside;
+                    p.Renderer.sharedMaterials = mats; p.Materials = mats;
+                    p.Renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox;
+                }
             }
             foreach (var old in _shown)
             {

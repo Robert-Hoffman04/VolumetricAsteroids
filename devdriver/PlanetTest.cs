@@ -208,6 +208,8 @@ namespace VolumetricAsteroidsDev
         private static double Gauss(System.Random r) => Math.Sqrt(-2 * Math.Log(1 - r.NextDouble())) * Math.Cos(2 * Math.PI * r.NextDouble());
 
         // dev only: full renderer-state dump of the ground renderer nearest the camera (stock quad when planets are off, ours when on)
+        private static string PathOf(Transform t) { string s = t.name; while (t.parent != null) { t = t.parent; s = t.name + "/" + s; } return s; }
+
         private static void DumpNearest(CelestialBody b, string name, Transform ours)
         {
             Camera c = FlightCamera.fetch.mainCamera; Vector3 cp = c.transform.position; Transform pqsT = b.pqsController.transform;
@@ -215,7 +217,8 @@ namespace VolumetricAsteroidsDev
             foreach (var r in UnityEngine.Object.FindObjectsOfType<MeshRenderer>())
             {
                 if (!r.enabled || !r.gameObject.activeInHierarchy) continue;
-                Transform root = ours ?? pqsT; if (!r.transform.IsChildOf(root)) continue; if (ours == null && r.GetComponent<PQ>() == null) continue;
+                if (ours != null) { if (!r.transform.IsChildOf(ours)) continue; }
+                else { var sm = r.sharedMaterial; if (sm == null || sm.shader == null || !sm.shader.name.Contains("Parallax") || sm.shader.name.Contains("Scatter") || ours != null) continue; if (r.GetComponentInParent<PQS>() == null) continue; }
                 var mf = r.GetComponent<MeshFilter>(); if (mf == null || mf.sharedMesh == null) continue;
                 float d = Vector3.Distance(r.bounds.ClosestPoint(cp), cp); if (d < bd) { bd = d; best = r; }
             }
@@ -236,8 +239,20 @@ namespace VolumetricAsteroidsDev
             }
             Trace(P + "normal.radial mean " + (cnt > 0 ? dot / cnt : 0).ToString("F4") + " min " + mn.ToString("F4") + " normals " + n.Length + " colors " + col.Length
                 + (col.Length > 0 ? " c0 " + col[0].ToString("F3") + " cMid " + col[col.Length / 2].ToString("F3") : ""));
+            {
+                var uv0 = new List<Vector4>(); var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue); var hi = -lo;
+                foreach (var x in v) { lo = Vector3.Min(lo, x); hi = Vector3.Max(hi, x); }
+                string R(int ch) { var l = new List<Vector4>(); m.GetUVs(ch, l); if (l.Count == 0) return "uv" + ch + " none"; var a = l[0]; var b2 = l[0]; foreach (var q in l) { a = Vector4.Min(a, q); b2 = Vector4.Max(b2, q); } return "uv" + ch + " " + a.ToString("F3") + ".." + b2.ToString("F3"); }
+                var tg = m.tangents; string T = tg.Length == 0 ? "tangents none" : "tan0 " + tg[0].ToString("F3") + " tanMid " + tg[tg.Length / 2].ToString("F3");
+                Trace(P + "local verts " + lo.ToString("F1") + ".." + hi.ToString("F1") + " worldPos " + t.position.ToString("F1") + " parent " + (t.parent ? t.parent.name : "-") + " " + R(0) + " " + R(1) + " " + R(2) + " " + R(3) + " " + T + " bounds " + m.bounds.ToString());
+                float ca = 0; foreach (var cc in col) ca += cc.a; Trace(P + "color alpha mean " + (col.Length > 0 ? ca / col.Length : 0).ToString("F3"));
+            }
             var block = new MaterialPropertyBlock(); best.GetPropertyBlock(block);
             Trace(P + "propertyBlock empty " + block.isEmpty);
+            {
+                var owner = best.GetComponentInParent<VolumetricAsteroids.AsteroidSurface>();
+                Trace(P + "path " + PathOf(t) + " owner " + (owner != null ? owner.Describe(best) : "NONE") + " comps " + string.Join(",", best.GetComponents<Component>().Select(x => x.GetType().Name)));
+            }
             foreach (Material mat in best.sharedMaterials)
             {
                 if (mat == null) { Trace(P + "null material"); continue; }
