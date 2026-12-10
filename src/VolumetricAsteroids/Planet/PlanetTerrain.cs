@@ -245,11 +245,39 @@ namespace VolumetricAsteroids
         private void Update()
         {
             if (Body == null) return;
+            Visible();
             Fade();
             if (_cities.Count > 0) UpdateSites();
         }
 
         private PQSMod_CelestialBodyTransform _link;
+        private float _visLog;
+
+        /// <summary>What a live sphere's UpdateQuads sets each frame and the scaled body's faders (stock ScaledSpaceFader, Kopernicus
+        /// SharedScaledSpaceFader) read to hide the scaled body near the ground: visibleAltitude = the higher of the target (vessel)
+        /// and secondary target (camera) altitudes over the sphere radius. A shut sphere keeps a stale value, so the scaled body
+        /// stayed drawn over our terrain.</summary>
+        private void Visible()
+        {
+            PQS pqs = Body.pqsController;
+            if (pqs == null) return;
+            Vessel v = FlightGlobals.ActiveVessel;
+            double r = pqs.radius > 0 ? pqs.radius : Body.Radius;
+            double tgt = v != null ? (v.transform.position - Body.transform.position).magnitude - r : double.MinValue;
+            Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+            double sec = cam != null ? (cam.transform.position - Body.transform.position).magnitude - r : double.MinValue;
+            double alt = Math.Max(tgt, sec);
+            if (alt == double.MinValue) return;
+            pqs.targetAltitude = tgt != double.MinValue ? tgt : alt;
+            pqs.visibleAltitude = alt;
+            if (Time.realtimeSinceStartup - _visLog > 5f && Body.scaledBody != null)
+            {
+                _visLog = Time.realtimeSinceStartup;
+                Renderer sr = Body.scaledBody.GetComponent<Renderer>();
+                Debug.Log("[VolumetricAsteroids] scaled " + Body.bodyName + ": visibleAltitude " + alt.ToString("F0") + " m, renderer "
+                    + (sr == null ? "none" : (sr.enabled ? "on" : "off")));
+            }
+        }
 
         /// <summary>What PQSMod_CelestialBodyTransform.OnUpdateFinished does each frame of a live sphere: the terrain material's and the
         /// scaled body's fades by the viewing altitude. A reset sphere (Shut) fades its material out, which left our surface unseen.</summary>
