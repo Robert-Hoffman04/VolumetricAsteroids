@@ -99,6 +99,10 @@ namespace VolumetricAsteroids.Core
         public System.Collections.Concurrent.ConcurrentDictionary<LodKey, GridPatch> Patches { get; } = new System.Collections.Concurrent.ConcurrentDictionary<LodKey, GridPatch>();
         /// <summary>Visit each level's nodes on several threads (a planet's grid checks cost hundreds of height evaluations each).</summary>
         public bool Parallel { get; set; }
+        /// <summary>Upper bound on threads used when <see cref="Parallel"/> is set, so listing doesn't starve the game's main thread.</summary>
+        public int MaxParallelism { get; set; } = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
+        /// <summary>Optional cross-request cache of undug node surface presence and coarse grid patches.</summary>
+        public LodCache Cache { get; set; }
 
         public List<LodKey> Select()
         {
@@ -112,6 +116,8 @@ namespace VolumetricAsteroids.Core
                     for (int x = -r - 1; x <= r; x++) level.Add(new KeyValuePair<ChunkCoord, GridPatch>(new ChunkCoord(x, y, z), null));
             // level by level: what one level splits is the next one's work
             var grids = new System.Threading.ThreadLocal<RadialGrid>(() => new RadialGrid());
+            LodCache cache = Cache;
+            var opts = new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, MaxParallelism) };
             for (int l = MaxLevel; l >= 0 && level.Count > 0 && !_over; l--)
             {
                 var next = new List<KeyValuePair<ChunkCoord, GridPatch>>();
@@ -121,7 +127,19 @@ namespace VolumetricAsteroids.Core
                     ChunkCoord c = e.Key;
                     if (_over) return;
                     if (Limit > 0 && System.Threading.Interlocked.Increment(ref _visits) > Limit || _clock != null && _clock.ElapsedMilliseconds > TimeLimit) { _over = true; return; }
-                    if (!_field.MayHaveSurface(lv, c, grids.Value, e.Value, out GridPatch patch)) return;
+                    bool edits = _field.HasEditsNear(lv, c);
+                    GridPatch patch = null;
+                    if (!edits && cache != null && cache.TryGet(lv, c, out LodCache.Entry cached))
+                    {
+                        if (!cached.MayHaveSurface) return;
+                        patch = cached.Patch;
+                    }
+                    else
+                    {
+                        bool may = _field.MayHaveSurface(lv, c, grids.Value, e.Value, out patch);
+                        if (!edits && cache != null) cache.Put(lv, c, may, patch);
+                        if (!may) return;
+                    }
                     if (Splits(lv, c))
                     {
                         lock (next) for (int i = 0; i < 8; i++) next.Add(new KeyValuePair<ChunkCoord, GridPatch>(new ChunkCoord(c.X * 2 + (i & 1), c.Y * 2 + (i >> 1 & 1), c.Z * 2 + (i >> 2)), patch));
@@ -131,7 +149,7 @@ namespace VolumetricAsteroids.Core
                     if (patch != null) Patches[k] = patch;
                     lock (result) result.Add(k);
                 };
-                if (Parallel && level.Count > 8) System.Threading.Tasks.Parallel.ForEach(level, visit);
+                if (Parallel && level.Count > 8) System.Threading.Tasks.Parallel.ForEach(level, opts, visit);
                 else foreach (var e in level) visit(e);
                 level = next;
             }
@@ -153,5 +171,50 @@ namespace VolumetricAsteroids.Core
                     }
             return new LodKey(level, c, coarser, finer);
         }
+    }
+
+    /// <summary>
+    /// Thread-safe cache of undug node surface presence and coarse direction-grid patches across <see cref="LodTree.Select"/> calls.
+    /// Avoids re-evaluating thousands of unchanged planet nodes every time the camera moves.
+    /// </summary>
+    public sealed class LodCache
+    {
+        public readonly struct Key : IEquatable<Key>
+        {
+            public readonly int Level;
+            public readonly ChunkCoord Coord;
+            public Key(int level, ChunkCoord coord) { Level = level; Coord = coord; }
+            public bool Equals(Key o) => Level == o.Level && Coord.Equals(o.Coord);
+            public override bool Equals(object obj) => obj is Key k && Equals(k);
+            public override int GetHashCode() => unchecked(Coord.GetHashCode() * 31 + Level);
+        }
+
+        public readonly struct Entry
+        {
+            public readonly bool MayHaveSurface;
+            public readonly GridPatch Patch;
+            public Entry(bool may, GridPatch patch) { MayHaveSurface = may; Patch = patch; }
+        }
+
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Key, Entry> _entries =
+            new System.Collections.Concurrent.ConcurrentDictionary<Key, Entry>();
+        private readonly int _maxEntries;
+        private readonly int _patchMinLevel;
+
+        public LodCache(int maxEntries = 32768, int patchMinLevel = 4)
+        {
+            _maxEntries = maxEntries;
+            _patchMinLevel = patchMinLevel;
+        }
+
+        public bool TryGet(int level, ChunkCoord c, out Entry entry) => _entries.TryGetValue(new Key(level, c), out entry);
+
+        public void Put(int level, ChunkCoord c, bool may, GridPatch patch)
+        {
+            if (_entries.Count >= _maxEntries) return;
+            _entries[new Key(level, c)] = new Entry(may, level >= _patchMinLevel ? patch : null);
+        }
+
+        public void Clear() => _entries.Clear();
     }
 }

@@ -98,4 +98,32 @@ public class PlanetLodTests
         Assert.True(checkedCount > 1000, "checked " + checkedCount);
         Assert.True(worst < 0.001, worst + " " + bad.Count + " " + string.Join(" ", bad.Take(20)));
     }
+
+    [Fact]
+    public void LodCacheMatchesUncachedBeforeAndAfterDig()
+    {
+        PqsStack s = Stack();
+        DensityField f = Field(s);
+        var cache = new LodCache();
+        Double3 dir1 = new Double3(0.3, 0.9, 0.2).Normalized;
+        Double3 eye1 = dir1 * (s.Height(dir1) + 5);
+        Double3 dir2 = new Double3(0.35, 0.88, 0.22).Normalized;
+        Double3 eye2 = dir2 * (s.Height(dir2) + 8);
+
+        // First call populates cache; second call hits cache for a nearby eye
+        var c1 = new HashSet<LodKey>(new LodTree(f, s.Max + 2, 2.5, new[] { eye1 }) { Parallel = true, Cache = cache }.Select());
+        var u1 = new HashSet<LodKey>(new LodTree(f, s.Max + 2, 2.5, new[] { eye1 }).Select());
+        Assert.True(c1.SetEquals(u1));
+
+        var c2 = new HashSet<LodKey>(new LodTree(f, s.Max + 2, 2.5, new[] { eye2 }) { Parallel = true, Cache = cache }.Select());
+        var u2 = new HashSet<LodKey>(new LodTree(f, s.Max + 2, 2.5, new[] { eye2 }).Select());
+        Assert.True(c2.SetEquals(u2));
+
+        // After digging, edited nodes must bypass the cache and match uncached selection
+        Double3 ground = dir2 * s.Height(dir2);
+        f.Dig(new DigCapsule(ground, ground - dir2 * 10, 8));
+        var c3 = new HashSet<LodKey>(new LodTree(f, s.Max + 2, 2.5, new[] { eye2 }) { Parallel = true, Cache = cache }.Select());
+        var u3 = new HashSet<LodKey>(new LodTree(f, s.Max + 2, 2.5, new[] { eye2 }).Select());
+        Assert.True(c3.SetEquals(u3));
+    }
 }

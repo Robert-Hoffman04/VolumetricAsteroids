@@ -39,6 +39,7 @@ namespace VolumetricAsteroids
             public Vector2[] Uv2, Uv3, Uv4; // only with Paint
             public Vector3 Origin;
             public Bounds Bounds;
+            public float Low, High;
         }
 
         private sealed class Request
@@ -415,6 +416,7 @@ namespace VolumetricAsteroids
             s._block.SetFloat(NoBatch, 1);
             s._both = s._outside;
             s._planet = true;
+            s._lodCache = new LodCache();
             return s;
         }
 
@@ -422,6 +424,7 @@ namespace VolumetricAsteroids
         /// low/mid/high terrain materials); null keeps the body's own material.</summary>
         public Func<float, float, Material[]> PickPlanet;
         private bool _planet;
+        private LodCache _lodCache;
 
         /// <summary>For the probe: what this surface knows about a renderer.</summary>
         public string Describe(Renderer r)
@@ -549,9 +552,10 @@ namespace VolumetricAsteroids
         private bool Moved(Double3[] eyes)
         {
             if (_eyes == null || _eyes.Length != eyes.Length) return true;
+            double minChunk = _surface.Field.ChunkSize * (1 << MinFloor);
             for (int i = 0; i < eyes.Length; i++)
             {
-                double slack = Math.Max(_surface.Field.ChunkSize * 0.25, 0.02 * Math.Max(0, eyes[i].Length - _extent));
+                double slack = Math.Max(minChunk * 0.25, 0.02 * Math.Max(0, eyes[i].Length - _extent));
                 if ((eyes[i] - _eyes[i]).LengthSquared > slack * slack) return true;
             }
             return false;
@@ -581,6 +585,8 @@ namespace VolumetricAsteroids
             double extent = _extent, factor = _full ? double.PositiveInfinity : Settings.DetailDistance;
             RockMaterial.Cut cut = _cut;
             SurfacePaint paint = _paint;
+            LodCache cache = _lodCache;
+            bool planet = _planet;
             var have = new HashSet<LodKey>(_shown.Keys);
             WorkQueue.Add(() =>
             {
@@ -599,7 +605,8 @@ namespace VolumetricAsteroids
                     // a node also reads samples of those touching it
                     if (!changed.IsEmpty) have.RemoveWhere(k => changed.Touches(k.Level, k.Coord));
                     var lw = Stopwatch.StartNew();
-                    var tree = new LodTree(surface.Field, extent, factor, eyes) { Floor = floor, CoarseFloor = coarseFloor, NearRadius = radius, Parallel = true };
+                    int maxPar = coarse || !Ready ? Math.Max(1, Environment.ProcessorCount - 1) : Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
+                    var tree = new LodTree(surface.Field, extent, factor, eyes) { Floor = floor, CoarseFloor = coarseFloor, NearRadius = radius, Parallel = true, MaxParallelism = maxPar, Cache = cache };
                     var wanted = new HashSet<LodKey>(tree.Select());
                     var patches = tree.Patches;
                     r.Floor = coarse ? coarseFloor : floor;
@@ -609,7 +616,7 @@ namespace VolumetricAsteroids
                     r.Wanted = wanted; r.Missing = missing.Count; r.Listed = true;
                     // nearest first: a dig's pieces, and the ground around the viewpoint while the rest is still being made
                     if (eyes.Length > 0) missing.Sort((a, b) => Away(surface, a, eyes[0]).CompareTo(Away(surface, b, eyes[0])));
-                    foreach (LodKey k in missing) { patches.TryGetValue(k, out GridPatch gp); WorkQueue.Add(() => Make(r, surface, k, cut, paint, gp), r.Digs.Length > 0); }
+                    foreach (LodKey k in missing) { patches.TryGetValue(k, out GridPatch gp); WorkQueue.Add(() => Make(r, surface, k, cut, paint, planet, gp), r.Digs.Length > 0); }
                 }
                 catch (Exception e) { r.Error = e; r.Listed = true; }
             });
@@ -621,7 +628,7 @@ namespace VolumetricAsteroids
             return (new Double3((k.Coord.X + 0.5) * size, (k.Coord.Y + 0.5) * size, (k.Coord.Z + 0.5) * size) - eye).LengthSquared;
         }
 
-        private static void Make(Request r, LodSurface surface, LodKey k, RockMaterial.Cut cut, SurfacePaint paint, GridPatch patch = null)
+        private static void Make(Request r, LodSurface surface, LodKey k, RockMaterial.Cut cut, SurfacePaint paint, bool planet, GridPatch patch = null)
         {
             if (r.Cancelled || r.Error != null) return;
             try
@@ -629,7 +636,7 @@ namespace VolumetricAsteroids
                 if (_mesher == null) _mesher = new LodMesher();
                 long t0 = Stopwatch.GetTimestamp();
                 _mesher.Patch = patch;
-                Made made = Convert(_mesher.Build(surface, k), cut, paint);
+                Made made = Convert(_mesher.Build(surface, k), cut, paint, planet);
                 long dt = Stopwatch.GetTimestamp() - t0;
                 System.Threading.Interlocked.Add(ref r.MakeTicks, dt);
                 if (k.Level < r.LevelTicks.Length) { System.Threading.Interlocked.Add(ref r.LevelTicks[k.Level], dt); System.Threading.Interlocked.Increment(ref r.LevelMade[k.Level]); }
@@ -639,7 +646,7 @@ namespace VolumetricAsteroids
             catch (Exception e) { r.Error = e; }
         }
 
-        private static Made Convert(LodMesh m, RockMaterial.Cut cutMaterial, SurfacePaint paint = null)
+        private static Made Convert(LodMesh m, RockMaterial.Cut cutMaterial, SurfacePaint paint = null, bool planet = false)
         {
             if (m == null) return null;
             int n = m.VertexCount;
@@ -669,6 +676,8 @@ namespace VolumetricAsteroids
             if (paint != null) { r.FColors = new Color[total]; r.Uv2 = new Vector2[total]; r.Uv3 = new Vector2[total]; r.Uv4 = new Vector2[total]; }
             var lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
             Vector3 hi = -lo;
+            float rLo = float.MaxValue, rHi = float.MinValue;
+            var origin = new Vector3((float)m.Origin.X, (float)m.Origin.Y, (float)m.Origin.Z);
             float s = 1 / RockMaterial.CutPeriod;
             for (int i = 0; i < total; i++)
             {
@@ -676,6 +685,7 @@ namespace VolumetricAsteroids
                 Vector3 p = At(m.Positions, v);
                 r.Positions[i] = p;
                 r.Normals[i] = At(m.Normals, v);
+                if (planet) { float h = (p + origin).magnitude; if (h < rLo) rLo = h; if (h > rHi) rHi = h; }
                 // the lowest band of stock's shader is black, so edges of dug rock stay out of it
                 float height = m.Open[v] < 0.99f ? Mathf.Max(m.Uv[2 * v + 1], RockMaterial.TintLow) : m.Uv[2 * v + 1];
                 if (i < n && paint != null)
@@ -691,7 +701,7 @@ namespace VolumetricAsteroids
                 else
                 {
                     // in the rock's frame, so the texture runs on across pieces
-                    Vector3 q = p + new Vector3((float)m.Origin.X, (float)m.Origin.Y, (float)m.Origin.Z);
+                    Vector3 q = p + origin;
                     int axis = axes[i - n], kind = axis >> 1;
                     float sign = (axis & 1) == 0 ? 1 : -1;
                     r.Uv[i] = kind == 0 ? new Vector2(q.z * s, q.y * s) : kind == 1 ? new Vector2(q.x * s, q.z * s) : new Vector2(q.x * s, q.y * s);
@@ -702,7 +712,9 @@ namespace VolumetricAsteroids
                 lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
             }
             r.Bounds = new Bounds((lo + hi) * 0.5f, hi - lo);
-            r.Origin = new Vector3((float)m.Origin.X, (float)m.Origin.Y, (float)m.Origin.Z);
+            r.Origin = origin;
+            r.Low = rLo;
+            r.High = rHi;
             return r;
         }
 
@@ -713,8 +725,10 @@ namespace VolumetricAsteroids
             double before = FrameBudget.Used;
             var watch = Stopwatch.StartNew();
             // Stops early enough that one more mesh of the usual cost still fits.
+            // Behind the loading screen (!Ready), use a generous budget so the initial planet finishes quickly.
+            double budget = !Ready ? Math.Max(Settings.UploadBudget, 20.0) : Settings.UploadBudget;
             double last = 0;
-            while (before + watch.Elapsed.TotalMilliseconds + last < Settings.UploadBudget && r.Done.TryDequeue(out Made m))
+            while (before + watch.Elapsed.TotalMilliseconds + last < budget && r.Done.TryDequeue(out Made m))
             {
                 double t = watch.Elapsed.TotalMilliseconds;
                 r.Taken++;
@@ -743,10 +757,7 @@ namespace VolumetricAsteroids
                 mesh.SetTriangles(m.Cut, 1, false);
             }
             mesh.SetTriangles(m.Triangles, 0, false);
-            float lo = float.MaxValue, hi = float.MinValue;
-            // planets always: a piece made before the picker arrives (still in a pending set) is picked for when it's shown
-            if (_planet)
-                foreach (Vector3 v in m.Positions) { float h = (v + m.Origin).magnitude; if (h < lo) lo = h; if (h > hi) hi = h; }
+            float lo = m.Low, hi = m.High;
             p.Low = lo; p.High = hi;
             // planets have no separate cut material (_both is _outside): their cut pieces still take the picked one (Parallax)
             Material[] materials = m.Cut != null && _both != _outside ? _both : PickPlanet != null ? PickPlanet(lo, hi) ?? _outside : _outside;
@@ -855,12 +866,14 @@ namespace VolumetricAsteroids
         private void Recycle(Piece p)
         {
             p.Renderer.enabled = false;
-            if (_pool.Count < 64) { _pool.Push(p); return; }
+            int cap = _planet ? 512 : 64;
+            if (_pool.Count < cap) { _pool.Push(p); return; }
             Destroy(p.Mesh); Destroy(p.Go);
         }
 
         private void OnDestroy()
         {
+            _lodCache?.Clear();
             if (_request != null)
             {
                 _request.Cancelled = true;

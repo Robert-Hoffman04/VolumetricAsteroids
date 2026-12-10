@@ -16,7 +16,7 @@ namespace VolumetricAsteroids
     public sealed class PlanetCollision : MonoBehaviour, IDigCollision
     {
         public const int Layer = 15;
-        public float LoadRange = 40, KeepRange = 70, NearRange = 8;
+        public float LoadRange = 64, KeepRange = 96, NearRange = 8;
 
         private sealed class Entry
         {
