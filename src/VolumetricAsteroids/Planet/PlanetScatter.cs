@@ -571,9 +571,10 @@ namespace VolumetricAsteroids
             double existingRad = existing != null && _plxDecalRadius?.GetValue(existing) is double erd ? erd : 0;
 
             const int Res = 64;
-            var pixels = new Color32[Res * Res];
+            var dugGrid = new bool[Res * Res];
+            var existingBlocked = new bool[Res * Res];
             double r = _pqs.radius;
-            int blockedCount = 0;
+            bool anyDug = false;
             bool canReadExisting = existingTex != null && existingTex.isReadable && existingRad > 0;
             for (int py = 0; py < Res; py++)
             {
@@ -587,22 +588,52 @@ namespace VolumetricAsteroids
                     Vector3 d3 = (invRot * new Vector3((float)tx, (float)ty, (float)tz)).normalized;
                     var dir = new Double3(d3.x, d3.y, d3.z);
                     double h = _stack != null ? _stack.Height(dir) : _pqs.GetSurfaceHeight(new Vector3d(dir.X, dir.Y, dir.Z));
-                    bool blocked = IsDugAt(dir, h);
-                    if (!blocked && canReadExisting)
+                    int idx = py * Res + px;
+                    if (IsDugAt(dir, h)) { dugGrid[idx] = true; anyDug = true; }
+                    if (canReadExisting)
                     {
                         Vector3 vr = existingRot * d3;
                         float ku = (float)((vr.x * r / existingRad + 1.0) * 0.5);
                         float kv = (float)((vr.z * r / existingRad + 1.0) * 0.5);
                         if (ku >= 0f && ku <= 1f && kv >= 0f && kv <= 1f)
-                            blocked = existingTex.GetPixelBilinear(ku, kv).g <= 0.01f;
+                            existingBlocked[idx] = existingTex.GetPixelBilinear(ku, kv).g <= 0.01f;
+                    }
+                }
+            }
+            if (!anyDug) return;
+
+            // Dilate dug pixels by ~2.5 m so large boulders/slabs whose centres sit just outside the hole rim don't overhang into it
+            double pixelSize = 2.0 * maskRadius / Res;
+            int dilate = Math.Max(1, Math.Min(4, (int)Math.Ceiling(2.5 / Math.Max(0.1, pixelSize))));
+            int d2 = dilate * dilate;
+            var pixels = new Color32[Res * Res];
+            int blockedCount = 0;
+            for (int py = 0; py < Res; py++)
+            {
+                for (int px = 0; px < Res; px++)
+                {
+                    int idx = py * Res + px;
+                    bool blocked = existingBlocked[idx] || dugGrid[idx];
+                    if (!blocked)
+                    {
+                        int y0 = Math.Max(0, py - dilate), y1 = Math.Min(Res - 1, py + dilate);
+                        int x0 = Math.Max(0, px - dilate), x1 = Math.Min(Res - 1, px + dilate);
+                        for (int ny = y0; ny <= y1 && !blocked; ny++)
+                        {
+                            int dy = ny - py;
+                            for (int nx = x0; nx <= x1; nx++)
+                            {
+                                int dx = nx - px;
+                                if (dx * dx + dy * dy <= d2 && dugGrid[ny * Res + nx]) { blocked = true; break; }
+                            }
+                        }
                     }
                     if (blocked) blockedCount++;
                     // Parallax blockMap: black (0) = blocked, white (255) = allowed (matches PQSMod_MapDecalVertexRemoveScatter.OnVertexBuild)
                     byte val = blocked ? (byte)0 : (byte)255;
-                    pixels[py * Res + px] = new Color32(val, val, val, 255);
+                    pixels[idx] = new Color32(val, val, val, 255);
                 }
             }
-            if (blockedCount == 0) return;
 
             var tex = new Texture2D(Res, Res, TextureFormat.RGBA32, false, true) { wrapMode = TextureWrapMode.Clamp, filterMode = FilterMode.Bilinear };
             tex.SetPixels32(pixels);
@@ -637,6 +668,18 @@ namespace VolumetricAsteroids
                 catch (Exception e) { Debug.LogException(e); }
             try { Fire(quad, F_OnDestroy); } catch (Exception e) { Debug.LogException(e); }
             foreach (PQSMod mk in _masks) try { mk.OnQuadDestroy(quad); } catch (Exception e) { Debug.LogException(e); }
+            // Parallax's CollisionManager parents pooled collider GameObjects to the quad's transform and returns them to its pool
+            // on the next frame; disable and detach them before destroying our stand-in GameObject so we neither destroy Parallax's
+            // pool objects nor leave active colliders orphaned for a frame.
+            if (_plx)
+            {
+                for (int i = quad.transform.childCount - 1; i >= 0; i--)
+                {
+                    Transform ch = quad.transform.GetChild(i);
+                    ch.gameObject.SetActive(false);
+                    ch.SetParent(null, true);
+                }
+            }
             UnityEngine.Object.Destroy(quad.gameObject);
         }
 
