@@ -35,8 +35,8 @@ namespace VolumetricAsteroids
         private Transform _head;
         private float _owed;
         // where the last cut reached on the axis, in the rock's own coordinates: the field shows a cut only after the rock has been rebuilt
-        private ModuleVolumetricAsteroid _lastRock;
-        private Vector3 _lastReach;
+        private object _lastRock;
+        private Double3 _lastReach;
         private readonly List<ModuleVolumetricAsteroid> _rocks = new List<ModuleVolumetricAsteroid>();
 
         /// <summary>The last state, for tests: true when the last tick cut rock.</summary>
@@ -152,9 +152,21 @@ namespace VolumetricAsteroids
             _owed = 0;
             Cutting = false;
             Vector3 tip = _head.position, ahead = -part.transform.up;
-            ModuleVolumetricAsteroid rock = null; float depth = 0;
+            // what is dug: an asteroid's rock, else the ground of a replaced body; its field's frame and how to cut it
+            object rock = null; float depth = 0;
+            System.Func<Vector3, Double3> local = null; System.Func<Double3, Vector3> world = null; System.Func<Double3, Double3, double, bool> cut = null;
             foreach (ModuleVolumetricAsteroid m in Rocks(tip))
-                if (FirstRock(m, tip, ahead, out depth)) { rock = m; break; }
+            {
+                Transform t = m.part.transform;
+                if (FirstRock(w => Rock(m, t, w), tip, ahead, out depth))
+                { rock = m; local = w => AsteroidCollision.D(t.InverseTransformPoint(w)); world = d => t.TransformPoint(AsteroidCollision.V(d)); cut = m.DigCapsule; break; }
+            }
+            if (rock == null && PlanetDigs.Ground(vessel, out PlanetTerrain ground))
+            {
+                PlanetCollision c = ground.Collision; DensityField f = ground.Field;
+                if (FirstRock(w => f.Evaluate(c.Local(w)) > 0, tip, ahead, out depth))
+                { rock = ground; local = c.Local; world = c.WorldPoint; cut = PlanetDigs.DigCapsule; }
+            }
             float body = Mathf.Min(bodyRadius, digRadius * 0.95f);
             // a ball's front curves back off the axis: put it far enough ahead that it takes the rock across the drill's whole width
             float lag = digRadius - Mathf.Sqrt(digRadius * digRadius - body * body);
@@ -163,13 +175,12 @@ namespace VolumetricAsteroids
             if (got < want * 0.99) { status = Localizer.Format("#VolAst_Drill_noPower"); _driven = false; return; }
             _driven = true;
             // Everything within the drill's width up to depth + advance goes; on the axis the cut reaches a little further.
-            Transform t = rock.part.transform;
             float adv = digSpeed * dt, x = depth + adv + lag;
-            if (rock == _lastRock) x = Mathf.Max(x, Mathf.Min(Vector3.Dot(t.TransformPoint(_lastReach) - tip, ahead) + adv, reach + lag + adv));
+            if (rock == _lastRock) x = Mathf.Max(x, Mathf.Min(Vector3.Dot(world(_lastReach) - tip, ahead) + adv, reach + lag + adv));
             Vector3 front = tip + ahead * (x - digRadius), back = front - ahead * adv;
-            if (!rock.DigCapsule(AsteroidCollision.D(t.InverseTransformPoint(back)), AsteroidCollision.D(t.InverseTransformPoint(front)), digRadius))
+            if (!cut(local(back), local(front), digRadius))
             { status = Localizer.Format("#VolAst_Drill_notReady"); return; }
-            _lastRock = rock; _lastReach = t.InverseTransformPoint(tip + ahead * x);
+            _lastRock = rock; _lastReach = local(tip + ahead * x);
             Cutting = true; Digs++;
             status = Localizer.Format("#VolAst_Drill_cutting");
         }
@@ -196,9 +207,8 @@ namespace VolumetricAsteroids
         /// How far ahead of the tip the nearest rock is anywhere across the drill's width (negative: beside the bit, behind the tip).
         /// Each line starts at the bit's surface: further back the further it is from the axis.
         /// </summary>
-        private bool FirstRock(ModuleVolumetricAsteroid m, Vector3 tip, Vector3 ahead, out float depth)
+        private bool FirstRock(System.Func<Vector3, bool> rock, Vector3 tip, Vector3 ahead, out float depth)
         {
-            Transform t = m.part.transform;
             Vector3 side = Vector3.Cross(ahead, Mathf.Abs(Vector3.Dot(ahead, Vector3.up)) < 0.9f ? Vector3.up : Vector3.right).normalized;
             Vector3 side2 = Vector3.Cross(ahead, side);
             float body = Mathf.Min(bodyRadius, digRadius * 0.95f), step = Mathf.Max(0.02f, body * 0.06f);
@@ -211,7 +221,7 @@ namespace VolumetricAsteroids
                     float a = w * Mathf.PI * 2 / ways;
                     Vector3 off = (side * Mathf.Cos(a) + side2 * Mathf.Sin(a)) * (body * k);
                     for (float x = -bitLength * k - step; x <= reach && x < depth; x += step)
-                        if (Rock(m, t, tip + off + ahead * x)) { depth = x; break; }
+                        if (rock(tip + off + ahead * x)) { depth = x; break; }
                 }
             }
             return depth != float.MaxValue;

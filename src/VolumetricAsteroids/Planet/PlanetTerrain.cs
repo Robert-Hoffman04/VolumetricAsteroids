@@ -190,6 +190,9 @@ namespace VolumetricAsteroids
             // full-detail pieces next to a coarser level connect to it; their colliders take the same neighbour mask
             Collision.CoarserOf = k => Surface != null && Surface.Level0.TryGetValue(k, out int m) ? m : 0;
             Surface.Swapped += () => { if (Collision != null) Collision.Remask(); };
+            Surface.Collision = Collision; // dug chunks: new colliders swapped in with their pictures, as an asteroid's
+            PlanetDigs.Attach(this);
+            Surface.Dug = edits => PlanetDigs.Dug(this, edits);
             StartSites(pqs);
             try { Scatter = PlanetScatter.For(pqs); } catch (Exception e) { Debug.LogException(e); }
             _link = pqs.GetComponentsInChildren<PQSMod_CelestialBodyTransform>(true).FirstOrDefault(m => m.sphere == pqs);
@@ -398,6 +401,7 @@ namespace VolumetricAsteroids
         {
             foreach (PQSSurfaceObject c in _cities) if (c != null) try { ((PQSMod)c).OnSphereInactive(); } catch (Exception e) { Debug.LogException(e); }
             _cities.Clear();
+            if (Body != null && Field != null) PlanetDigs.Detach(this);
             if (Body != null) PlanetQueries.Unregister(Body.pqsController);
             if (_link != null) try { _link.FadeOutSphere(); } catch (Exception e) { Debug.LogException(e); }
             _link = null;

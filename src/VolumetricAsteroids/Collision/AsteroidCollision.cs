@@ -41,7 +41,7 @@ namespace VolumetricAsteroids
     /// however many craft there are and however large the rock. All bodies follow one pose kept in doubles.
     /// </summary>
     [DefaultExecutionOrder(9000)] // after the game has moved its frame of reference
-    public sealed class AsteroidCollision : MonoBehaviour
+    public sealed class AsteroidCollision : MonoBehaviour, IDigCollision
     {
         public const float NearRange = 6, CellSize = 64;
         public float LoadRange = 30, KeepRange = 45;
@@ -563,7 +563,7 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>The field was set back here: what was made but has no collider yet is made again, also in the chunks next to it.</summary>
-        internal void Refresh(ChangedChunks changed)
+        public void Refresh(ChangedChunks changed)
         {
             var again = new List<ChunkCoord>();
             foreach (var k in _entries) if (k.Value.Object == null && changed.Touches(0, k.Key)) again.Add(k.Key);

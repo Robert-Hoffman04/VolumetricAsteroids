@@ -25,7 +25,10 @@ namespace VolumetricAsteroids
             public static bool Prefix(PQS __instance, Vector3d radialVector, ref double __result)
             {
                 if (Stacks.Count == 0 || !Stacks.TryGetValue(__instance, out PqsStack s)) return true;
-                __result = s.Height(new Double3(radialVector.x, radialVector.y, radialVector.z));
+                var dir = new Double3(radialVector.x, radialVector.y, radialVector.z);
+                __result = s.Height(dir);
+                PlanetTerrain t = PlanetTerrain.Instance;
+                if (t != null && t.Field != null && t.Body != null && t.Body.pqsController == __instance) __result = PlanetDigs.Lower(t.Field, dir, __result);
                 Answered++;
                 return false;
             }

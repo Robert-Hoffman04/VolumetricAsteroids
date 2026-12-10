@@ -26,6 +26,7 @@ namespace VolumetricAsteroidsDev
             else if (words[0] == "boundsperf") { var t = go.AddComponent<BoundsPerf>(); t.Folder = words[1]; t.File = words[2]; }
             else if (words[0] == "planetexact") go.AddComponent<PlanetExactTest>().Only = words.Skip(1).ToArray();
             else if (words[0] == "planetground") go.AddComponent<PlanetGroundTest>().Only = words.Skip(1).ToArray();
+            else if (words[0] == "planetdig") go.AddComponent<PlanetDigTest>();
             else if (words[0] == "planets") go.AddComponent<PlanetTest>().Only = words.Skip(1).ToArray();
             else if (words[0] == "shaders") go.AddComponent<ShaderProbe>();
             else if (words[0] == "render") go.AddComponent<RenderTest>().Only = words.Skip(1).ToArray();

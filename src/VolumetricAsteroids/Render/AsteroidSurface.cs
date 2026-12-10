@@ -85,7 +85,7 @@ namespace VolumetricAsteroids
         private Double3[] _eyes;
 
         /// <summary>Its dug chunks are swapped in the same frame as their pictures. May be null.</summary>
-        public AsteroidCollision Collision;
+        public IDigCollision Collision;
 
         /// <summary>Called when the first set is about to be shown, when a later one was, and on an error (once).</summary>
         public Action First, Swapped;

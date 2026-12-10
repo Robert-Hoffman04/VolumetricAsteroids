@@ -13,7 +13,7 @@ namespace VolumetricAsteroids
     /// with), so that its vertices are within a chunk of its origin and every contact is exact to well under a centimetre.
     /// </summary>
     [DefaultExecutionOrder(9000)] // after the game has moved its frame of reference
-    public sealed class PlanetCollision : MonoBehaviour
+    public sealed class PlanetCollision : MonoBehaviour, IDigCollision
     {
         public const int Layer = 15;
         public float LoadRange = 40, KeepRange = 70, NearRange = 8;
@@ -84,6 +84,8 @@ namespace VolumetricAsteroids
             Vector3d d = QuaternionD.Inverse(Body.rotation) * ((Vector3d)world - Body.position);
             return new Double3(d.x, d.y, d.z);
         }
+
+        public Vector3 WorldPoint(Double3 local) => World(local);
 
         private Vector3d World(Double3 local) => Body.position + Body.rotation * new Vector3d(local.X, local.Y, local.Z);
 
@@ -361,6 +363,76 @@ namespace VolumetricAsteroids
         private int Mask(ChunkCoord k) => Field.Height != null && CoarserOf != null ? CoarserOf(k) : 0;
 
         private static Entry Take(Entry e) { if (e == null) return null; Entry r = e.Replaces; e.Replaces = null; return r; }
+
+        // ---- digging: as AsteroidCollision's, driven by the surface's dig requests ----
+
+        /// <summary>The field was dug. Chunks that aren't loaded need nothing: they will be made from the new field.</summary>
+        public AsteroidCollision.Batch Begin(ChangedChunks changed, DensityField field)
+        {
+            var b = new AsteroidCollision.Batch();
+            foreach (ChunkCoord c in _entries.Keys)
+            {
+                if (!changed.Contains(c)) continue;
+                var e = new Entry { Coarser = Mask(c) };
+                b.New[c] = e;
+                b.Upload.Enqueue(e);
+                ChunkCoord k = c;
+                WorkQueue.Add(() => MeshJob(e, field, k), true);
+            }
+            b.Ready = b.Count == 0;
+            return b;
+        }
+
+        /// <summary>Main-thread work on a batch while there is time.</summary>
+        public void Work(AsteroidCollision.Batch b)
+        {
+            if (b.Ready) return;
+            while (b.Upload.Count > 0 && ((Entry)b.Upload.Peek()).Meshed && FrameBudget.Left)
+            {
+                var e = (Entry)b.Upload.Dequeue();
+                if (e.Error != null) throw new InvalidOperationException(e.Error);
+                if (e.Surface == null) continue;
+                using (FrameBudget.Use()) MakeMesh(e);
+                b.Waiting.Add(e);
+                WorkQueue.Add(() => BakeJob(e), true);
+            }
+            if (b.Upload.Count > 0) return;
+            foreach (object o in b.Waiting) { var e = (Entry)o; if (e.Error != null) throw new InvalidOperationException(e.Error); if (!e.Baked) return; }
+            b.Ready = true;
+        }
+
+        /// <summary>Each new collider is in place before the old one goes.</summary>
+        public void Commit(AsteroidCollision.Batch b)
+        {
+            foreach (var k in b.New)
+            {
+                var e = (Entry)k.Value;
+                if (!_entries.TryGetValue(k.Key, out Entry old)) { Drop(e); continue; } // streamed out meanwhile
+                if (e.Surface != null) Attach(e, k.Key);
+                _entries[k.Key] = e;
+                Drop(old);
+            }
+        }
+
+        public void Cancel(AsteroidCollision.Batch b) { foreach (object e in b.New.Values) Drop((Entry)e); }
+
+        /// <summary>The field was set back here: what was made but has no collider yet is made again.</summary>
+        public void Refresh(ChangedChunks changed)
+        {
+            var again = new List<ChunkCoord>();
+            foreach (var k in _entries) if (k.Value.Object == null && changed.Touches(0, k.Key)) again.Add(k.Key);
+            foreach (ChunkCoord k in again)
+            {
+                Entry was = _entries[k];
+                var e = new Entry { Coarser = Mask(k), Replaces = Take(was) };
+                was.Dropped = true;
+                _entries[k] = e;
+                if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
+                _upload.Enqueue(e);
+                DensityField field = Field;
+                WorkQueue.Add(() => MeshJob(e, field, k), true);
+            }
+        }
 
         /// <summary>After the drawing swapped: colliders meshed with another neighbour mask than the drawn level-0 piece now has
         /// are meshed again with its mask (the old one serves until the new one is attached).</summary>
