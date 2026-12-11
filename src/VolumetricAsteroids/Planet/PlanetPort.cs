@@ -176,7 +176,11 @@ namespace VolumetricAsteroids
             if (t.Name == "PQSMod_VertexHeightOblateAdvanced")
             {
                 int mode = Convert.ToInt32(F<object>(m, "oblateMode"));
-                if (mode == 4) throw new NotSupportedException("ContactBinary");
+                if (mode == 4)
+                    return new PqsOblate(mode, F<double>(m, "radius"), 0, 1, 1, 1,
+                        F<double>(m, "primaryRadius"), F<double>(m, "secondaryRadius"),
+                        F<double>(m, "primarySlope"), F<double>(m, "secondarySlope"),
+                        F<double>(m, "primarySlopeXLimit"), F<double>(m, "secondarySlopeXLimit"));
                 return new PqsOblate(mode, F<double>(m, "radius"), F<double>(m, "criticality"), F<double>(m, "aSqr"), F<double>(m, "bSqr"), F<double>(m, "cSqr"));
             }
             switch (m)

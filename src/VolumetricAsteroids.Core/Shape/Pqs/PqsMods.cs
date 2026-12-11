@@ -1113,13 +1113,19 @@ namespace VolumetricAsteroids.Core.Pqs
     /// equipotential. Constants as the mod's PrecalculateValues leaves them. Contact binaries are not ported.</summary>
     public sealed class PqsOblate : PqsMod
     {
-        public enum Modes { PointEquipotential = 0, UniformEquipotential = 1, Blend = 2, CustomEllipsoid = 3 }
+        public enum Modes { PointEquipotential = 0, UniformEquipotential = 1, Blend = 2, CustomEllipsoid = 3, ContactBinary = 4 }
         private readonly Modes _mode; private readonly double _radius, _crit, _aSqr, _bSqr, _cSqr;
+        private readonly double _primR, _secR, _primSlope, _secSlope, _primLim, _secLim;
 
-        public PqsOblate(int mode, double radius, double criticality, double aSqr, double bSqr, double cSqr)
+        public PqsOblate(int mode, double radius, double criticality, double aSqr, double bSqr, double cSqr,
+            double primaryRadius = 1.0, double secondaryRadius = 1.0, double primarySlope = 0.0, double secondarySlope = 0.0,
+            double primarySlopeXLimit = 1.0, double secondarySlopeXLimit = -1.0)
         {
-            if (mode < 0 || mode > 3) throw new NotSupportedException("oblate mode " + mode);
-            _mode = (Modes)mode; _radius = radius; _crit = criticality; _aSqr = aSqr; _bSqr = bSqr; _cSqr = cSqr; Name = "VertexHeightOblateAdvanced";
+            if (mode < 0 || mode > 4) throw new NotSupportedException("oblate mode " + mode);
+            _mode = (Modes)mode; _radius = radius; _crit = criticality; _aSqr = aSqr; _bSqr = bSqr; _cSqr = cSqr;
+            _primR = primaryRadius; _secR = secondaryRadius; _primSlope = primarySlope; _secSlope = secondarySlope;
+            _primLim = primarySlopeXLimit; _secLim = secondarySlopeXLimit;
+            Name = "VertexHeightOblateAdvanced";
         }
         public override bool ChangesHeight => true;
 
@@ -1133,6 +1139,34 @@ namespace VolumetricAsteroids.Core.Pqs
         private double Ellipsoid(double phi, double theta) =>
             1.0 / Math.Sqrt(Math.Pow(Math.Sin(theta), 2.0) * Math.Pow(Math.Cos(phi), 2.0) / _aSqr + Math.Pow(Math.Sin(theta), 2.0) * Math.Pow(Math.Sin(phi), 2.0) / _bSqr + Math.Pow(Math.Cos(theta), 2.0) / _cSqr);
 
+        private double ContactBinaryAtX(double x)
+        {
+            if (x > 0.0)
+            {
+                double num = 1.0 - (1.0 + _primSlope) * x * x;
+                if (num > 0.0 && x / Math.Sqrt(num) < _primLim) return Math.Sqrt(1.0 / num);
+                return 2.0 * _primR * x;
+            }
+            if (x < 0.0)
+            {
+                double num = 1.0 - (1.0 + _secSlope) * x * x;
+                if (num > 0.0 && x / Math.Sqrt(num) > _secLim) return Math.Sqrt(1.0 / num);
+                return -2.0 * _secR * x;
+            }
+            return 1.0;
+        }
+
+        private double ContactBinary(double phi, double theta)
+        {
+            const double threeHalfPi = 4.71238898038469;
+            double x = Math.Sin(theta) * Math.Cos(phi);
+            if ((-Math.PI * 0.5 < phi && phi < Math.PI * 0.5) || (threeHalfPi < phi && phi < Math.PI * 2.0))
+                return ContactBinaryAtX(Math.Abs(x));
+            if ((Math.PI * 0.5 < phi && phi < threeHalfPi) || (-Math.PI < phi && phi < -Math.PI * 0.5))
+                return ContactBinaryAtX(-Math.Abs(x));
+            return 1.0;
+        }
+
         public double Deformity(double u, double v)
         {
             double phi = Math.PI * 2.0 * u, theta = Math.PI * v;
@@ -1140,6 +1174,7 @@ namespace VolumetricAsteroids.Core.Pqs
             {
                 case Modes.PointEquipotential: return Point(theta, _crit);
                 case Modes.Blend: return Point(theta, _crit) * Ellipsoid(phi, theta);
+                case Modes.ContactBinary: return ContactBinary(phi, theta);
                 default: return Ellipsoid(phi, theta);
             }
         }
@@ -1166,6 +1201,20 @@ namespace VolumetricAsteroids.Core.Pqs
             double t0 = Math.PI * v0, t1 = Math.PI * v1;
             Interval st2 = Sin2(t0, t1);
             Interval def = new Interval(1, 1);
+            if (_mode == Modes.ContactBinary)
+            {
+                // Depends monotonically on |x| for x = sin(theta)*cos(phi) in each lobe; 1.0 at x = 0.
+                double s0 = Math.Sqrt(Math.Max(0.0, st2.Lo)), s1 = Math.Sqrt(Math.Min(1.0, st2.Hi));
+                Interval cp = Cos(Math.PI * 2.0 * u0, Math.PI * 2.0 * u1);
+                Interval xIv = Mul(new Interval(s0, s1), cp);
+                double loX = Math.Max(-1.0, Math.Min(1.0, xIv.Lo));
+                double hiX = Math.Max(-1.0, Math.Min(1.0, xIv.Hi));
+                double fLo = ContactBinaryAtX(loX), fHi = ContactBinaryAtX(hiX);
+                double dLo = loX <= 0.0 && hiX >= 0.0 ? 1.0 : Math.Min(fLo, fHi);
+                double dHi = Math.Max(fLo, fHi);
+                def = new Interval(Math.Max(1.0, dLo - 1e-9), dHi + 1e-9);
+                return Add(h, Pad(new Interval(_radius * (def.Lo - 1.0), _radius * (def.Hi - 1.0))));
+            }
             if (_mode != Modes.PointEquipotential)
             {
                 // q = sin^2 t (cos^2 p / a^2 + sin^2 p / b^2) + (1 - sin^2 t) / c^2 = sin^2 t (A - 1/c^2) + 1/c^2

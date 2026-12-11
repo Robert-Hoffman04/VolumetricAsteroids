@@ -36,14 +36,6 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ## Volumetric Planets & Compatibility Polish
 
-### 13. `VertexHeightOblateAdvanced` `ContactBinary` Mode
-- **Goal**: Support mod bodies that use the `ContactBinary` oblate mode (currently only `CustomEllipsoid` is ported).
-- **Scope**:
-  - Port `ContactBinary` in `src/VolumetricAsteroids.Core/Shape/Pqs/PqsMods.cs` and `src/VolumetricAsteroids/Planet/PlanetPort.cs` with proven cone bounds and unit tests.
-- **Done when**: `ContactBinary` bodies port cleanly within 1 mm of stock PQS instead of being left unreplaced.
-
----
-
 ### 14. Indirect Mod Edge-Case Verification (SCANsat, MechJeb2, KER, etc.)
 - **Goal**: Dedicated in-game verification of mods that consume terrain height/colliders indirectly around dug sites.
 - **Scope**:

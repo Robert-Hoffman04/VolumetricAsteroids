@@ -288,4 +288,31 @@ public class PlanetTests
             Assert.Equal(VoronoiReference(37, 0.7, 5, true, p.X, p.Y, p.Z), n.Value(p));
         }
     }
+
+    [Fact]
+    public void ContactBinaryOblateBoundsEncloseAllDirections()
+    {
+        double pr = 1.6, sr = 1.25;
+        double ps = pr * pr - 1.0, ss = sr * sr - 1.0;
+        double pl = pr / (1.0 + ps), sl = -sr / (1.0 + ss);
+        var oblate = new PqsOblate(4, 10000.0, 0, 1, 1, 1, pr, sr, ps, ss, pl, sl);
+        var stack = new PqsStack(new PqsSphere { Radius = 10000.0, RadiusMin = 10000.0, RadiusMax = 40000.0, RadiusDelta = 30000.0, MapCoords = true }, new PqsMod[] { oblate });
+
+        var rng = new Random(99);
+        for (int i = 0; i < 60; i++)
+        {
+            Double3 ax = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1).Normalized;
+            double ang = 0.05 + rng.NextDouble() * 0.4;
+            Interval iv = stack.Bound(new PqsCone(ax, ang));
+            Double3 e1 = Double3.Cross(ax, Math.Abs(ax.X) < 0.6 ? new Double3(1, 0, 0) : new Double3(0, 1, 0)).Normalized;
+            Double3 e2 = Double3.Cross(ax, e1);
+            for (int k = 0; k < 30; k++)
+            {
+                double t = rng.NextDouble() * ang * 0.99, phi = rng.NextDouble() * Math.PI * 2;
+                Double3 p = (ax * Math.Cos(t) + (e1 * Math.Cos(phi) + e2 * Math.Sin(phi)) * Math.Sin(t)).Normalized;
+                double h = stack.Height(p);
+                Assert.True(h >= iv.Lo - 1e-6 && h <= iv.Hi + 1e-6, $"h={h} outside [{iv.Lo}, {iv.Hi}]");
+            }
+        }
+    }
 }
