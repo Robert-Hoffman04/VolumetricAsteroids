@@ -282,14 +282,14 @@ namespace VolumetricAsteroids
             ProtoPartSnapshot p = part.protoPartSnapshot;
             if (p == null) return false;
             foreach (ProtoPartModuleSnapshot m in p.modules)
-                if (m.moduleName == "ModuleAsteroidInfo" && double.TryParse(m.moduleValues.GetValue("massThreshold"), NumberStyles.Float, CultureInfo.InvariantCulture, out double t) && t > 0) return true;
+                if ((m.moduleName == "ModuleAsteroidInfo" || m.moduleName == "ModuleCometInfo") && double.TryParse(m.moduleValues.GetValue("massThreshold"), NumberStyles.Float, CultureInfo.InvariantCulture, out double t) && t > 0) return true;
             return false;
         }
 
         // The game takes the part's mass from its own module in every frame.
         private void ScaleMass(double factor)
         {
-            var info = part.FindModuleImplementing<ModuleAsteroidInfo>();
+            var info = part.FindModuleImplementing<ModuleSpaceObjectInfo>();
             if (info == null || factor == 1) return;
             info.currentMassVal *= factor;
             info.massThresholdVal *= factor;
@@ -300,7 +300,7 @@ namespace VolumetricAsteroids
             double now = _volume.Remaining(edits);
             double factor = RockMass.Factor(_share, now);
             double removedOreTons = 0;
-            var info = part.FindModuleImplementing<ModuleAsteroidInfo>();
+            var info = part.FindModuleImplementing<ModuleSpaceObjectInfo>();
             if (info != null && factor < 1)
                 removedOreTons = Math.Max(0, info.currentMassVal - info.massThresholdVal) * (1.0 - factor);
             ScaleMass(factor);
@@ -360,13 +360,14 @@ namespace VolumetricAsteroids
 
         private void WaitForStock()
         {
-            PAsteroid pa = part.GetComponentInChildren<PAsteroid>();
+            PSpaceObject pa = part.GetComponentInChildren<PSpaceObject>();
             Renderer r = pa != null ? pa.VisualRenderer : null;
             MeshFilter f = r != null ? r.GetComponent<MeshFilter>() : null;
             var stock = part.FindModuleImplementing<ModuleAsteroid>();
-            if (f == null || f.sharedMesh == null || stock == null || pa.volume <= 0)
+            var comet = stock == null ? part.FindModuleImplementing<ModuleComet>() : null;
+            if (f == null || f.sharedMesh == null || (stock == null && comet == null) || pa.volume <= 0)
             {
-                if (Time.realtimeSinceStartup - _since > 30) throw new InvalidOperationException("stock made no asteroid");
+                if (Time.realtimeSinceStartup - _since > 30) throw new InvalidOperationException("stock made no asteroid or comet");
                 return;
             }
             _stock = r;
@@ -378,13 +379,14 @@ namespace VolumetricAsteroids
             if (v.Length == 0 || tris.Length == 0) throw new InvalidOperationException("stock's mesh is empty");
             // Stock's volume is that of a sphere with the mean vertex height.
             double radius = _radius > 0 ? _radius : Math.Pow(pa.volume / 4.1887902047863905, 1.0 / 3), voxel = _voxel;
-            string url = stock.prefabBaseURL ?? "", type = stock.currentState == 2 ? "secondary" : "primary";
+            string url = stock != null ? (stock.prefabBaseURL ?? "") : (comet.prefabBaseURL ?? "");
+            string type = stock != null ? (stock.currentState == 2 ? "secondary" : "primary") : "comet";
             string size = url.LastIndexOf('_') is int u && u >= 0 ? url.Substring(u + 1) : "";
-            long seed = stock.seed;
+            long seed = stock != null ? stock.seed : comet.seed;
             // A class beyond stock's (DresGiants) is a stock prefab underneath; its size and mass come from the class here.
             string giant = AsteroidSpawn.ClassOf(vessel);
             double giantRadius = GiantClasses.Radius(giant), stockVolume = 0;
-            if (giantRadius > 0)
+            if (giantRadius > 0 && stock != null)
             {
                 size = giant;
                 stockVolume = pa.volume;
@@ -534,7 +536,7 @@ namespace VolumetricAsteroids
             _share = _volume.Remaining(plan.Surface.Field.Edits);
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
             Reach();
-            int seed = part.FindModuleImplementing<ModuleAsteroid>()?.seed ?? 0;
+            int seed = part.FindModuleImplementing<ModuleAsteroid>()?.seed ?? part.FindModuleImplementing<ModuleComet>()?.seed ?? 0;
             string bodyName = vessel?.orbit?.referenceBody?.bodyName ?? "";
             Template = AsteroidTemplates.Resolve(_savedTemplate, _savedVein, _savedVeinFrac, plan.Resolved, bodyName, _size, RecipeName, seed, plan.Extent);
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
@@ -553,7 +555,7 @@ namespace VolumetricAsteroids
                 _phase = Phase.Shown;
                 _saved = ConfigNodeAdapter.ToConfigNode(plan.Resolved);
                 _voxel = Field.VoxelSize;
-                if (!(_radius > 0)) _radius = Math.Pow(part.GetComponentInChildren<PAsteroid>().volume / 4.1887902047863905, 1.0 / 3);
+                if (!(_radius > 0)) _radius = Math.Pow(part.GetComponentInChildren<PSpaceObject>().volume / 4.1887902047863905, 1.0 / 3);
                 _ready = true;
                 if (_startMass == "pending") { ScaleMass(plan.StartScale); _startMass = "done"; }
             };
@@ -614,7 +616,7 @@ namespace VolumetricAsteroids
         private void StartCollision()
         {
             Collider template = null;
-            foreach (Collider c in part.GetComponentInChildren<PAsteroid>().GetComponentsInChildren<Collider>(true)) if (!c.isTrigger) { template = c; break; }
+            foreach (Collider c in part.GetComponentInChildren<PSpaceObject>().GetComponentsInChildren<Collider>(true)) if (!c.isTrigger) { template = c; break; }
             if (template == null || part.rb == null) return; // the game is still making them
             Collision = AsteroidCollision.Create(part, Field, _mass, template);
             Collision.Failed = Fail;
@@ -631,7 +633,7 @@ namespace VolumetricAsteroids
         {
             collision = null;
             if (_phase != Phase.Shown || Surface == null || Field == null || other == null) return null;
-            PAsteroid pa = other.GetComponentInChildren<PAsteroid>();
+            PSpaceObject pa = other.GetComponentInChildren<PSpaceObject>();
             Renderer stock = pa != null ? pa.VisualRenderer : null;
             if (stock == null) return null;
             LodSurface mine = Surface.Lod;

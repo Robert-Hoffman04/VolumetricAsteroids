@@ -30,9 +30,11 @@ namespace VolumetricAsteroids
             IDigShape parentMask = split.MaskKeeping(main.Label);
             if (parent.Field.CanDig(parentMask)) parent.Surface.Dig(parentMask);
 
-            var info = parent.part.FindModuleImplementing<ModuleAsteroidInfo>();
+            var info = parent.part.FindModuleImplementing<ModuleSpaceObjectInfo>();
             var astMod = parent.part.FindModuleImplementing<ModuleAsteroid>();
-            int seed = astMod != null ? astMod.seed : 0;
+            var cometMod = astMod == null ? parent.part.FindModuleImplementing<ModuleComet>() : null;
+            bool isComet = cometMod != null;
+            int seed = astMod != null ? astMod.seed : (cometMod != null ? cometMod.seed : 0);
             double totalMass = info != null ? info.currentMassVal : parent.part.mass;
             double totalThreshold = info != null ? info.massThresholdVal : totalMass * 0.2;
 
@@ -63,16 +65,16 @@ namespace VolumetricAsteroids
                     }
 
                     uint partId = ShipConstruction.GetUniqueFlightID(HighLogic.CurrentGame.flightState);
-                    ConfigNode partNode = ProtoVessel.CreatePartNode("PotatoRoid", partId);
+                    ConfigNode partNode = ProtoVessel.CreatePartNode(isComet ? "PotatoComet" : "PotatoRoid", partId);
 
                     ConfigNode mAst = partNode.AddNode("MODULE");
-                    mAst.AddValue("name", "ModuleAsteroid");
+                    mAst.AddValue("name", isComet ? "ModuleComet" : "ModuleAsteroid");
                     mAst.AddValue("isEnabled", "True");
                     mAst.AddValue("seed", seed);
                     mAst.AddValue("currentState", 1);
 
                     ConfigNode mInfo = partNode.AddNode("MODULE");
-                    mInfo.AddValue("name", "ModuleAsteroidInfo");
+                    mInfo.AddValue("name", isComet ? "ModuleCometInfo" : "ModuleAsteroidInfo");
                     mInfo.AddValue("isEnabled", "True");
                     mInfo.AddValue("currentMassVal", (totalMass * comp.Share).ToString("G17", CultureInfo.InvariantCulture));
                     mInfo.AddValue("massThresholdVal", (totalThreshold * comp.Share).ToString("G17", CultureInfo.InvariantCulture));

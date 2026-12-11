@@ -15,14 +15,6 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ---
 
-### 6. Comet Deformation
-- **Goal**: Extend volumetric deformation and splitting to stock comets (`ModuleComet`).
-- **Scope**:
-  - Support `ModuleComet` lifecycle, comet tail/dust/ion emitter anchoring, volatile mass accounting, and splitting.
-- **Done when**: Comets generate volumetric density fields matching stock shapes, can be drilled and split, and persist cleanly across saves.
-
----
-
 ## Volumetric Planets & Compatibility Polish
 
 ### 14. Indirect Mod Edge-Case Verification (SCANsat, MechJeb2, KER, etc.)

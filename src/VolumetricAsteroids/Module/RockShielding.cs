@@ -184,7 +184,7 @@ namespace VolumetricAsteroids
             for (int i = 0; i < n; i++)
             {
                 Part q = _hits[i].collider.gameObject.GetComponentUpwards<Part>();
-                if (q == null || q == self || _seen.Contains(q) || q.FindModuleImplementing<ModuleVolumetricAsteroid>() != null || q.FindModuleImplementing<ModuleAsteroid>() != null) continue;
+                if (q == null || q == self || _seen.Contains(q) || q.FindModuleImplementing<ModuleVolumetricAsteroid>() != null || q.FindModuleImplementing<ModuleAsteroid>() != null || q.FindModuleImplementing<ModuleComet>() != null) continue;
                 _seen.Add(q);
                 t += Math.Pow(Math.Max(0, q.mass + q.GetResourceMass()) * 1000 / 2699, 1.0 / 3);
             }

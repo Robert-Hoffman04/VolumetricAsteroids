@@ -58,7 +58,7 @@ namespace VolumetricAsteroids
                     return;
                 }
             }
-            var resMods = rock.part.FindModulesImplementing<ModuleAsteroidResource>();
+            var resMods = rock.part.FindModulesImplementing<ModuleSpaceObjectResource>();
             double sumAbund = 0;
             if (resMods != null)
                 foreach (var r in resMods)

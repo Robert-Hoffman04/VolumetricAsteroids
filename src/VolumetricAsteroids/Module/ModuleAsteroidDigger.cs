@@ -219,7 +219,7 @@ namespace VolumetricAsteroids
             if (part == null) return false;
             if (asteroid != null && asteroid.part != null)
             {
-                var resMods = asteroid.part.FindModulesImplementing<ModuleAsteroidResource>();
+                var resMods = asteroid.part.FindModulesImplementing<ModuleSpaceObjectResource>();
                 bool any = false;
                 if (resMods != null)
                     foreach (var r in resMods)
