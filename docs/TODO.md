@@ -4,17 +4,6 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ---
 
-## Parts & Gameplay
-
-### 4. Part Art Polish (Small Drill Model & Bore Head Texturing)
-- **Goal**: Upgrade the placeholder art for both existing digging parts.
-- **Scope**:
-  - Replace the small drill (`VADrill`) mesh with a higher-detail model.
-  - Improve texturing/materials on the 5 m bore head (`VABoreHead`).
-- **Done when**: Both parts look cohesive alongside stock/ReStock parts in VAB and flight (stock and Deferred).
-
----
-
 ## Volumetric Planets & Compatibility Polish
 
 ### 14. Indirect Mod Edge-Case Verification (SCANsat, MechJeb2, KER, etc.)

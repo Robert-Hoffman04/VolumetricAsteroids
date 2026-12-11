@@ -574,7 +574,6 @@ class Noise:
 def texture():
     """RGBA rows, top row first. Alpha is the shine (KSP/Specular)."""
     big, mid, fine = Noise(1, 16), Noise(2, 64), Noise(3, 256)
-    half = TEX // 2
     rows = []
     for y in range(TEX):
         v = 1 - (y + 0.5) / TEX
@@ -583,20 +582,34 @@ def texture():
             u = (x + 0.5) / TEX
             sq_x, sq_y = (0 if u < 0.5 else 1), (0 if v < 0.5 else 1)
             a, b = (u * 2) % 1, (v * 2) % 1
-            dirt = big.at(a * 4, b * 4) * 0.6 + mid.at(a * 16, b * 16) * 0.3 + fine.at(a * 64, b * 64) * 0.1
-            # plain metal: only a soft, large-scale variation in tone, no lines
-            if sq_y == 1 and sq_x == 0:          # plates, hub and back: girder grey
-                k = 118 + 16 * (dirt - 0.5)
-                rgba = (k, k, k + 3, 170)
-            elif sq_y == 1:                      # cutters: bright steel
-                k = 170 + 14 * (dirt - 0.5)
-                rgba = (k, k + 1, k + 4, 235)
-            elif sq_x == 0:                      # the small blocks: dark grey
-                k = 58 + 10 * (dirt - 0.5)
-                rgba = (k, k, k + 2, 140)
-            else:                                # the rim: a lighter grey
-                k = 140 + 14 * (dirt - 0.5)
-                rgba = (k, k, k + 3, 190)
+            dirt = big.at(a * 4, b * 4) * 0.55 + mid.at(a * 16, b * 16) * 0.30 + fine.at(a * 64, b * 64) * 0.15
+            brush = fine.at(a * 128, b * 8) - 0.5
+            if sq_y == 1 and sq_x == 0:          # plates, hub and back: bolted industrial steel deck plating
+                px, py = (a * 8) % 1, (b * 8) % 1
+                seam = px < 0.025 or py < 0.025
+                rivet = (0.06 < px < 0.10 or 0.90 < px < 0.94) and (abs((py * 4) % 1 - 0.5) < 0.14)
+                k = (64 if seam else (150 if rivet else 118)) + 22 * (dirt - 0.5) + 10 * brush
+                shine = 90 if seam else (210 if rivet else 165 - 35 * dirt)
+                rgba = (k, k + 1, k + 5, shine)
+            elif sq_y == 1:                      # cutters: machined tungsten-carbide steel with radial wear grooves
+                groove = 0.5 + 0.5 * math.sin(b * math.pi * 32)
+                k = 162 + 24 * groove + 16 * (dirt - 0.5) + 12 * brush
+                rgba = (k + 2, k + 2, k + 6, 220 + 30 * groove)
+            elif sq_x == 0:                      # mounts/blocks: dark cast gunmetal with heavy wear
+                seam = ((a * 6) % 1) < 0.03 or ((b * 6) % 1) < 0.03
+                k = (36 if seam else 64) + 16 * (dirt - 0.5) + 8 * brush
+                rgba = (k, k + 1, k + 4, 110 if seam else 145)
+            else:                                # outer rim: brushed steel with subtle yellow hazard accent strip
+                if 0.42 < b < 0.58:
+                    stripe = int((a * 16 + b * 16)) % 2 == 0
+                    if stripe:
+                        rgba = (218 + 18 * (dirt - 0.5), 168 + 14 * (dirt - 0.5), 34, 155)
+                    else:
+                        rgba = (38 + 10 * (dirt - 0.5), 38 + 10 * (dirt - 0.5), 42 + 10 * (dirt - 0.5), 120)
+                else:
+                    seam = ((a * 8) % 1) < 0.02
+                    k = (82 if seam else 146) + 20 * (dirt - 0.5) + 12 * brush
+                    rgba = (k, k + 1, k + 4, 185 - 25 * dirt)
             row += bytes(max(0, min(255, int(c))) for c in rgba)
         rows.append(bytes(row))
     return rows
