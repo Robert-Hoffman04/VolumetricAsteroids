@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using UnityEngine;
+using VolumetricAsteroids.Core;
 
 namespace VolumetricAsteroids
 {
@@ -42,10 +43,21 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>Distributes removed asteroid resource mass (metric tons) across the drills that dug this batch.</summary>
-        public void DepositAsteroid(ModuleVolumetricAsteroid rock, double removedResourceTons)
+        public void DepositAsteroid(ModuleVolumetricAsteroid rock, double removedResourceTons, Double3 cutCenter = default)
         {
             double totalW = TakeBatch();
             if (rock == null || rock.part == null || !(removedResourceTons > 0) || !(totalW > 0)) return;
+            // If the asteroid uses a ResourceTemplate (+ optional 3D VeinField), blend primary + vein resources at the dig site
+            if (rock.Template != null)
+            {
+                var mix = rock.Template.ResourceMix(cutCenter);
+                if (mix.Count > 0)
+                {
+                    foreach (var kv in mix)
+                        if (kv.Value > 0) DepositAcrossBatch(kv.Key, removedResourceTons * kv.Value, totalW);
+                    return;
+                }
+            }
             var resMods = rock.part.FindModulesImplementing<ModuleAsteroidResource>();
             double sumAbund = 0;
             if (resMods != null)

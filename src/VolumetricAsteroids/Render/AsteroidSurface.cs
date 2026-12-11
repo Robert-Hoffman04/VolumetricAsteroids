@@ -87,6 +87,8 @@ namespace VolumetricAsteroids
 
         /// <summary>Its dug chunks are swapped in the same frame as their pictures. May be null.</summary>
         public IDigCollision Collision;
+        /// <summary>Optional thread-safe per-vertex colour tint for asteroids (from ResourceTemplate + 3D VeinField).</summary>
+        public Func<Double3, float, Color> AsteroidTint;
 
         /// <summary>Called when the first set is about to be shown, when a later one was, and on an error (once).</summary>
         public Action First, Swapped;
@@ -585,6 +587,7 @@ namespace VolumetricAsteroids
             double extent = _extent, factor = _full ? double.PositiveInfinity : Settings.DetailDistance;
             RockMaterial.Cut cut = _cut;
             SurfacePaint paint = _paint;
+            Func<Double3, float, Color> tint = AsteroidTint;
             LodCache cache = _lodCache;
             bool planet = _planet;
             var have = new HashSet<LodKey>(_shown.Keys);
@@ -616,7 +619,7 @@ namespace VolumetricAsteroids
                     r.Wanted = wanted; r.Missing = missing.Count; r.Listed = true;
                     // nearest first: a dig's pieces, and the ground around the viewpoint while the rest is still being made
                     if (eyes.Length > 0) missing.Sort((a, b) => Away(surface, a, eyes[0]).CompareTo(Away(surface, b, eyes[0])));
-                    foreach (LodKey k in missing) { patches.TryGetValue(k, out GridPatch gp); WorkQueue.Add(() => Make(r, surface, k, cut, paint, planet, gp), r.Digs.Length > 0); }
+                    foreach (LodKey k in missing) { patches.TryGetValue(k, out GridPatch gp); WorkQueue.Add(() => Make(r, surface, k, cut, paint, planet, gp, tint), r.Digs.Length > 0); }
                 }
                 catch (Exception e) { r.Error = e; r.Listed = true; }
             });
@@ -628,7 +631,7 @@ namespace VolumetricAsteroids
             return (new Double3((k.Coord.X + 0.5) * size, (k.Coord.Y + 0.5) * size, (k.Coord.Z + 0.5) * size) - eye).LengthSquared;
         }
 
-        private static void Make(Request r, LodSurface surface, LodKey k, RockMaterial.Cut cut, SurfacePaint paint, bool planet, GridPatch patch = null)
+        private static void Make(Request r, LodSurface surface, LodKey k, RockMaterial.Cut cut, SurfacePaint paint, bool planet, GridPatch patch = null, Func<Double3, float, Color> tint = null)
         {
             if (r.Cancelled || r.Error != null) return;
             try
@@ -636,7 +639,7 @@ namespace VolumetricAsteroids
                 if (_mesher == null) _mesher = new LodMesher();
                 long t0 = Stopwatch.GetTimestamp();
                 _mesher.Patch = patch;
-                Made made = Convert(_mesher.Build(surface, k), cut, paint, planet);
+                Made made = Convert(_mesher.Build(surface, k), cut, paint, planet, tint);
                 long dt = Stopwatch.GetTimestamp() - t0;
                 System.Threading.Interlocked.Add(ref r.MakeTicks, dt);
                 if (k.Level < r.LevelTicks.Length) { System.Threading.Interlocked.Add(ref r.LevelTicks[k.Level], dt); System.Threading.Interlocked.Increment(ref r.LevelMade[k.Level]); }
@@ -646,7 +649,7 @@ namespace VolumetricAsteroids
             catch (Exception e) { r.Error = e; }
         }
 
-        private static Made Convert(LodMesh m, RockMaterial.Cut cutMaterial, SurfacePaint paint = null, bool planet = false)
+        private static Made Convert(LodMesh m, RockMaterial.Cut cutMaterial, SurfacePaint paint = null, bool planet = false, Func<Double3, float, Color> tint = null)
         {
             if (m == null) return null;
             int n = m.VertexCount;
@@ -695,7 +698,12 @@ namespace VolumetricAsteroids
                 else if (i < n)
                 {
                     r.Uv[i] = new Vector2(m.Uv[2 * v], height);
-                    r.Colors[i] = new Color32(255, 255, 255, 255);
+                    if (tint != null)
+                    {
+                        Color tc = tint(m.Origin + new Double3(p.x, p.y, p.z), height);
+                        r.Colors[i] = new Color32((byte)(Mathf.Clamp01(tc.r) * 255f), (byte)(Mathf.Clamp01(tc.g) * 255f), (byte)(Mathf.Clamp01(tc.b) * 255f), 255);
+                    }
+                    else r.Colors[i] = new Color32(255, 255, 255, 255);
                     if (r.Tangents != null) r.Tangents[i] = new Vector4(1, 0, 0, 1);
                 }
                 else
@@ -707,7 +715,16 @@ namespace VolumetricAsteroids
                     r.Uv[i] = kind == 0 ? new Vector2(q.z * s, q.y * s) : kind == 1 ? new Vector2(q.x * s, q.z * s) : new Vector2(q.x * s, q.y * s);
                     r.Tangents[i] = kind == 0 ? new Vector4(0, 0, 1, -sign) : new Vector4(1, 0, 0, kind == 1 ? -sign : sign);
                     // the colour the outside has at this height; no darkening by depth, the game's shaders multiply lamps by it too
-                    r.Colors[i] = cutMaterial.At(height);
+                    Color32 baseC = cutMaterial.At(height);
+                    if (tint != null)
+                    {
+                        Color tc = tint(m.Origin + new Double3(p.x, p.y, p.z), height);
+                        baseC = new Color32(
+                            (byte)(Mathf.Clamp01(baseC.r / 255f * tc.r) * 255f),
+                            (byte)(Mathf.Clamp01(baseC.g / 255f * tc.g) * 255f),
+                            (byte)(Mathf.Clamp01(baseC.b / 255f * tc.b) * 255f), 255);
+                    }
+                    r.Colors[i] = baseC;
                 }
                 lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
             }

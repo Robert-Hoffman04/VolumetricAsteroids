@@ -34,37 +34,6 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ---
 
-## Resource Templates, Veins & Visuals
-
-### 7. Resource Template System
-- **Goal**: Config-driven resource loadouts so asteroids (and optionally veins) carry configurable mixes of resources by shape recipe or orbital region.
-- **Scope**:
-  - Add resource + density/concentration config nodes alongside `VOLUMETRIC_ASTEROID_SHAPE` (and/or standalone `VOLUMETRIC_RESOURCE_TEMPLATE` nodes selectable by orbit/body/class/weight).
-  - Persist the resolved template per asteroid in the save so config edits don't mutate already-visited rocks.
-  - Feed directly into Digging → Resource Yield (#1).
-- **Done when**: Custom ModuleManager configs can define multi-resource asteroid templates that visibly and mechanically govern what is mined.
-
----
-
-### 8. Asteroid / Terrain Coloring, Emissives & Custom Shaders
-- **Goal**: Richer visual customization tied to resource templates (e.g., glowing magic boulders, molten/lava chunks, mineral-tinted rock).
-- **Scope**:
-  - Support 3–5 key RGBA color gradients (A = glossiness/smoothness) or gradient map textures in template/shape configs.
-  - Support emissive color/intensity controls.
-  - Allow specifying a custom shader/material override in config, plus compiled Unity 2019.4 (stock) and Unity 6 (Retooled) shader AssetBundles under `GameData/VolumetricAsteroids/Shaders/`.
-- **Done when**: Templates can drive asteroid coloration, glossiness, emission, and optional custom shaders in both stock KSP and Retooled (and Deferred).
-
----
-
-### 9. Internal Hot Spots / Ore Veins
-- **Goal**: Pockets or veins of a secondary resource template inside an asteroid, with configurable volume fraction (min/max) and blended colors.
-- **Scope**:
-  - Implement as a pure deterministic 3D field `(seed, localPos) -> blendWeight` (no extra per-voxel storage in `DensityField` or `.vad` files).
-  - Sample the vein blend during meshing to lerp vertex colors/emissives from the secondary template, and during digging to compute the mixed resource yield.
-- **Done when**: Drilling into an asteroid reveals visually distinct mineral veins that yield the secondary template's resources when cut.
-
----
-
 ## Volumetric Planets & Compatibility Polish
 
 ### 13. `VertexHeightOblateAdvanced` `ContactBinary` Mode

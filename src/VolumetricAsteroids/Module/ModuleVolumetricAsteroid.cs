@@ -62,6 +62,9 @@ namespace VolumetricAsteroids
         private float _changed, _packed;
         private float _holdSince = -1;
         private string _size;
+        private string _savedTemplate, _savedVein;
+        private double _savedVeinFrac;
+        private Double3 _lastCutCenter;
         /// <summary>For testing.</summary>
         public static bool NoHold;
         public const string DigsKey = "digs", UnreadableKey = "unreadableDigs";
@@ -70,6 +73,7 @@ namespace VolumetricAsteroids
         public AsteroidCollision Collision { get; private set; }
         public DensityField Field { get; private set; }
         public string RecipeName { get; private set; }
+        public VeinField Template { get; private set; }
         public string Error { get; private set; }
         public bool Shown => _phase == Phase.Shown;
         public bool HasFailed => _phase == Phase.Failed;
@@ -99,6 +103,9 @@ namespace VolumetricAsteroids
             // a rock that loads within unpacking range would unpack before its first Update
             if (_digs != null && HighLogic.LoadedSceneIsFlight && !NoHold) OrbitPhysicsManager.HoldVesselUnpack(3);
             Read(node, "shapeRadius", ref _radius);
+            _savedTemplate = node.GetValue("resourceTemplate") ?? _savedTemplate;
+            _savedVein = node.GetValue("veinTemplate") ?? _savedVein;
+            Read(node, "veinFraction", ref _savedVeinFrac);
         }
 
         private static void Read(ConfigNode n, string key, ref double v)
@@ -121,6 +128,13 @@ namespace VolumetricAsteroids
             node.AddNode(_saved.CreateCopy());
             node.AddValue("voxelSize", _voxel.ToString("G17", CultureInfo.InvariantCulture));
             node.AddValue("shapeRadius", _radius.ToString("G17", CultureInfo.InvariantCulture));
+            if (Template != null && Template.Primary != null && !string.IsNullOrEmpty(Template.Primary.Name))
+                node.AddValue("resourceTemplate", Template.Primary.Name);
+            if (Template != null && Template.Secondary != null && !string.IsNullOrEmpty(Template.Secondary.Name))
+            {
+                node.AddValue("veinTemplate", Template.Secondary.Name);
+                node.AddValue("veinFraction", Template.Fraction.ToString("G17", CultureInfo.InvariantCulture));
+            }
         }
 
         /// <summary>Chunks that a save made now would hold. Digs in progress aren't in it. For testing.</summary>
@@ -287,7 +301,7 @@ namespace VolumetricAsteroids
             if (info != null && factor < 1)
                 removedOreTons = Math.Max(0, info.currentMassVal - info.massThresholdVal) * (1.0 - factor);
             ScaleMass(factor);
-            if (removedOreTons > 0) _yield.DepositAsteroid(this, removedOreTons);
+            if (removedOreTons > 0) _yield.DepositAsteroid(this, removedOreTons, _lastCutCenter);
             else _yield.Clear();
             _share = now;
             AimAt(edits);
@@ -516,9 +530,18 @@ namespace VolumetricAsteroids
             _share = _volume.Remaining(plan.Surface.Field.Edits);
             Field = plan.Surface.Field; Extent = plan.Extent; BuildMs = plan.Ms;
             Reach();
+            int seed = part.FindModuleImplementing<ModuleAsteroid>()?.seed ?? 0;
+            string bodyName = vessel?.orbit?.referenceBody?.bodyName ?? "";
+            Template = AsteroidTemplates.Resolve(_savedTemplate, _savedVein, _savedVeinFrac, plan.Resolved, bodyName, _size, RecipeName, seed, plan.Extent);
             Material m = RockMaterial.For(_stock, plan.Extent, out bool made);
+            if (Template != null) m = AsteroidTemplates.ApplyMaterial(m, Template.Primary, ref made);
             if (made) _made = m;
             Surface = AsteroidSurface.Create(_stock.transform, plan.Surface, plan.Extent, _stock, m, part);
+            if (Template != null && (Template.Primary.HasColoring || (Template.Secondary != null && Template.Secondary.HasColoring)))
+            {
+                VeinField vf = Template;
+                Surface.AsteroidTint = (pos, relH) => AsteroidTemplates.ColorAt(vf, pos, relH);
+            }
             Surface.Failed = Fail;
             Surface.First = () =>
             {
@@ -608,7 +631,7 @@ namespace VolumetricAsteroids
             Double3[] grips = Grips();
             if (grips.Length > 0) dig = new DigExcept(dig, grips, Settings.GripRadius);
             if (!Field.CanDig(dig)) return false; // wholly outside the edit range: Field.Dig would throw
-            if (digger != null) _yield.Add(digger, radius * radius);
+            if (digger != null) { _yield.Add(digger, radius * radius); _lastCutCenter = (from + to) * 0.5; }
             Surface.Dig(dig);
             return true;
         }
