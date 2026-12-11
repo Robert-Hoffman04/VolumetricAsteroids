@@ -6,14 +6,6 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ## Volumetric Planets & Compatibility Polish
 
-### 14. Indirect Mod Edge-Case Verification (SCANsat, MechJeb2, KER, etc.)
-- **Goal**: Dedicated in-game verification of mods that consume terrain height/colliders indirectly around dug sites.
-- **Scope**:
-  - Verify SCANsat mapping, MechJeb2 landing prediction/autopilot near or inside dug craters, KER terrain altitude, and SpaceXLegs / PlanetsideExplorationTechnologies bases placed on dug terrain.
-- **Done when**: Any discovered edge cases are fixed or documented in `docs/COMPATIBILITY.md`.
-
----
-
 ### 15. Additional Planet Pack Compatibility
 - **Goal**: Test and port any unported PQS mods or edge cases used by popular third-party planet packs.
 - **Scope**:
