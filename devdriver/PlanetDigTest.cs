@@ -30,6 +30,7 @@ namespace VolumetricAsteroidsDev
             yield return new WaitForSecondsRealtime(3);
             if ("overhang".Equals(BodyName, StringComparison.OrdinalIgnoreCase)) yield return Guarded(Overhang(), "overhang");
             else if ("ocean".Equals(BodyName, StringComparison.OrdinalIgnoreCase)) yield return Guarded(OceanShot(), "ocean");
+            else if ("eva".Equals(BodyName, StringComparison.OrdinalIgnoreCase)) yield return Guarded(EvaTools(), "eva");
             else yield return Guarded(Dig(), "dig");
             _done = true;
         }
@@ -344,6 +345,50 @@ namespace VolumetricAsteroidsDev
             // Face east (out over the open ocean)
             yield return Shot("ocean-low", 0.22f, 1.57f, 35);
             yield return Shot("ocean-high", 0.45f, 1.57f, 220);
+        }
+
+        /// <summary>Verifies VAHandDrill part/MM patch and detonates a VADynamite shaped charge on Kerbin.</summary>
+        private IEnumerator EvaTools()
+        {
+            AvailablePart handDrill = PartLoader.getPartInfoByName("VAHandDrill");
+            AvailablePart dynamite = PartLoader.getPartInfoByName("VADynamite");
+            AvailablePart kerbal = PartLoader.getPartInfoByName("kerbalEVA");
+            Check(handDrill != null, "eva: VAHandDrill part loaded");
+            Check(dynamite != null, "eva: VADynamite part loaded");
+            Check(kerbal != null && kerbal.partPrefab.FindModuleImplementing<ModuleEvaHandDrill>() != null, "eva: kerbalEVA has ModuleEvaHandDrill patched");
+
+            CelestialBody k = FlightGlobals.GetHomeBody();
+            double lat = -0.0486, lon = -74.78;
+            ConfigNode[] parts = PhysicsSpike.Stack("VADynamite");
+            ConfigNode n = ProtoVessel.CreateVesselNode("charge rig", VesselType.Probe, new Orbit(0, 0, k.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), k), 0, parts);
+            PlaceLanded(n, k, lat, lon, 1.0);
+            Vector3 up = k.bodyTransform.InverseTransformDirection((Vector3)k.GetSurfaceNVector(lat, lon));
+            n.SetValue("rot", KSPUtil.WriteQuaternion(Quaternion.FromToRotation(Vector3.up, up)), true);
+            Game g = HighLogic.CurrentGame.Updated();
+            g.flightState.protoVessels.Clear();
+            g.flightState.protoVessels.Add(new ProtoVessel(n, g));
+            GamePersistence.SaveGame(g, "persistent", Save, SaveMode.OVERWRITE);
+            Game g1 = GamePersistence.LoadGame("persistent", Save, true, false);
+            FlightDriver.StartAndFocusVessel(g1, 0);
+            yield return new WaitForSecondsRealtime(2);
+            yield return Ready("eva");
+            Vessel v = FlightGlobals.ActiveVessel;
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Part cp = v.parts.First(p => p.partInfo.name == "VADynamite");
+            var charge = cp.FindModuleImplementing<ModuleExplosiveCharge>();
+            Check(charge != null, "eva: VADynamite has ModuleExplosiveCharge");
+            Vector3 at = cp.transform.position;
+            double lat0 = k.GetLatitude(at), lon0 = k.GetLongitude(at), before = k.TerrainAltitude(lat0, lon0, true);
+            charge.blastShape = "Cone";
+            charge.blastRadius = 4.5f;
+            charge.blastDepth = 9f;
+            bool dug = charge.Detonate();
+            Check(dug && charge.Detonated, "eva: VADynamite Cone blast detonated");
+            yield return new WaitForSecondsRealtime(4);
+            yield return Until(() => !t.Surface.Busy, 30, "eva blast surface ready");
+            double after = k.TerrainAltitude(lat0, lon0, true);
+            Trace("eva: crater depth " + S(Math.Round(before - after, 2)) + " m (" + S(Math.Round(before, 2)) + " -> " + S(Math.Round(after, 2)) + ")");
+            Check(before - after > 3.0, "eva: shaped charge carved crater (" + S(Math.Round(before - after, 1)) + " m deep)");
         }
     }
 }

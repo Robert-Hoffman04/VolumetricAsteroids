@@ -6,25 +6,6 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ## Parts & Gameplay
 
-### 2. Kerbal EVA Hand Drill
-- **Goal**: Inventory-only EVA part that equips a Kerbal to dig into asteroids and planets using the same volumetric digging path as ship drills.
-- **Scope**:
-  - New EVA inventory part config + model/animation under `GameData/VolumetricAsteroids/Parts/`.
-  - Hooks into `ModuleAsteroidDigger` (or a thin EVA wrapper) with appropriate reach, cut radius, EC/effort, and Parallax boulder clearing.
-- **Done when**: An EVA Kerbal can carry, equip, and dig tunnels/holes into both asteroids and planets, with edits saving and reloading cleanly.
-
----
-
-### 3. EVA Dynamite / Shaped Charges
-- **Goal**: Placeable EVA explosive part that carves a large volume in a single detonation instead of drilling bit by bit.
-- **Scope**:
-  - New EVA inventory/surface-attachable part under `GameData/VolumetricAsteroids/Parts/`.
-  - Configurable blast shape (e.g., sphere, directional cone, cylinder/tunnel) and fuse/remote trigger.
-  - Applies a single `DigShape` cut to the target asteroid or planet, clears nearby Parallax/stock scatter around the crater, and triggers blast VFX/sound.
-- **Done when**: A Kerbal can place and detonate a charge on an asteroid or planet, producing the configured crater/tunnel shape with synced colliders and persisted `.vad` edits.
-
----
-
 ### 4. Part Art Polish (Small Drill Model & Bore Head Texturing)
 - **Goal**: Upgrade the placeholder art for both existing digging parts.
 - **Scope**:
