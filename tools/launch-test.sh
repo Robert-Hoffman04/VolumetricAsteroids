@@ -54,9 +54,32 @@ for x in m[0]["mappings"]:
     print('\n[[mappings]]\nsource = "${MOD}/%s"\ntarget = "%s"\nreadonly = true' % (x["source"], x["target"]))
 PY
   ver=$(cd "$STORE/$mod" && ls -d */ | tr -d / | sort -V | tail -1)
-  for d in "$STORE/$mod/$ver/content/GameData/"*; do
-    printf '\n[[mappings]]\nsource = "%s"\ntarget = "GameData/%s"\nreadonly = true\n' "\${MOD}/$mod/$ver/content/GameData/$(basename "$d")" "$(basename "$d")" >>"$I/instance.toml"
-  done
+  gd=$(find "$STORE/$mod/$ver/content" -maxdepth 3 -type d -name GameData | head -1)
+  if [ -n "$gd" ]; then
+    rel="${gd#$STORE/}"
+    for d in "$gd"/*; do
+      [ -e "$d" ] || continue
+      bn="$(basename "$d")"
+      # Shared container folders (001_DuckweedUtils, PromisedWorlds) hold per-mod subfolders: map children to avoid duplicate targets
+      if [ -d "$d" ] && { [ "$bn" = "001_DuckweedUtils" ] || [ "$bn" = "PromisedWorlds" ]; }; then
+        for sub in "$d"/*; do
+          [ -e "$sub" ] || continue
+          sbn="$(basename "$sub")"
+          if [ -d "$sub" ] && [ "$sbn" = "_Systems" ]; then
+            for ssub in "$sub"/*; do
+              [ -e "$ssub" ] || continue
+              ssbn="$(basename "$ssub")"
+              printf '\n[[mappings]]\nsource = "${MOD}/%s/%s/%s/%s"\ntarget = "GameData/%s/%s/%s"\nreadonly = true\n' "$rel" "$bn" "$sbn" "$ssbn" "$bn" "$sbn" "$ssbn" >>"$I/instance.toml"
+            done
+          else
+            printf '\n[[mappings]]\nsource = "${MOD}/%s/%s/%s"\ntarget = "GameData/%s/%s"\nreadonly = true\n' "$rel" "$bn" "$sbn" "$bn" "$sbn" >>"$I/instance.toml"
+          fi
+        done
+      else
+        printf '\n[[mappings]]\nsource = "${MOD}/%s/%s"\ntarget = "GameData/%s"\nreadonly = true\n' "$rel" "$bn" "$bn" >>"$I/instance.toml"
+      fi
+    done
+  fi
 done
 [ -f "$U/settings.cfg" ] || cp "$REPO/tools/instances/settings.cfg" "$U/"
 rm -f "$L" "$T" "$U"/volasteroids-*.png "$U"/volasteroids-*.ppm

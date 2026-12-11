@@ -1235,4 +1235,102 @@ namespace VolumetricAsteroids.Core.Pqs
             return Add(h, Pad(add));
         }
     }
+
+    /// <summary>Stock PQSMod_VertexHeightOblate: height += sin(pi * v)^pow * height.</summary>
+    public sealed class PqsVertexHeightOblate : PqsMod
+    {
+        private readonly double _height, _pow;
+        public PqsVertexHeightOblate(double height, double pow) { _height = height; _pow = pow; Name = "VertexHeightOblate"; }
+        public override bool ChangesHeight => true;
+        public override void Height(PqsVertex v) => v.Height += Math.Pow(Math.Sin(Math.PI * v.V), _pow) * _height;
+        public override Interval Bound(PqsCone c, Interval h)
+        {
+            c.MapBox(out _, out _, out double v0, out double v1);
+            v0 = Math.Max(0.0, v0); v1 = Math.Min(1.0, v1);
+            double s0 = Math.Sin(Math.PI * v0), s1 = Math.Sin(Math.PI * v1);
+            double lo = Math.Min(s0, s1);
+            double hi = v0 <= 0.5 && v1 >= 0.5 ? 1.0 : Math.Max(s0, s1);
+            double p0 = Math.Pow(Math.Max(0.0, lo), _pow), p1 = Math.Pow(Math.Max(0.0, hi), _pow);
+            double a = p0 * _height, b = p1 * _height;
+            return Add(h, Pad(new Interval(Math.Min(a, b), Math.Max(a, b))));
+        }
+    }
+
+    /// <summary>Stock PQSMod_VertexColorMapBlend: blends vertex color toward a color map.</summary>
+    public sealed class PqsColorMapBlend : PqsMod
+    {
+        private readonly PqsMap _map; private readonly float _blend;
+        public PqsColorMapBlend(PqsMap map, float blend) { _map = map; _blend = blend; Name = "VertexColorMapBlend"; }
+        public override bool Paints => true;
+        public override void Paint(PqsVertex v)
+        {
+            float r = _map.Sample(v.U, v.V, 0), g = _map.Sample(v.U, v.V, 1), b = _map.Sample(v.U, v.V, 2), a = _map.Sample(v.U, v.V, 3);
+            float t = _blend < 0f ? 0f : _blend > 1f ? 1f : _blend;
+            v.R += (r - v.R) * t; v.G += (g - v.G) * t; v.B += (b - v.B) * t; v.A += (a - v.A) * t;
+        }
+    }
+
+    /// <summary>
+    /// KopernicusExpansion KEX-RegionalPQSMods wrapper: runs an inner PqsMod and blends its height delta by the red channel
+    /// (and color delta by alpha, or red when !splitChannels) of a regional multiplier map.
+    /// </summary>
+    public sealed class PqsRegional : PqsMod
+    {
+        private readonly PqsMod _inner;
+        private readonly PqsMap _map;
+        private readonly bool _split;
+        public PqsRegional(PqsMod inner, PqsMap multiplierMap, bool splitChannels)
+        {
+            _inner = inner; _map = multiplierMap; _split = splitChannels;
+            Name = inner.Name + "Regional";
+        }
+        public override int SlotCount => _inner.SlotCount;
+        public override bool ChangesHeight => _inner.ChangesHeight;
+        public override bool Paints => _inner.Paints;
+
+        public override void Height(PqsVertex v)
+        {
+            _inner.Slot = Slot;
+            float mr = _map.Sample(v.U, v.V, 0);
+            float ma = _split ? _map.Sample(v.U, v.V, 3) : mr;
+            double h0 = v.Height;
+            float r0 = v.R, g0 = v.G, b0 = v.B, a0 = v.A;
+            _inner.Height(v);
+            v.Height = h0 + (v.Height - h0) * mr;
+            v.R = r0 + (v.R - r0) * ma; v.G = g0 + (v.G - g0) * ma; v.B = b0 + (v.B - b0) * ma; v.A = a0 + (v.A - a0) * ma;
+        }
+
+        public override void HeightOnly(PqsVertex v)
+        {
+            _inner.Slot = Slot;
+            float mr = _map.Sample(v.U, v.V, 0);
+            double h0 = v.Height;
+            _inner.HeightOnly(v);
+            v.Height = h0 + (v.Height - h0) * mr;
+        }
+
+        public override void Paint(PqsVertex v)
+        {
+            _inner.Slot = Slot;
+            float mr = _map.Sample(v.U, v.V, 0);
+            float ma = _split ? _map.Sample(v.U, v.V, 3) : mr;
+            float r0 = v.R, g0 = v.G, b0 = v.B, a0 = v.A;
+            _inner.Paint(v);
+            v.R = r0 + (v.R - r0) * ma; v.G = g0 + (v.G - g0) * ma; v.B = b0 + (v.B - b0) * ma; v.A = a0 + (v.A - a0) * ma;
+        }
+
+        public override Interval Bound(PqsCone c, Interval h)
+        {
+            if (!_inner.ChangesHeight) return h;
+            Interval ih = _inner.Bound(c, h);
+            // Inner height delta is bounded by [ih.Lo - h.Hi, ih.Hi - h.Lo], scaled by multiplier in [0, 1]
+            c.MapBox(out double u0, out double u1, out double v0, out double v1);
+            Interval m = _map.Range(u0, u1, v0, v1);
+            double dLo = Math.Min(0.0, ih.Lo - h.Lo);
+            double dHi = Math.Max(0.0, ih.Hi - h.Hi);
+            double lo = h.Lo + Math.Min(dLo * m.Lo, dLo * m.Hi);
+            double hi = h.Hi + Math.Max(dHi * m.Lo, dHi * m.Hi);
+            return Pad(new Interval(Math.Min(h.Lo, lo), Math.Max(h.Hi, hi)));
+        }
+    }
 }

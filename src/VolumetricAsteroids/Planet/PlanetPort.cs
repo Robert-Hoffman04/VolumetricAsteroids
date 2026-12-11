@@ -148,11 +148,36 @@ namespace VolumetricAsteroids
             // KSPCommunityFixes' scatter fix: the same longitude wrap as Kopernicus's
             "KSPCommunityFixes.BugFixes.ScatterDistribution" };
 
-        /// <summary>The ported mod, or throws NotSupportedException if there is none.</summary>
-        public static PqsMod Mod(PQSMod m, PqsSphere sphere)
+        /// <summary>16-bit heightmap as KEX-VertexHeightMap16 samples it: (b | (g &lt;&lt; 8)) / 65535f.</summary>
+        public static PqsMap HeightMap16(MapSO m)
         {
-            Type t = m.GetType();
+            if (m == null) throw new NotSupportedException("no map");
+            int w = m.Width, h = m.Height;
+            m.GetPixelColor32(0, 0);
+            var px = new float[w * h];
+            for (int y = 0, i = 0; y < h; y++)
+                for (int x = 0; x < w; x++, i++)
+                {
+                    Color32 c = m.GetPixelColor32(x, y);
+                    px[i] = (c.b | (c.g << 8)) / 65535f;
+                }
+            return new PqsMap(w, h, 1, px, Mode(m));
+        }
+
+        /// <summary>The ported mod, or throws NotSupportedException if there is none.</summary>
+        public static PqsMod Mod(PQSMod m, PqsSphere sphere) => ModCore(m, m.GetType(), sphere);
+
+        private static PqsMod ModCore(PQSMod m, Type t, PqsSphere sphere)
+        {
             string n = t.Name;
+            // KEX-RegionalPQSMods dynamically subclasses any PQSMod with multiplierMap + splitChannels
+            if (n.EndsWith("Regional", StringComparison.Ordinal) && t.GetField("multiplierMap", Any) != null && t.BaseType != null && typeof(PQSMod).IsAssignableFrom(t.BaseType))
+            {
+                MapSO mult = F<MapSO>(m, "multiplierMap");
+                bool split = F<bool>(m, "splitChannels");
+                PqsMod inner = ModCore(m, t.BaseType, sphere);
+                return mult != null ? new PqsRegional(inner, ColorMap(mult), split) : inner;
+            }
             if (Inert.Contains(n)) return new PqsNoOp(n);
             if (t.FullName == "Parallax.PQS_Mods.PQSMod_MapDecalVertexRemoveScatter")
             {
@@ -172,6 +197,11 @@ namespace VolumetricAsteroids
             {
                 var a = (PQSMod_VertexHeightMap)m;
                 return new PqsMitchellHeightMap(HeightMap(a.heightMap), a.heightMapDeformity, a.heightMapOffset, F<double>(m, "B"), F<double>(m, "C"));
+            }
+            if (t.Name == "PQSMod_VertexHeightMap16")
+            {
+                var a = (PQSMod_VertexHeightMap)m;
+                return new PqsHeightMap(HeightMap16(a.heightMap), a.heightMapDeformity, a.heightMapOffset);
             }
             if (t.Name == "PQSMod_VertexHeightOblateAdvanced")
             {
@@ -193,6 +223,10 @@ namespace VolumetricAsteroids
                     return new PqsHeightMap(HeightMap(a.heightMap), a.heightMapDeformity, a.heightMapOffset);
                 case PQSMod_VertexHeightOffset a when t == typeof(PQSMod_VertexHeightOffset):
                     return new PqsHeightOffset(a.offset);
+                case PQSMod_VertexHeightOblate a when t == typeof(PQSMod_VertexHeightOblate):
+                    return new PqsVertexHeightOblate(a.height, a.pow);
+                case PQSMod_VertexColorMapBlend a when t == typeof(PQSMod_VertexColorMapBlend):
+                    return new PqsColorMapBlend(ColorMap(a.vertexColorMap), a.blend);
                 case PQSMod_FlattenOcean a when t == typeof(PQSMod_FlattenOcean):
                     return new PqsFlattenOcean(Convert.ToDouble(F<object>(a, "oceanRad")));
                 case PQSMod_VertexHeightNoise a when t == typeof(PQSMod_VertexHeightNoise):
