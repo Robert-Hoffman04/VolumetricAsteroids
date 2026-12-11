@@ -42,6 +42,9 @@ namespace VolumetricAsteroids
         /// <summary>The last state, for tests: true when the last tick cut rock.</summary>
         public bool Cutting { get; private set; }
         public int Digs { get; private set; }
+        /// <summary>Cumulative resource units deposited into the vessel's tanks by this drill in this flight.</summary>
+        public double OreCollected { get; private set; }
+        internal void AddCollected(double units) { OreCollected += units; }
 
         // the turning head and its rollers
         private Transform _spin;
@@ -159,13 +162,13 @@ namespace VolumetricAsteroids
             {
                 Transform t = m.part.transform;
                 if (FirstRock(w => Rock(m, t, w), tip, ahead, out depth))
-                { rock = m; local = w => AsteroidCollision.D(t.InverseTransformPoint(w)); world = d => t.TransformPoint(AsteroidCollision.V(d)); cut = m.DigCapsule; break; }
+                { rock = m; local = w => AsteroidCollision.D(t.InverseTransformPoint(w)); world = d => t.TransformPoint(AsteroidCollision.V(d)); cut = (a, b, r) => m.DigCapsule(a, b, r, this); break; }
             }
             if (rock == null && PlanetDigs.Ground(vessel, out PlanetTerrain ground))
             {
                 PlanetCollision c = ground.Collision; DensityField f = ground.Field;
                 if (FirstRock(w => f.Evaluate(c.Local(w)) > 0, tip, ahead, out depth))
-                { rock = ground; local = c.Local; world = c.WorldPoint; cut = PlanetDigs.DigCapsule; }
+                { rock = ground; local = c.Local; world = c.WorldPoint; cut = (a, b, r) => PlanetDigs.DigCapsule(a, b, r, this); }
                 else if (ClearParallaxBoulder(ground, tip, ahead, dt)) return;
             }
             float body = Mathf.Min(bodyRadius, digRadius * 0.95f);

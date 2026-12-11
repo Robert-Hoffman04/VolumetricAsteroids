@@ -20,9 +20,12 @@ namespace VolumetricAsteroids
             public EditTree Edits;       // what is dug now, null if only the file is known
             public bool Stale;           // Edits newer than File
             public DigPacker Packer;
+            public DugVolume Volume;
+            public double LastVolume;
         }
 
         private static readonly Dictionary<string, Body> Bodies = new Dictionary<string, Body>();
+        private static readonly DigYield Yield = new DigYield();
         private static string _folder;
         /// <summary>For tests: digs asked for, files written, last load's outcome.</summary>
         public static int Digs, Written;
@@ -102,7 +105,17 @@ namespace VolumetricAsteroids
                 catch (Exception e) { LastLoad = name + ": unreadable, " + e.Message; Debug.LogWarning("[VolumetricAsteroids] digs in " + name + " couldn't be read: " + e.Message); }
             }
             if (b.Edits != null) t.Field.Edits = b.Edits;
+            b.Volume = new DugVolume(t.Field);
+            b.LastVolume = b.Edits != null && !b.Edits.IsEmpty ? b.Volume.Removed(b.Edits).V : 0;
+            Yield.Clear();
             Debug.Log("[VolumetricAsteroids] planet " + name + " digs " + (b.Edits == null || b.Edits.IsEmpty ? "none" : "loaded from " + b.File));
+        }
+
+        /// <summary>Worker-thread measurement of removed planetary volume so the main-thread Dug callback reads it in O(1).</summary>
+        public static void Measure(PlanetTerrain t, EditTree edits)
+        {
+            if (t?.Body != null && Bodies.TryGetValue(t.Body.bodyName, out Body b) && b.Volume != null)
+                b.Volume.Removed(edits);
         }
 
         /// <summary>The terrain goes (another body, scene end): keep what was dug for the save.</summary>
@@ -124,21 +137,34 @@ namespace VolumetricAsteroids
 
         /// <summary>Removes a capsule of ground (the field's frame), exactly as <see cref="ModuleVolumetricAsteroid.DigCapsule"/> does an
         /// asteroid's rock: the surface takes the dig and swaps its pictures and the colliders of the dug chunks together.</summary>
-        public static bool DigCapsule(Double3 from, Double3 to, double radius)
+        public static bool DigCapsule(Double3 from, Double3 to, double radius, ModuleAsteroidDigger digger = null)
         {
             PlanetTerrain t = PlanetTerrain.Instance;
             if (t == null || t.Surface == null || !t.Surface.Ready || t.Collision == null || !(radius > 0)) return false;
             IDigShape dig = new DigCapsule(from, to, radius);
             if (!t.Field.CanDig(dig)) return false;
+            if (digger != null) Yield.Add(digger, radius * radius);
             t.Surface.Dig(dig);
             Digs++;
             return true;
         }
 
-        /// <summary>The surface showed digs: the save has them to write, and scatter around the dig refreshes.</summary>
+        /// <summary>The surface showed digs: the save has them to write, ore is deposited, and scatter around the dig refreshes.</summary>
         public static void Dug(PlanetTerrain t, EditTree edits)
         {
-            if (t.Body != null && Bodies.TryGetValue(t.Body.bodyName, out Body b)) { b.Edits = edits; b.Stale = true; }
+            double deltaV = 0;
+            if (t.Body != null && Bodies.TryGetValue(t.Body.bodyName, out Body b))
+            {
+                b.Edits = edits; b.Stale = true;
+                if (b.Volume != null)
+                {
+                    double nowV = b.Volume.Removed(edits).V;
+                    deltaV = Math.Max(0, nowV - b.LastVolume);
+                    b.LastVolume = nowV;
+                }
+            }
+            if (deltaV > 0) Yield.DepositPlanet(t, deltaV);
+            else Yield.Clear();
             t.Scatter?.OnDug();
         }
 

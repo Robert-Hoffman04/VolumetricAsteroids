@@ -37,6 +37,7 @@ namespace VolumetricAsteroids
         private volatile Plan _plan;
         private MassShape _mass;
         private DugVolume _volume;
+        private readonly DigYield _yield = new DigYield();
         private double _share = 1;                        // remaining part of the rock that the mass already includes
         private RockMoments _rest, _restGoal;             // per unit volume; the first follows the second
         private bool _restSet, _restMoving;
@@ -280,7 +281,14 @@ namespace VolumetricAsteroids
         private void TakeShare(EditTree edits)
         {
             double now = _volume.Remaining(edits);
-            ScaleMass(RockMass.Factor(_share, now));
+            double factor = RockMass.Factor(_share, now);
+            double removedOreTons = 0;
+            var info = part.FindModuleImplementing<ModuleAsteroidInfo>();
+            if (info != null && factor < 1)
+                removedOreTons = Math.Max(0, info.currentMassVal - info.massThresholdVal) * (1.0 - factor);
+            ScaleMass(factor);
+            if (removedOreTons > 0) _yield.DepositAsteroid(this, removedOreTons);
+            else _yield.Clear();
             _share = now;
             AimAt(edits);
         }
@@ -593,13 +601,14 @@ namespace VolumetricAsteroids
         public bool DigSphere(Double3 centre, double radius) => DigCapsule(centre, centre, radius);
 
         /// <summary>Removes a capsule of rock. Rock held by a claw stays.</summary>
-        public bool DigCapsule(Double3 from, Double3 to, double radius)
+        public bool DigCapsule(Double3 from, Double3 to, double radius, ModuleAsteroidDigger digger = null)
         {
             if (_phase != Phase.Shown || Surface == null || Collision == null || !Collision.Active || !(radius > 0)) return false;
             IDigShape dig = new DigCapsule(from, to, radius);
             Double3[] grips = Grips();
             if (grips.Length > 0) dig = new DigExcept(dig, grips, Settings.GripRadius);
             if (!Field.CanDig(dig)) return false; // wholly outside the edit range: Field.Dig would throw
+            if (digger != null) _yield.Add(digger, radius * radius);
             Surface.Dig(dig);
             return true;
         }

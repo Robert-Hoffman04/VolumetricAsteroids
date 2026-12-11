@@ -105,6 +105,7 @@ namespace VolumetricAsteroids.Core
         public long Sampled { get; private set; }
 
         public RockMoments Original { get; }
+        public DugVolume(DensityField field) { _field = field; }
         public DugVolume(DensityField field, double extent) { _field = field; Original = RockMoments.Of(field.Shape, extent); }
 
         public RockMoments Removed(EditTree edits)

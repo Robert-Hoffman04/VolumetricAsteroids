@@ -62,6 +62,8 @@ namespace VolumetricAsteroids
         /// leaves the camera on kilometre cells whose chords can pass above it and the craft (seen from below: no ground). 0: the
         /// tree's own graded minimum, full-detail pieces within two chunks of each viewpoint.</summary>
         public static double PlanetFirstRadius = 0;
+        /// <summary>Metric tons per cubic metre of planetary rock, multiplied by planetary Ore abundance when digging planets.</summary>
+        public static double PlanetRockDensity = 2.5;
         /// <summary>Bodies, by name, whose terrain is never replaced.</summary>
         public static readonly System.Collections.Generic.HashSet<string> PlanetBlacklist =
             new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
@@ -99,6 +101,7 @@ namespace VolumetricAsteroids
                 if (bool.TryParse(n.GetValue("planets"), out bool planets)) Planets = planets;
                 PlanetFirstFloor = (int)Number(n, "planetFirstFloor", PlanetFirstFloor, 0, 20);
                 PlanetFirstRadius = Number(n, "planetFirstRadius", PlanetFirstRadius, -1, 1e6);
+                PlanetRockDensity = Number(n, "planetRockDensity", PlanetRockDensity, 0, 100);
                 if (n.HasValue("planetBlacklist"))
                 {
                     PlanetBlacklist.Clear();

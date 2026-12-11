@@ -113,7 +113,7 @@ namespace VolumetricAsteroidsDev
             CelestialBody k = string.IsNullOrEmpty(BodyName) ? FlightGlobals.GetHomeBody() : FlightGlobals.Bodies.FirstOrDefault(b => b.bodyName.Equals(BodyName, StringComparison.OrdinalIgnoreCase)) ?? FlightGlobals.GetHomeBody();
             double lat = k == FlightGlobals.GetHomeBody() ? -0.0486 : 25.0;
             double lon = k == FlightGlobals.GetHomeBody() ? -74.78 : 45.0;
-            ConfigNode[] parts = PhysicsSpike.Stack("probeCoreOcto2_v2", "batteryBankMini", "batteryBankMini", "VABoreHead");
+            ConfigNode[] parts = PhysicsSpike.Stack("probeCoreOcto2_v2", "batteryBankMini", "SmallTank", "VABoreHead");
             ConfigNode n = ProtoVessel.CreateVesselNode("ground cutter", VesselType.Probe, new Orbit(0, 0, k.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), k), 0, parts);
             PlaceLanded(n, k, lat, lon, 3.2);
             Vector3 up = k.bodyTransform.InverseTransformDirection((Vector3)k.GetSurfaceNVector(lat, lon));
@@ -161,8 +161,12 @@ namespace VolumetricAsteroidsDev
             float tilt = Vector3.Angle(dp.transform.up, (dp.transform.position - k.position).normalized);
             Trace("dig: craft tilt after digging " + S(Math.Round(tilt, 1)) + " deg");
             Check(tilt < 15, "dig: the craft stayed upright");
-            Trace("dig: drill status '" + drill.status + "', drill cuts " + drill.Digs + ", ground digs " + PlanetDigs.Digs + ", surface digs " + t.Surface.Digs + "; under " + Under(v));
+            Trace("dig: drill status '" + drill.status + "', drill cuts " + drill.Digs + ", ore collected " + S(Math.Round(drill.OreCollected, 2)) + ", ground digs " + PlanetDigs.Digs + ", surface digs " + t.Surface.Digs + "; under " + Under(v));
             Check(drill.Digs > 20, "dig: the drill cut the ground (" + drill.Digs + " cuts)");
+            PartResource oreRes = v.parts.SelectMany(p => p.Resources).FirstOrDefault(r => r.resourceName == "Ore");
+            double oreInTank = oreRes != null ? oreRes.amount : 0;
+            Trace("dig: Ore in tank " + S(Math.Round(oreInTank, 2)) + " / " + S(oreRes != null ? oreRes.maxAmount : 0));
+            Check(drill.OreCollected > 1.0 && oreInTank > 1.0, "dig: deformation deposited Ore into tank (" + S(Math.Round(oreInTank, 1)) + " units)");
             drill.StopCutting();
             yield return new WaitForSecondsRealtime(2);
             double after = k.TerrainAltitude(lat0, lon0, true);

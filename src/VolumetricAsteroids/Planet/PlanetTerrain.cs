@@ -193,6 +193,7 @@ namespace VolumetricAsteroids
             Surface.Swapped += () => { if (Collision != null) Collision.Remask(); };
             Surface.Collision = Collision; // dug chunks: new colliders swapped in with their pictures, as an asteroid's
             PlanetDigs.Attach(this);
+            Surface.Measure = edits => PlanetDigs.Measure(this, edits);
             Surface.Dug = edits => PlanetDigs.Dug(this, edits);
             StartSites(pqs);
             try { Scatter = PlanetScatter.For(pqs, Stack, Field); } catch (Exception e) { Debug.LogException(e); }
