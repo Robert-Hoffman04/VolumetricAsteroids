@@ -84,15 +84,6 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ---
 
-### 10. Digging Dust Clouds / Deformation VFX
-- **Goal**: Dust/debris plumes that scale with the amount of rock being deformed.
-- **Scope**:
-  - Particle/smoke emitter driven by `ModuleAsteroidDigger` (and EVA tools/dynamite), scaling emission rate, size, and velocity with removed volume per cut.
-  - Tint dust from the local rock/terrain vertex color and respect vacuum vs. atmospheric drag/falloff.
-- **Done when**: Drilling throws visible, color-matched dust/rock debris scaled to cut rate without hurting frame rate or breaking under Deferred/Scatterer.
-
----
-
 ## Volumetric Planets & Compatibility Polish
 
 ### 13. `VertexHeightOblateAdvanced` `ContactBinary` Mode

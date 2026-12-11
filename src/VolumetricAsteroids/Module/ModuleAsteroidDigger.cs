@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using KSP.Localization;
 using UnityEngine;
@@ -36,6 +37,8 @@ namespace VolumetricAsteroids
 
         private const float Interval = 0.25f; // seconds between digs
         private Transform _head;
+        private DigDustVfx _dust;
+        private readonly float[] _colorBuf = new float[VolumetricAsteroids.Core.Pqs.PqsStack.Channels];
         private float _owed;
         // where the last cut reached on the axis, in the rock's own coordinates: the field shows a cut only after the rock has been rebuilt
         private object _lastRock;
@@ -73,7 +76,10 @@ namespace VolumetricAsteroids
             Actions["ToggleAction"].guiName = Localizer.Format("#VolAst_Drill_toggle");
             UpdateEvents();
             if (!string.IsNullOrEmpty(spinTransform)) SetUpSpin();
+            if (HighLogic.LoadedSceneIsFlight && _head != null) _dust = DigDustVfx.Attach(_head);
         }
+
+        private void OnDestroy() { _dust?.Destroy(); _dust = null; }
 
         private void SetUpSpin()
         {
@@ -192,6 +198,19 @@ namespace VolumetricAsteroids
             _lastRock = rock; _lastReach = local(tip + ahead * x);
             Cutting = true; Digs++;
             status = Localizer.Format("#VolAst_Drill_cutting");
+            EmitDust(rock, tip, -ahead, digRadius, Math.PI * digRadius * digRadius * adv);
+        }
+
+        private void EmitDust(object rock, Vector3 tip, Vector3 ejectDir, float radius, double volM3)
+        {
+            if (_dust == null) return;
+            Color c = new Color(0.55f, 0.52f, 0.48f, 1f);
+            if (rock is PlanetTerrain pt && pt.Stack != null && pt.Collision != null)
+            {
+                pt.Stack.Sample(pt.Collision.Local(tip), _colorBuf);
+                c = new Color(_colorBuf[0], _colorBuf[1], _colorBuf[2], 1f);
+            }
+            _dust.Burst(tip, ejectDir, radius, volM3, c, vessel);
         }
 
 
@@ -242,6 +261,7 @@ namespace VolumetricAsteroids
             { status = Localizer.Format("#VolAst_Drill_notReady"); return true; }
             Cutting = true; Digs++;
             status = Localizer.Format("#VolAst_Drill_cutting");
+            EmitDust(ground, tip, -ahead, digRadius * 0.6f, Math.PI * digRadius * digRadius * 0.25);
             return true;
         }
 
