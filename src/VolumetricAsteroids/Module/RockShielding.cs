@@ -78,9 +78,16 @@ namespace VolumetricAsteroids
         public static double Measure(Vessel v, List<ModuleVolumetricAsteroid> rocks)
         {
             var pass = new Pass();
-            pass.Begin(v, rocks);
+            pass.Begin(v, rocks, PlanetFor(v));
             pass.Run(long.MaxValue);
             return pass.Result;
+        }
+
+        internal static PlanetTerrain PlanetFor(Vessel v)
+        {
+            PlanetTerrain t = PlanetTerrain.Instance;
+            if (v == null || t == null || t.Body != v.mainBody || t.Field == null || t.Field.Edits.IsEmpty || t.Collision == null || t.Stack == null) return null;
+            return t;
         }
 
         /// <summary>Longest single frame of shielding work in the scenario so far (ms), and passes completed; for tests.</summary>
@@ -93,15 +100,18 @@ namespace VolumetricAsteroids
         {
             private Vessel _v;
             private List<ModuleVolumetricAsteroid> _rocks;
+            private PlanetTerrain _planet;
             private readonly List<ModuleVolumetricAsteroid> _near = new List<ModuleVolumetricAsteroid>();
-            private int _part, _ray, _parts;
+            private bool _hasPlanet;
+            private Vector3 _planetUp;
+            private int _part, _ray, _parts, _rayCount;
             private double _sum, _through;
             public Vessel Vessel => _v;
             public double Result { get; private set; }
 
-            public void Begin(Vessel v, List<ModuleVolumetricAsteroid> rocks)
+            public void Begin(Vessel v, List<ModuleVolumetricAsteroid> rocks, PlanetTerrain planet = null)
             {
-                _v = v; _rocks = rocks; _part = -1; _ray = 0; _parts = 0; _sum = 0; _through = 0; _near.Clear();
+                _v = v; _rocks = rocks; _planet = planet; _part = -1; _ray = 0; _parts = 0; _rayCount = 0; _sum = 0; _through = 0; _near.Clear(); _hasPlanet = false;
             }
 
             /// <summary>Works until done (true, <see cref="Result"/> set) or until the stopwatch tick (false).</summary>
@@ -114,16 +124,27 @@ namespace VolumetricAsteroids
                 {
                     if (_part < 0 || _ray >= rays.Length)
                     {
-                        if (_part >= 0 && _near.Count > 0) { _parts++; _sum += _through / rays.Length; }
-                        _near.Clear(); _through = 0; _ray = 0;
-                        for (_part++; _part < parts.Count; _part++) // next crewed part with a rock in reach
+                        if (_part >= 0 && (_near.Count > 0 || _hasPlanet) && _rayCount > 0) { _parts++; _sum += _through / _rayCount; }
+                        _near.Clear(); _hasPlanet = false; _through = 0; _ray = 0; _rayCount = 0;
+                        for (_part++; _part < parts.Count; _part++) // next crewed part with a rock or dug planet in reach
                         {
                             Part p = parts[_part];
                             if (p == null || p.protoModuleCrew == null || p.protoModuleCrew.Count == 0) continue;
                             Vector3 at0 = p.transform.position;
-                            foreach (ModuleVolumetricAsteroid m in _rocks)
-                                if (m != null && m.Field != null && (m.part.transform.position - at0).magnitude < m.Extent + reach) _near.Add(m);
-                            if (_near.Count > 0) break;
+                            if (_rocks != null)
+                                foreach (ModuleVolumetricAsteroid m in _rocks)
+                                    if (m != null && m.Field != null && (m.part.transform.position - at0).magnitude < m.Extent + reach) _near.Add(m);
+                            if (_planet != null && _planet.Body != null)
+                            {
+                                Double3 lp = _planet.Collision.Local(at0);
+                                double l = lp.Length;
+                                if (l > 0 && l < _planet.Stack.Height(lp * (1.0 / l)) + 2.0)
+                                {
+                                    _hasPlanet = true;
+                                    _planetUp = (at0 - _planet.Body.position).normalized;
+                                }
+                            }
+                            if (_near.Count > 0 || _hasPlanet) break;
                         }
                         if (_part >= parts.Count)
                         {
@@ -135,10 +156,15 @@ namespace VolumetricAsteroids
                     Part q = _part < parts.Count ? parts[_part] : null;
                     if (q == null) { _ray = rays.Length; continue; }
                     Vector3 at = q.transform.position, dir = rays[_ray++];
+                    // On a planet surface Kerbalism already accounts for the planet blocking the lower hemisphere:
+                    // only count upper-hemisphere rays when measuring planet-cave shielding (and no asteroid is nearby).
+                    if (_hasPlanet && _near.Count == 0 && Vector3.Dot(dir, _planetUp) <= 0f) continue;
                     double rock = 0;
                     foreach (ModuleVolumetricAsteroid m in _near) if (m != null && m.Field != null) rock += RockAlong(m, at, dir, reach);
+                    if (_hasPlanet && Vector3.Dot(dir, _planetUp) > 0f) rock += PlanetRockAlong(_planet, at, dir, reach);
                     double metal = Settings.RockShieldingParts ? PartsAlong(q, at, dir, (float)reach) : 0;
                     _through += Math.Exp(-k * rock - kPart * metal);
+                    _rayCount++;
                 }
             }
         }
@@ -197,6 +223,34 @@ namespace VolumetricAsteroids
             return rock;
         }
 
+        // Metres of planetary rock on an upper-hemisphere ray through a dug planet's density field.
+        private static double PlanetRockAlong(PlanetTerrain t, Vector3 worldFrom, Vector3 worldDir, double reach)
+        {
+            DensityField f = t.Field;
+            PlanetCollision col = t.Collision;
+            if (f == null || col == null) return 0;
+            // 20 halving thicknesses already attenuates to < 1e-6 (well below RockShieldingFloor)
+            double maxDist = Math.Min(reach, Math.Max(16.0, Settings.RockShieldingHalving * 20.0));
+            Double3 o = col.Local(worldFrom);
+            Double3 d = (col.Local(worldFrom + worldDir * 10f) - o).Normalized;
+            double step = Math.Max(Step, f.VoxelSize);
+            int n = (int)Math.Ceiling(maxDist / step);
+            double mid = maxDist * 0.5;
+            _block.SetPoints(n, o + d * mid, mid + step);
+            double[] X = _block.X, Y = _block.Y, Z = _block.Z;
+            for (int i = 0; i < n; i++)
+            {
+                double s = Math.Min((i + 0.5) * step, maxDist);
+                X[i] = o.X + d.X * s; Y[i] = o.Y + d.Y * s; Z[i] = o.Z + d.Z * s;
+            }
+            f.EvaluatePoints(_block, true, _corner, _eight);
+            double[] D = _block.D;
+            double rock = 0;
+            for (int i = 0; i < n; i++)
+                if (D[i] > 0) rock += Math.Min(step, maxDist - i * step);
+            return rock;
+        }
+
         /// <summary>Sampling step on a ray (m); the thickness goes into exp(-k L) with a 2 m halving, so half a metre is plenty.</summary>
         private const double Step = 0.5;
     }
@@ -251,12 +305,12 @@ namespace VolumetricAsteroids
                     }
                 foreach (Vessel v in FlightGlobals.VesselsLoaded)
                 {
-                    if (v.GetCrewCount() == 0 || _rocks.Count == 0) RockShielding.Exposure.Remove(v.id);
+                    if (v.GetCrewCount() == 0 || (_rocks.Count == 0 && RockShielding.PlanetFor(v) == null)) RockShielding.Exposure.Remove(v.id);
                     else _queue.Add(v);
                 }
                 if (_queue.Count == 0) return;
                 _at = 0;
-                _pass.Begin(_queue[0], _rocks);
+                _pass.Begin(_queue[0], _rocks, RockShielding.PlanetFor(_queue[0]));
             }
             long until = start + (long)(BudgetMs * System.Diagnostics.Stopwatch.Frequency / 1000);
             while (_at >= 0)
@@ -270,7 +324,7 @@ namespace VolumetricAsteroids
                     if (f >= 1) RockShielding.Exposure.Remove(v.id); else RockShielding.Exposure[v.id] = f;
                 }
                 if (++_at >= _queue.Count) { _at = -1; RockShielding.PassesDone++; }
-                else _pass.Begin(_queue[_at], _rocks);
+                else _pass.Begin(_queue[_at], _rocks, RockShielding.PlanetFor(_queue[_at]));
             }
             double ms = (RockShielding.Clock.ElapsedTicks - start) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
             if (ms > RockShielding.SliceMaxMs) RockShielding.SliceMaxMs = ms;

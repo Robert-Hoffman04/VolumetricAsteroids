@@ -272,8 +272,9 @@ namespace VolumetricAsteroidsDev
             yield return new WaitForSecondsRealtime(1);
             Double3 settledLocal = t.Collision.Local(v.transform.position);
             double settledDepth = t.Stack.Height(settledLocal.Normalized) - settledLocal.Length;
-            Trace("overhang: settled inside cave, depth " + S(Math.Round(settledDepth, 2)) + " m below roof, situation " + v.situation + ", speed " + S(Math.Round(v.srfSpeed, 3)) + ", under " + Under(v));
+            Trace("overhang: settled inside cave, depth " + S(Math.Round(settledDepth, 2)) + " m below roof, situation " + v.situation + ", radarAlt " + S(Math.Round(v.radarAltitude, 2)) + " m, speed " + S(Math.Round(v.srfSpeed, 3)) + ", under " + Under(v));
             Check(settledDepth > 8.0 && v.situation == Vessel.Situations.LANDED, "overhang: probe sits LANDED inside cave (" + S(Math.Round(settledDepth, 1)) + " m below roof)");
+            Check(v.radarAltitude >= 0.0 && v.radarAltitude < 3.0, "overhang: radarAltitude reads cave floor (" + S(Math.Round(v.radarAltitude, 2)) + " m) instead of negative roof offset");
 
             // Test 1: rails time warp (pack -> on rails -> exit warp -> unpack -> CheckGroundCollision)
             TimeWarp.SetRate(1, true); // 5x rails warp

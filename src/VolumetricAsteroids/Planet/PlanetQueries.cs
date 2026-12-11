@@ -208,5 +208,76 @@ namespace VolumetricAsteroids
                 return false;
             }
         }
+
+        /// <summary>
+        /// When a vessel is underground inside a dug cave or shaft, stock's radarAltitude subtracts the 2D PQS roof height
+        /// (yielding a negative readout). Measure distance straight down to the cave floor instead.
+        /// </summary>
+        [HarmonyPatch(typeof(Vessel), nameof(Vessel.UpdatePosVel))]
+        public static class OverhangRadarAltitudePatch
+        {
+            public static void Postfix(Vessel __instance)
+            {
+                if (__instance == null || __instance.packed || __instance.mainBody == null) return;
+                PlanetTerrain t = PlanetTerrain.Instance;
+                if (t == null || t.Body != __instance.mainBody || t.Field == null || t.Field.Edits.IsEmpty || t.Stack == null || t.Collision == null) return;
+                Double3 p = t.Collision.Local(__instance.CoM);
+                double r = p.Length;
+                if (!(r > 0)) return;
+                Double3 dir = p * (1.0 / r);
+                if (r >= t.Stack.Height(dir) - 0.5) return;
+                Vector3 up = (__instance.CoM - __instance.mainBody.position).normalized;
+                if (Physics.Raycast(__instance.CoM, -up, out RaycastHit hit, 500f, 1 << 15))
+                {
+                    __instance.heightFromTerrain = hit.distance;
+                    __instance.radarAltitude = hit.distance;
+                    return;
+                }
+                double step = t.Field.VoxelSize * 0.5;
+                for (double d = step; d <= 300.0; d += step)
+                {
+                    if (t.Field.Evaluate(dir * (r - d)) > 0)
+                    {
+                        __instance.heightFromTerrain = (float)d;
+                        __instance.radarAltitude = d;
+                        return;
+                    }
+                }
+            }
+        }
+
+        /// <summary>
+        /// Prevents the flight camera from clipping through cave ceilings or tunnel walls when the active vessel is underground
+        /// (or when the camera itself lands inside solid dug rock).
+        /// </summary>
+        [HarmonyPatch(typeof(FlightCamera), "UpdateCameraTransform")]
+        public static class CaveCameraClipPatch
+        {
+            public static void Postfix(FlightCamera __instance)
+            {
+                if (__instance == null || MapView.MapIsEnabled) return;
+                Vessel v = FlightGlobals.ActiveVessel;
+                PlanetTerrain t = PlanetTerrain.Instance;
+                if (v == null || t == null || t.Body != v.mainBody || t.Field == null || t.Field.Edits.IsEmpty || t.Stack == null || t.Collision == null) return;
+                Transform pivotTr = __instance.transform.parent;
+                Vector3 pivot = pivotTr != null ? pivotTr.position : v.CoM;
+                Vector3 camPos = __instance.transform.position;
+                Vector3 delta = camPos - pivot;
+                float dist = delta.magnitude;
+                if (dist < 0.6f) return;
+
+                Double3 pLocal = t.Collision.Local(pivot);
+                double pr = pLocal.Length;
+                bool pivotUnder = pr > 0 && pr < t.Stack.Height(pLocal * (1.0 / pr)) - 0.5;
+                if (!pivotUnder && t.Field.Evaluate(t.Collision.Local(camPos)) <= 0) return;
+
+                Vector3 dir = delta / dist;
+                if (Physics.SphereCast(pivot, 0.35f, dir, out RaycastHit hit, dist, 1 << 15))
+                {
+                    float safe = Mathf.Max(0.5f, hit.distance - 0.15f);
+                    __instance.transform.position = pivot + dir * safe;
+                }
+            }
+        }
     }
 }

@@ -28,6 +28,9 @@ namespace VolumetricAsteroids
         [KSPField] public float restStep = 0f;      // degrees: when it stops, it stops on a multiple of this (its edges line up again)
 
         [KSPField(isPersistant = true)] public bool running;
+        [KSPField(isPersistant = true, guiActive = true, guiActiveEditor = true, guiName = "#VolAst_Drill_oreMode")]
+        [UI_Toggle(disabledText = "#VolAst_Drill_ignoreOre", enabledText = "#VolAst_Drill_preserveOre", scene = UI_Scene.All)]
+        public bool preserveOre = false;
 
         [KSPField(guiActive = true, guiName = "#VolAst_Drill_status")] public string status = "";
 
@@ -175,6 +178,8 @@ namespace VolumetricAsteroids
             // a ball's front curves back off the axis: put it far enough ahead that it takes the rock across the drill's whole width
             float lag = digRadius - Mathf.Sqrt(digRadius * digRadius - body * body);
             if (rock == null) { status = Localizer.Format("#VolAst_Drill_noRock"); _lastRock = null; _driven = true; return; }
+            if (preserveOre && !HasResourceSpace(rock as ModuleVolumetricAsteroid))
+            { status = Localizer.Format("#VolAst_Drill_tanksFull"); _driven = false; return; }
             double want = ecRate * dt, got = part.RequestResource(PartResourceLibrary.ElectricityHashcode, want);
             if (got < want * 0.99) { status = Localizer.Format("#VolAst_Drill_noPower"); _driven = false; return; }
             _driven = true;
@@ -189,6 +194,33 @@ namespace VolumetricAsteroids
             status = Localizer.Format("#VolAst_Drill_cutting");
         }
 
+
+        private bool HasResourceSpace(ModuleVolumetricAsteroid asteroid)
+        {
+            if (part == null) return false;
+            if (asteroid != null && asteroid.part != null)
+            {
+                var resMods = asteroid.part.FindModulesImplementing<ModuleAsteroidResource>();
+                bool any = false;
+                if (resMods != null)
+                    foreach (var r in resMods)
+                    {
+                        if (r == null || string.IsNullOrEmpty(r.resourceName) || !(r.abundance > 0)) continue;
+                        any = true;
+                        if (HasTankRoom(r.resourceName)) return true;
+                    }
+                if (any) return false;
+            }
+            return HasTankRoom("Ore");
+        }
+
+        private bool HasTankRoom(string resourceName)
+        {
+            PartResourceDefinition def = PartResourceLibrary.Instance?.GetDefinition(resourceName);
+            if (def == null) return false;
+            part.GetConnectedResourceTotals(def.id, out double amount, out double maxAmount);
+            return maxAmount > 0 && maxAmount - amount > 1e-4;
+        }
 
         private bool ClearParallaxBoulder(PlanetTerrain ground, Vector3 tip, Vector3 ahead, float dt)
         {

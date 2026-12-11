@@ -95,23 +95,6 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ## Volumetric Planets & Compatibility Polish
 
-### 11. Kerbalism Radiation Shielding in Planet Caves
-- **Goal**: Extend Kerbalism rock shielding to underground planet caves and overhangs, not just asteroids.
-- **Scope**:
-  - Update `src/VolumetricAsteroids/Module/RockShielding.cs` to also trace shielding rays against `PlanetTerrain.Instance` (`Field` / layer-15 planet colliders) when on a replaced body.
-- **Done when**: A crewed vessel inside a dug cave on Mun/Duna/etc. receives reduced Kerbalism radiation matching the asteroid halving thickness.
-
----
-
-### 12. Underground Cave UX (Radar Altitude & Camera Ceiling Clipping)
-- **Goal**: Polish flying, driving, and viewing craft inside underground planet caves.
-- **Scope**:
-  - Make radar altitude readout reflect distance to the cave floor (rather than height relative to the roof) when underground.
-  - Prevent the flight camera from clipping above the cave ceiling when zoomed out inside a tunnel.
-- **Done when**: Radar altimeter and camera behave naturally while operating inside dug shafts and caverns.
-
----
-
 ### 13. `VertexHeightOblateAdvanced` `ContactBinary` Mode
 - **Goal**: Support mod bodies that use the `ContactBinary` oblate mode (currently only `CustomEllipsoid` is ported).
 - **Scope**:
