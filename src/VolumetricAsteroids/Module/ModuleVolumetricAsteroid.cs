@@ -65,6 +65,9 @@ namespace VolumetricAsteroids
         private string _savedTemplate, _savedVein;
         private double _savedVeinFrac;
         private Double3 _lastCutCenter;
+        private float _nextSplitCheck;
+        private volatile bool _splitChecking;
+        private volatile RockSplitResult _pendingSplit;
         /// <summary>For testing.</summary>
         public static bool NoHold;
         public const string DigsKey = "digs", UnreadableKey = "unreadableDigs";
@@ -343,6 +346,7 @@ namespace VolumetricAsteroids
             {
                 HoldCraft();
                 EncodeAhead();
+                ApplyPendingSplit();
                 if (_phase == Phase.Failing && !NearRock()) { _phase = Phase.Failed; Clear(); }
                 else if (_phase == Phase.WaitForStock) WaitForStock();
                 else if (_phase == Phase.Building && _plan != null && (_plan.Error != null || _stock == null || RockMaterial.Warm(_stock.sharedMaterial))) using (MainClock.Use("module start surface", true)) StartSurface(_plan);
@@ -559,6 +563,7 @@ namespace VolumetricAsteroids
                 TakeShare(edits);
                 _edits = edits;
                 _stale = true; _change++; _changed = Time.realtimeSinceStartup;
+                ScheduleSplitCheck();
             };
             _restSet = false;
             AimAt(plan.Surface.Field.Edits);
@@ -570,6 +575,31 @@ namespace VolumetricAsteroids
                 _hasCentre = true;
             }
             _phase = Phase.Surfacing;
+        }
+
+        private void ScheduleSplitCheck()
+        {
+            if (_splitChecking || _pendingSplit != null || _phase != Phase.Shown || Field == null || _share > 0.97) return;
+            if (Time.realtimeSinceStartup < _nextSplitCheck) return;
+            _nextSplitCheck = Time.realtimeSinceStartup + 1.5f;
+            _splitChecking = true;
+            DensityField f = Field;
+            double ext = Extent;
+            WorkQueue.Add(() =>
+            {
+                try { _pendingSplit = RockSplitter.Analyze(f, ext); }
+                catch (Exception e) { Debug.LogWarning("[VolumetricAsteroids] split analysis failed: " + e.Message); }
+                finally { _splitChecking = false; }
+            });
+        }
+
+        private void ApplyPendingSplit()
+        {
+            RockSplitResult split = _pendingSplit;
+            if (split == null) return;
+            _pendingSplit = null;
+            if (_phase != Phase.Shown || split.Components.Count < 2) return;
+            AsteroidSplitter.Apply(this, split, _saved, _voxel, _radius, _size);
         }
 
         private bool _reached;

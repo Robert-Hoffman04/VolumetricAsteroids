@@ -15,19 +15,8 @@ Self-contained list of remaining features, art/UX polish, and compatibility task
 
 ---
 
-### 5. Asteroid Splitting
-- **Goal**: Cutting all the way through an asteroid separates disconnected rock chunks into independent vessels.
-- **Scope**:
-  - Connected-component detection on the density field after cuts that thin or sever the asteroid.
-  - Spawn a new `PotatoRoid` / `ModuleVolumetricAsteroid` vessel for each detached piece with its own split mass, center of mass, velocity/angular momentum, and `.vad` dig state.
-  - Recompute remaining mass and colliders on the parent asteroid cleanly.
-- **Done when**: Slicing an asteroid in half produces two independent, solid, drivable/mineable asteroids that persist across saves and scene changes.
-
----
-
 ### 6. Comet Deformation
 - **Goal**: Extend volumetric deformation and splitting to stock comets (`ModuleComet`).
-- **Blocked by**: Asteroid Splitting (#5).
 - **Scope**:
   - Support `ModuleComet` lifecycle, comet tail/dust/ion emitter anchoring, volatile mass accounting, and splitting.
 - **Done when**: Comets generate volumetric density fields matching stock shapes, can be drilled and split, and persist cleanly across saves.
