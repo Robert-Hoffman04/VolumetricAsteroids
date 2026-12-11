@@ -142,8 +142,14 @@ namespace VolumetricAsteroidsDev
             float end = Time.realtimeSinceStartup + 45;
             double startAlt = v.altitude;
             float nextLog = 0;
+            bool tookActiveShot = false;
             while (Time.realtimeSinceStartup < end)
             {
+                if (!tookActiveShot && drill.Digs >= 15)
+                {
+                    tookActiveShot = true;
+                    ScreenCapture.CaptureScreenshot(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(KSPUtil.ApplicationRootPath + "KSP.log"), "volasteroids-dig-active.png"));
+                }
                 if (Time.realtimeSinceStartup >= nextLog) { nextLog = Time.realtimeSinceStartup + 5; Trace("dig: t-" + S(Math.Round(end - Time.realtimeSinceStartup)) + " sank " + S(Math.Round(startAlt - v.altitude, 2)) + " contacts " + Contacts(v, k)); }
                 yield return null;
             }

@@ -412,14 +412,22 @@ namespace VolumetricAsteroids
                 _entries[k.Key] = e;
                 Drop(old);
             }
-            // PhysX 5 (Unity 6 / KSP Retooled) does not always wake a sleeping rigidbody when the MeshCollider under it is replaced.
+            // Wake vessels near swapped dug colliders so neither PhysX 5 nor KSP's LANDED sleep lock leaves them hovering in mid-air.
             if (b.New.Count > 0)
                 for (int i = 0; i < FlightGlobals.VesselsLoaded.Count; i++)
                 {
                     Vessel v = FlightGlobals.VesselsLoaded[i];
                     if (v == null || v.packed) continue;
+                    Double3 vp = Local(v.CoM);
+                    double cs = Field.ChunkSize;
+                    var vc = new ChunkCoord((int)Math.Floor(vp.X / cs), (int)Math.Floor(vp.Y / cs), (int)Math.Floor(vp.Z / cs));
+                    bool near = false;
+                    foreach (ChunkCoord c in b.New.Keys)
+                        if (Math.Abs(c.X - vc.X) <= 1 && Math.Abs(c.Y - vc.Y) <= 1 && Math.Abs(c.Z - vc.Z) <= 1) { near = true; break; }
+                    if (!near) continue;
+                    if (v.Landed) { v.Landed = false; v.permanentGroundContact = false; }
                     for (int j = 0; j < v.parts.Count; j++)
-                        if (v.parts[j].rb != null && v.parts[j].rb.IsSleeping()) v.parts[j].rb.WakeUp();
+                        if (v.parts[j].rb != null && !v.parts[j].rb.isKinematic) v.parts[j].rb.WakeUp();
                 }
         }
 
