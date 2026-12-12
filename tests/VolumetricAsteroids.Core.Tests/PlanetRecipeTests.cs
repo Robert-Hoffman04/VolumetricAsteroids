@@ -1,0 +1,198 @@
+using System;
+using System.Collections.Generic;
+using VolumetricAsteroids.Core;
+using VolumetricAsteroids.Core.Pqs;
+using Xunit;
+
+/// <summary>VOLUMETRIC_PLANET_SHAPE: parsing, the pqs source, the height and volume stages, bounds.</summary>
+public class PlanetRecipeTests
+{
+    private const double R = 600;
+
+    private static int[] Perm(int seed)
+    {
+        var r = new Random(seed); var p = new int[512];
+        for (int i = 0; i < 256; i++) p[i] = r.Next(255);
+        for (int i = 0; i < 512; i++) p[i] = p[i & 0xFF];
+        return p;
+    }
+
+    private static readonly PqsStack S = new PqsStack(new PqsSphere { Radius = R, RadiusMin = R - 40, RadiusMax = R + 40, RadiusDelta = 80, MapCoords = true },
+        new List<PqsMod> { new PqsSimplexHeight(new PqsSimplex(Perm(1), 30, 0.5, 4), 25, true) });
+
+    private static ShapeNode Op(string type, params string[] kv)
+    {
+        var n = new ShapeNode("OP").Add("type", type);
+        for (int i = 0; i < kv.Length; i += 2) n.Add(kv[i], kv[i + 1]);
+        return n;
+    }
+
+    private static PlanetRecipe Recipe(params ShapeNode[] ops)
+    {
+        var n = new ShapeNode(PlanetRecipe.NodeName).Add("name", "test").Add("bodies", "Mun");
+        foreach (ShapeNode o in ops) n.Add(o);
+        return PlanetRecipe.Parse(n);
+    }
+
+    private static IEnumerable<Double3> Points(int count, int seed, double spread)
+    {
+        var r = new Random(seed);
+        for (int i = 0; i < count; i++)
+        {
+            var d = new Double3(r.NextDouble() * 2 - 1, r.NextDouble() * 2 - 1, r.NextDouble() * 2 - 1).Normalized;
+            yield return d * (R + (r.NextDouble() * 2 - 1) * spread);
+        }
+    }
+
+    [Fact]
+    public void NoRecipeAndPqsAreExactlyToday()
+    {
+        Shape today = PlanetShape.Of(S);
+        PlanetBuild none = PlanetShape.Build(S, "Mun"), pqs = Recipe(Op("pqs")).Build(S, "Mun");
+        foreach (PlanetBuild b in new[] { none, pqs })
+        {
+            Assert.True(b.Height.IsPlain);
+            Assert.False(b.HasVolume);
+            Assert.Equal(S.Max, b.MaxHeight);
+            foreach (Double3 p in Points(500, 1, 80))
+            {
+                Assert.Equal(today.Evaluate(p), b.Shape.Evaluate(p));
+                Assert.Equal(S.Height(p), b.Height.Height(p));
+            }
+            foreach (Double3 c in Points(50, 2, 60))
+                Assert.Equal(today.Bound(c, 7), b.Shape.Bound(c, 7));
+        }
+        Assert.Equal(none.Hash, pqs.Hash);
+    }
+
+    private static readonly ShapeNode[] Terrain =
+    {
+        Op("pqs"),
+        Op("noise", "amplitude", "8m", "wavelength", "0.1"),
+        Op("crater", "count", "20", "radius", "30-80m", "blend", "4m"),
+        Op("terrace", "step", "15m"),
+    };
+
+    private static void CheckBounds(PlanetBuild b, int seed)
+    {
+        var rng = new Random(seed);
+        // height bounds hold every height in the cone
+        for (int k = 0; k < 60; k++)
+        {
+            Double3 axis = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1).Normalized;
+            double angle = rng.NextDouble() * 0.3;
+            Interval h = b.Height.Bound(new PqsCone(axis, angle));
+            Double3 e1 = Double3.Cross(axis, Math.Abs(axis.X) < 0.6 ? new Double3(1, 0, 0) : new Double3(0, 1, 0)).Normalized, e2 = Double3.Cross(axis, e1);
+            for (int i = 0; i < 40; i++)
+            {
+                double a = rng.NextDouble() * angle, t = rng.NextDouble() * 2 * Math.PI;
+                Double3 d = axis * Math.Cos(a) + (e1 * Math.Cos(t) + e2 * Math.Sin(t)) * Math.Sin(a);
+                double v = b.Height.Height(d);
+                Assert.InRange(v, h.Lo - 1e-9, h.Hi + 1e-9);
+                Assert.InRange(v, b.Height.Min - 1e-9, b.Height.Max + 1e-9);
+            }
+        }
+        // density bounds hold every density in the ball
+        foreach (Double3 c in Points(80, seed + 1, 70))
+        {
+            double radius = 1 + rng.NextDouble() * 20;
+            Interval d = b.Shape.Bound(c, radius);
+            for (int i = 0; i < 30; i++)
+            {
+                Double3 o = new Double3(rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1, rng.NextDouble() * 2 - 1);
+                if (o.LengthSquared > 1) continue;
+                double v = b.Shape.Evaluate(c + o * radius);
+                Assert.InRange(v, d.Lo - 1e-9, d.Hi + 1e-9);
+                if (v > 0) Assert.True((c + o * radius).Length <= b.MaxHeight);
+            }
+        }
+    }
+
+    [Fact]
+    public void HeightStageBoundsHold()
+    {
+        PlanetBuild b = Recipe(Terrain).Build(S, "Mun");
+        Assert.False(b.Height.IsPlain);
+        Assert.False(b.HasVolume);
+        CheckBounds(b, 10);
+        // the density is the height stage's surface: inside below it, outside above it
+        foreach (Double3 p in Points(200, 3, 1))
+        {
+            double h = b.Height.Height(p);
+            Assert.True(b.Shape.Evaluate(p.Normalized * (h - 0.01)) > 0);
+            Assert.True(b.Shape.Evaluate(p.Normalized * (h + 0.01)) < 0);
+        }
+    }
+
+    [Fact]
+    public void VolumeStageBoundsHold()
+    {
+        var ops = new List<ShapeNode>(Terrain)
+        {
+            Op("caves", "wavelength", "40m", "threshold", "0.5"),
+            Op("voids", "count", "5", "radius", "10-20m", "depth", "10m"),
+            Op("sphere", "radius", "50m", "offset", "0, 620m, 0"),
+        };
+        PlanetBuild b = Recipe(ops.ToArray()).Build(S, "Mun");
+        Assert.True(b.HasVolume);
+        Assert.True(b.MaxHeight >= 670);
+        CheckBounds(b, 20);
+    }
+
+    [Fact]
+    public void OtherSourcesNeedNoPqs()
+    {
+        PlanetBuild b = Recipe(Op("sphere", "radius", "0.9"), Op("noise", "amplitude", "5m", "wavelength", "0.2"),
+            Op("ellipsoid", "size", "1.1, 0.8, 0.8", "combine", "union", "blend", "10m")).Build(S, "Mun");
+        Assert.InRange(b.Height.Height(new Double3(0, 0, 1)), R * 0.9 - 5, R * 0.9 + 5 + 10);
+        Assert.InRange(b.Height.Height(new Double3(1, 0, 0)), R * 1.1 - 5 - 1e-9, R * 1.1 + 5);
+        CheckBounds(b, 30);
+    }
+
+    [Fact]
+    public void StageOrderAndPlanetOnlyErrors()
+    {
+        var e = Assert.Throws<ShapeException>(() => Recipe(Op("pqs"), Op("caves", "wavelength", "40m"), Op("noise", "amplitude", "1m", "wavelength", "0.1")).Build(S, "Mun"));
+        Assert.Contains("operation 3", e.Message);
+        Assert.Contains("can't follow", e.Message);
+        Assert.Throws<ShapeException>(() => Recipe(Op("stock")).Build(S, "Mun"));
+        Assert.Throws<ShapeException>(() => Recipe(Op("caves", "wavelength", "40m")).Build(S, "Mun"));
+        Assert.Throws<ShapeException>(() => Recipe(Op("sphere", "offset", "1m, 0, 0")).Build(S, "Mun"));
+        // pqs needs a planet
+        var asteroid = new ShapeNode(ShapeRecipe.NodeName).Add("name", "a").Add(Op("pqs"));
+        Assert.Throws<ShapeException>(() => ShapeRecipe.Parse(asteroid).Build(new ShapeContext { Seed = 1, Radius = 10 }));
+    }
+
+    [Fact]
+    public void Parsing()
+    {
+        var n = new ShapeNode(PlanetRecipe.NodeName).Add("name", "mun").Add("bodies", "Mun, minmus")
+            .Add(Op("pqs")).Add(new ShapeNode("OCEAN").Add("altitude", "-1.5km").Add("material", "Kerbin"));
+        PlanetRecipe r = PlanetRecipe.Parse(n);
+        Assert.True(r.AppliesTo("mun") && r.AppliesTo("Minmus") && !r.AppliesTo("Duna"));
+        Assert.Equal(-1500, r.Ocean.Altitude);
+        Assert.Equal("Kerbin", r.Ocean.Material);
+        Assert.Single(PlanetRecipe.For(new[] { r }, "MUN"));
+        Assert.Empty(PlanetRecipe.For(new[] { r }, "Duna"));
+
+        Assert.Throws<ShapeException>(() => PlanetRecipe.Parse(new ShapeNode(PlanetRecipe.NodeName).Add("name", "x").Add(Op("pqs")))); // no bodies
+        Assert.Throws<ShapeException>(() => PlanetRecipe.Parse(new ShapeNode(PlanetRecipe.NodeName).Add("name", "x").Add("bodies", "Mun"))); // no OP
+        Assert.Throws<ShapeException>(() => PlanetRecipe.Parse(new ShapeNode(PlanetRecipe.NodeName).Add("name", "x").Add("bodies", "Mun").Add("weight", "1").Add(Op("pqs"))));
+        Assert.Throws<ShapeException>(() => PlanetRecipe.Parse(new ShapeNode(PlanetRecipe.NodeName).Add("name", "x").Add("bodies", "Mun").Add(Op("pqs"))
+            .Add(new ShapeNode("OCEAN").Add("altitude", "10")))); // no material
+
+        Assert.True(ValueRange.TryParse("2-3km", out ValueRange km));
+        Assert.True(km.Metres && km.Lo == 2000 && km.Hi == 3000);
+    }
+
+    [Fact]
+    public void SeedAndHashAreStable()
+    {
+        PlanetRecipe r = Recipe(Op("pqs"), Op("crater", "count", "3-9", "radius", "20-40m"));
+        PlanetBuild a = r.Build(S, "Mun"), b = r.Build(S, "Mun"), c = r.Build(S, "Minmus");
+        Assert.Equal(a.Hash, b.Hash);
+        Assert.Equal(PlanetRecipe.Canonical(a.Resolved), PlanetRecipe.Canonical(b.Resolved));
+        Assert.NotEqual(a.Hash, c.Hash);
+        Assert.Equal(PlanetRecipe.BodySeed("Mun"), PlanetRecipe.BodySeed("Mun"));
+    }
+}

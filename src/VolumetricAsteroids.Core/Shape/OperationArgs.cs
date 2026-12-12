@@ -4,7 +4,8 @@ using System.Globalization;
 
 namespace VolumetricAsteroids.Core
 {
-    /// <summary>A fixed value or a random range, such as "0.5", "0.8-1.2" "2-4m" or "0.5r". Plain lengths are in asteroid radii.</summary>
+    /// <summary>A fixed value or a random range, such as "0.5", "0.8-1.2" "2-4m", "1.5km" or "0.5r". Plain lengths are in asteroid
+    /// (or body) radii; "km" is read as metres times 1000.</summary>
     public readonly struct ValueRange
     {
         public readonly double Lo, Hi;
@@ -18,15 +19,18 @@ namespace VolumetricAsteroids.Core
             range = default;
             if (text == null) return false;
             string s = text.Trim();
-            bool m = s.EndsWith("m", StringComparison.Ordinal), r = s.EndsWith("r", StringComparison.Ordinal);
-            if (m || r) s = s.Substring(0, s.Length - 1).TrimEnd();
+            bool km = s.EndsWith("km", StringComparison.Ordinal);
+            bool m = km || s.EndsWith("m", StringComparison.Ordinal), r = s.EndsWith("r", StringComparison.Ordinal);
+            if (km) s = s.Substring(0, s.Length - 2).TrimEnd();
+            else if (m || r) s = s.Substring(0, s.Length - 1).TrimEnd();
+            double k = km ? 1000 : 1;
             int split = -1; // a '-' that separates two numbers: not at the start, not an exponent's or a second number's sign
             for (int i = 1; i < s.Length && split < 0; i++)
                 if (s[i] == '-' && s[i - 1] != 'e' && s[i - 1] != 'E') split = i;
             double hi;
-            if (split < 0) { if (!Number(s, out double v)) return false; range = new ValueRange(v, v, m, r); return true; }
+            if (split < 0) { if (!Number(s, out double v)) return false; range = new ValueRange(v * k, v * k, m, r); return true; }
             if (!Number(s.Substring(0, split), out double lo) || !Number(s.Substring(split + 1), out hi) || hi < lo) return false;
-            range = new ValueRange(lo, hi, m, r);
+            range = new ValueRange(lo * k, hi * k, m, r);
             return true;
         }
 
@@ -42,6 +46,8 @@ namespace VolumetricAsteroids.Core
         public double Radius;
         /// <summary>Heights of the stock mesh, for the stock source.</summary>
         public Func<HeightField> Stock;
+        /// <summary>The body's PQS stack, for the pqs source of planet recipes; null for asteroids.</summary>
+        public Pqs.PqsStack Pqs;
         /// <summary>Finds a height map by name, for the heightmap source. Called in the background.</summary>
         public Func<string, HeightMap> HeightMap;
     }
@@ -226,6 +232,9 @@ namespace VolumetricAsteroids.Core
         {
             var b = new SampleBlock();
             DensityOperation[] before = OperationsBefore();
+            // a planet's height stage has one height per direction: no search needed
+            if (before.Length == 1 && before[0] is PlanetHeightOperation planet) return planet.Height.Height(dir);
+            if (before.Length == 1 && before[0] is Pqs.PlanetOperation pqs) return pqs.Stack.Height(dir);
             double At(double r)
             {
                 b.SetPoint(dir * r);
@@ -282,8 +291,9 @@ namespace VolumetricAsteroids.Core
             Register("voids", a => new VoidsOperation(a));
             Register("noise", a => new NoiseOperation(a));
             Register("crater", a => new CraterOperation(a));
-            Register("stock", a => new HeightOperation(a, (a.Context.Stock == null ? null : a.Context.Stock())
-                ?? throw a.Error("the stock mesh is not available")));
+            Register("stock", a => a.Context.Pqs != null ? throw a.Error("stock is for asteroids; planet recipes use pqs")
+                : new HeightOperation(a, (a.Context.Stock == null ? null : a.Context.Stock()) ?? throw a.Error("the stock mesh is not available")));
+            Register("pqs", a => new PqsSourceOperation(a, a.Context.Pqs ?? throw a.Error("pqs is only for planet recipes")));
             Register("heightmap", a =>
             {
                 string map = a.Text("map", null);

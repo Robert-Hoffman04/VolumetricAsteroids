@@ -16,6 +16,8 @@ namespace VolumetricAsteroids.Core
         protected abstract double Stretch { get; }
         /// <summary>The furthest a point moves.</summary>
         protected abstract double Reach { get; }
+        /// <summary>The furthest a point moves.</summary>
+        internal double FurthestMove => Reach;
 
         private double Grown(double radius) => Math.Min(radius * Stretch, radius + 2 * Reach);
 
@@ -63,7 +65,7 @@ namespace VolumetricAsteroids.Core
     }
 
     /// <summary>Steps in the shape made so far, at even distances from a centre.</summary>
-    public sealed class TerraceOperation : DomainOperation
+    public sealed class TerraceOperation : DomainOperation, IRadialOperation
     {
         private const double Tread = 0.25; // part of a step's height that its tread covers
         private readonly double _step, _flat, _steep;
@@ -91,5 +93,17 @@ namespace VolumetricAsteroids.Core
             double g = t > h ? h * _steep + (t - h) * _flat : t < -h ? -h * _steep + (t + h) * _flat : t * _steep;
             return _offset + v * ((n + g) / r);
         }
+
+        public bool IsRadial => _offset.LengthSquared == 0;
+
+        /// <summary>On a planet: the distance whose terraced value is the height (the step map is increasing and keeps each step's ends).</summary>
+        public double Height(Double3 dir, double h)
+        {
+            double n = Math.Floor(h / _step + 0.5) * _step, u = h - n, a = _step * Tread * 0.5, top = a * _steep;
+            double t = u > top ? a + (u - top) / _flat : u < -top ? -a + (u + top) / _flat : u / _steep;
+            return n + t;
+        }
+
+        public Interval HeightBound(Pqs.PqsCone cone, Interval h) => new Interval(Height(cone.Dir, h.Lo), Height(cone.Dir, h.Hi));
     }
 }

@@ -357,6 +357,7 @@ namespace VolumetricAsteroids.Core.Pqs
     {
         private readonly PqsStack _stack;
         public PlanetOperation(PqsStack stack) { _stack = stack; }
+        public PqsStack Stack => _stack;
 
         public override void Apply(SampleBlock b)
         {

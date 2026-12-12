@@ -1,9 +1,10 @@
 using System;
+using VolumetricAsteroids.Core.Pqs;
 
 namespace VolumetricAsteroids.Core
 {
     /// <summary>Base of shapes that are combined with what came before, with their own offset, rotation and scale.</summary>
-    public abstract class SourceOperation : DensityOperation
+    public abstract class SourceOperation : DensityOperation, IRadialOperation
     {
         private readonly double _blend, _scale;
         private readonly Placement _place;
@@ -52,6 +53,34 @@ namespace VolumetricAsteroids.Core
             Interval s = EvaluateBound(ToLocal(center), radius / _scale);
             return Combine.Apply(Mode, incoming, new Interval(s.Lo * _scale, s.Hi * _scale), _blend);
         }
+
+        // ---- planet height stage: a centred shape that has one surface distance per direction ----
+
+        /// <summary>Whether the unscaled shape has one surface distance per direction from its own centre.</summary>
+        protected virtual bool HasRadial => false;
+        /// <summary>Surface distance of the unscaled shape along a unit direction of its own space.</summary>
+        protected virtual double UnitRadial(Double3 dir) => throw new NotSupportedException();
+        /// <summary>Lowest and highest surface distance of the unscaled shape over a cone of its own directions.</summary>
+        protected virtual Interval UnitRadialBound(PqsCone cone) => throw new NotSupportedException();
+        /// <summary>Farthest rock of the unscaled shape from its own centre; infinite if unknown.</summary>
+        protected virtual double UnitExtent => double.PositiveInfinity;
+
+        /// <summary>Union or intersection of heights is the same as of the densities h - r, blends included.</summary>
+        public bool IsRadial => HasRadial && Mode != CombineMode.Subtract && _place.Offset.LengthSquared == 0;
+
+        private Double3 LocalDir(Double3 dir) => _place.ToLocal(dir) * _scale;
+
+        public double Height(Double3 dir, double h) => Combine.Apply(Mode, h, UnitRadial(LocalDir(dir)) * _scale, _blend);
+
+        public Interval HeightBound(PqsCone cone, Interval h)
+        {
+            Interval s = UnitRadialBound(new PqsCone(LocalDir(cone.Dir), cone.Angle));
+            return Combine.Apply(Mode, h, new Interval(s.Lo * _scale, s.Hi * _scale), _blend);
+        }
+
+        /// <summary>Farthest rock from the body's centre after this, given the farthest before.</summary>
+        internal double Extent(double before) =>
+            Mode == CombineMode.Union ? Math.Max(before, Math.Sqrt(_place.Offset.LengthSquared) + UnitExtent * _scale + _blend) : before;
     }
 
     public sealed class SphereOperation : SourceOperation
@@ -64,6 +93,10 @@ namespace VolumetricAsteroids.Core
         }
         protected override double Evaluate(Double3 p) => _radius - p.Length;
         protected override Interval EvaluateBound(Double3 c, double r) => Interval.Around(Evaluate(c), r);
+        protected override bool HasRadial => true;
+        protected override double UnitRadial(Double3 dir) => _radius;
+        protected override Interval UnitRadialBound(PqsCone cone) => new Interval(_radius, _radius);
+        protected override double UnitExtent => _radius;
     }
 
     public sealed class EllipsoidOperation : SourceOperation
@@ -92,6 +125,11 @@ namespace VolumetricAsteroids.Core
             double a = (1 - hi) * (hi > 1 ? _max : _min), b = (1 - lo) * (lo > 1 ? _min : _max);
             return new Interval(a, b);
         }
+
+        protected override bool HasRadial => true;
+        protected override double UnitRadial(Double3 dir) => 1 / new Double3(dir.X * _inv.X, dir.Y * _inv.Y, dir.Z * _inv.Z).Length;
+        protected override Interval UnitRadialBound(PqsCone cone) => new Interval(_min, _max);
+        protected override double UnitExtent => _max;
     }
 
     /// <summary>Height per direction: the asteroid's stock mesh or a registered height map.</summary>
@@ -117,6 +155,16 @@ namespace VolumetricAsteroids.Core
             double h = _field.Sample(c);
             return new Interval(Math.Max(min, h - spread) - (l + r), Math.Min(max, h + spread) - (l - r));
         }
+
+        protected override bool HasRadial => true;
+        protected override double UnitRadial(Double3 dir) => _field.Sample(dir);
+        protected override Interval UnitRadialBound(PqsCone cone)
+        {
+            if (cone.Angle >= Math.PI / 2) return new Interval(_field.Min, _field.Max);
+            _field.Local(cone.Dir, Math.Sin(cone.Angle), out double min, out double max, out _);
+            return new Interval(Math.Max(min, _field.Min), Math.Min(max, _field.Max));
+        }
+        protected override double UnitExtent => _field.Max;
     }
 
     /// <summary>Straight along Y with round ends.</summary>
@@ -137,6 +185,7 @@ namespace VolumetricAsteroids.Core
             return _radius - Math.Sqrt(p.X * p.X + y * y + p.Z * p.Z);
         }
         protected override Interval EvaluateBound(Double3 c, double r) => Interval.Around(Evaluate(c), r);
+        protected override double UnitExtent => _half + _radius;
     }
 
     /// <summary>Layers of noise as a recipe describes them.</summary>
@@ -210,7 +259,7 @@ namespace VolumetricAsteroids.Core
     }
 
     /// <summary>Adds layered noise to the density.</summary>
-    public sealed class NoiseOperation : DensityOperation
+    public sealed class NoiseOperation : DensityOperation, IRadialOperation
     {
         private readonly double _amplitude;
         private readonly NoiseLayers _noise;
@@ -232,8 +281,27 @@ namespace VolumetricAsteroids.Core
 
         public override Interval Bound(Interval d, Double3 c, double r)
         {
+            Interval n = ValueBound(c, r);
+            return new Interval(d.Lo + n.Lo, d.Hi + n.Hi);
+        }
+
+        private Interval ValueBound(Double3 c, double r)
+        {
             double n = Value(c), s = _noise.Slope / _place.Scale * r, m = Math.Abs(_amplitude);
-            return new Interval(d.Lo + Math.Max(-m, n - s), d.Hi + Math.Min(m, n + s));
+            return new Interval(Math.Max(-m, n - s), Math.Min(m, n + s));
+        }
+
+        public bool IsRadial => true;
+
+        /// <summary>On a planet: the noise at the surface point is added to the height.</summary>
+        public double Height(Double3 dir, double h) => h + Value(dir * h);
+
+        public Interval HeightBound(PqsCone cone, Interval h)
+        {
+            // the surface points dir * h lie in a ball around the axis at the middle height
+            double mid = (h.Lo + h.Hi) * 0.5, reach = (h.Hi - h.Lo) * 0.5 + Math.Max(Math.Abs(h.Lo), Math.Abs(h.Hi)) * cone.Chord;
+            Interval n = ValueBound(cone.Dir * mid, reach);
+            return new Interval(h.Lo + n.Lo, h.Hi + n.Hi);
         }
     }
 
@@ -241,7 +309,7 @@ namespace VolumetricAsteroids.Core
     /// Spherical bowls cut into the surface made by the operations before this one. Density is first capped at the largest
     /// bowl's size: that lets bowls out of reach be skipped without changing any sample.
     /// </summary>
-    public sealed class CraterOperation : DensityOperation
+    public sealed class CraterOperation : DensityOperation, IRadialOperation
     {
         private readonly Double3[] _centers;
         private readonly double[] _radii;
@@ -297,6 +365,46 @@ namespace VolumetricAsteroids.Core
                 d = Combine.Apply(Core.CombineMode.Intersect, d, Interval.Around(v, radius), _blend);
             }
             return d;
+        }
+
+        public bool IsRadial => true;
+
+        /// <summary>
+        /// On a planet: where the ray from the centre meets a bowl's sphere and the ground lies inside the sphere along it, the
+        /// ground drops to where the ray enters the sphere. Bowls wholly under the ground along the ray change nothing.
+        /// </summary>
+        public double Height(Double3 dir, double h)
+        {
+            for (int c = 0; c < _centers.Length; c++)
+            {
+                Double3 o = _centers[c];
+                double b = Double3.Dot(dir, o), disc = b * b - (o.LengthSquared - _radii[c] * _radii[c]);
+                if (disc <= 0) continue;
+                double s = Math.Sqrt(disc), t2 = b + s;
+                if (h >= t2 + _blend) continue;
+                double t1 = b - s;
+                if (h > t1 - _blend) h = Combine.Min(h, t1, _blend);
+            }
+            return h;
+        }
+
+        public Interval HeightBound(PqsCone cone, Interval h)
+        {
+            double lo = h.Lo;
+            for (int c = 0; c < _centers.Length; c++)
+            {
+                Double3 o = _centers[c];
+                double l = o.Length, near = l - _radii[c];
+                if (near >= lo + _blend) continue; // bowl starts above anything it could lower
+                if (near > 0 && !cone.All)
+                {
+                    // the bowl's cone of directions from the centre must meet the cone
+                    double half = Math.Asin(Math.Min(1, _radii[c] / l)), between = Math.Acos(Math.Max(-1, Math.Min(1, Double3.Dot(cone.Dir, o) / l)));
+                    if (between > cone.Angle + half + 1e-9) continue;
+                }
+                lo = Math.Min(lo, Math.Max(0, near) - _blend * 0.25);
+            }
+            return new Interval(lo, h.Hi);
         }
     }
 }
