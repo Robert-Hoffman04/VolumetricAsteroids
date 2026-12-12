@@ -25,3 +25,34 @@ namespace VolumetricAsteroids
         }
     }
 }
+
+namespace VolumetricAsteroids
+{
+    /// <summary>Planet shape recipes (VOLUMETRIC_PLANET_SHAPE) from all configs. Loaded once; a faulty one is logged and left out.</summary>
+    public static class PlanetRecipes
+    {
+        private static List<PlanetRecipe> _all;
+
+        public static List<PlanetRecipe> All => _all ?? (_all = Load());
+
+        public static void Reload() { _all = null; }
+
+        /// <summary>The recipe for a body, null for stock terrain; the first by name if several match (logged).</summary>
+        public static PlanetRecipe For(string body)
+        {
+            List<PlanetRecipe> m = PlanetRecipe.For(All, body);
+            if (m.Count > 1)
+                Debug.LogWarning("[VolumetricAsteroids] several planet shapes for " + body + ": " + string.Join(", ", m.ConvertAll(r => r.Name).ToArray()) + "; using " + m[0].Name);
+            return m.Count > 0 ? m[0] : null;
+        }
+
+        private static List<PlanetRecipe> Load()
+        {
+            var list = new List<PlanetRecipe>();
+            foreach (ConfigNode n in GameDatabase.Instance.GetConfigNodes(PlanetRecipe.NodeName))
+                try { list.Add(PlanetRecipe.Parse(ConfigNodeAdapter.ToShapeNode(n))); }
+                catch (Exception e) { Debug.LogWarning("[VolumetricAsteroids] planet shape ignored: " + e.Message); }
+            return list;
+        }
+    }
+}

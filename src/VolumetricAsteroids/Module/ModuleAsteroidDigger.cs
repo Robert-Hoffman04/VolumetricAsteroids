@@ -256,7 +256,7 @@ namespace VolumetricAsteroids
             double l = p.Length;
             if (!(l > 0)) return false;
             Double3 u = p * (1.0 / l);
-            double h = ground.Stack.Height(u);
+            double h = ground.Heights.Height(u);
             if (!PlanetDigs.DigCapsule(u * (h + 0.5), u * (h - 0.5), System.Math.Max(1.0, digRadius * 0.5)))
             { status = Localizer.Format("#VolAst_Drill_notReady"); return true; }
             Cutting = true; Digs++;

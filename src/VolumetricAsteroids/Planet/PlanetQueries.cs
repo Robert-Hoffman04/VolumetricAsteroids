@@ -16,12 +16,12 @@ namespace VolumetricAsteroids
     /// </summary>
     public static class PlanetQueries
     {
-        private static readonly Dictionary<PQS, PqsStack> Stacks = new Dictionary<PQS, PqsStack>();
+        private static readonly Dictionary<PQS, PlanetHeight> Stacks = new Dictionary<PQS, PlanetHeight>();
         public static long Answered;
 
-        public static void Register(PQS pqs, PqsStack stack) { if (pqs != null) Stacks[pqs] = stack; }
+        public static void Register(PQS pqs, PlanetHeight stack) { if (pqs != null) Stacks[pqs] = stack; }
         public static void Unregister(PQS pqs) { if (pqs != null) Stacks.Remove(pqs); }
-        public static bool TryGet(PQS pqs, out PqsStack stack) => Stacks.TryGetValue(pqs, out stack);
+        public static bool TryGet(PQS pqs, out PlanetHeight stack) => Stacks.TryGetValue(pqs, out stack);
 
         /// <summary>Intersects a world-space ray with a replaced planet's surface (first checking local layer-15 colliders, then
         /// marching and bisecting against the ported height stack out to the horizon).</summary>
@@ -36,7 +36,7 @@ namespace VolumetricAsteroids
             }
             Double3 o = t.Collision.Local(ray.origin);
             Double3 d = (t.Collision.Local(ray.origin + ray.direction * 10f) - o).Normalized;
-            double top = t.Stack.Max + 10.0;
+            double top = t.Heights.Max + 10.0;
             double b = Double3.Dot(o, d);
             double c = o.LengthSquared - top * top;
             double disc = b * b - c;
@@ -46,7 +46,7 @@ namespace VolumetricAsteroids
             double tMax = -b + sq;
             if (tMax <= tMin) return false;
             // Clamp to a reasonable horizon distance
-            double minR = Math.Max(1.0, t.Stack.Min - 10.0);
+            double minR = Math.Max(1.0, t.Heights.Min - 10.0);
             double horizon = o.Length > minR ? Math.Sqrt(o.LengthSquared - minR * minR) + 20000.0 : tMax;
             tMax = Math.Min(tMax, Math.Min(horizon, 500000.0));
 
@@ -81,7 +81,7 @@ namespace VolumetricAsteroids
             double l = p.Length;
             if (!(l > 0)) return -1;
             Double3 dir = p * (1.0 / l);
-            double h = t.Stack.Height(dir);
+            double h = t.Heights.Height(dir);
             if (t.Field != null && !t.Field.Edits.IsEmpty) h = PlanetDigs.Lower(t.Field, dir, h);
             return l - h;
         }
@@ -91,7 +91,7 @@ namespace VolumetricAsteroids
         {
             public static bool Prefix(PQS __instance, Vector3d radialVector, ref double __result)
             {
-                if (Stacks.Count == 0 || !Stacks.TryGetValue(__instance, out PqsStack s)) return true;
+                if (Stacks.Count == 0 || !Stacks.TryGetValue(__instance, out PlanetHeight s)) return true;
                 var dir = new Double3(radialVector.x, radialVector.y, radialVector.z);
                 __result = s.Height(dir);
                 PlanetTerrain t = PlanetTerrain.Instance;
@@ -156,7 +156,7 @@ namespace VolumetricAsteroids
                 double r = p.Length;
                 if (!(r > 0)) return true;
                 Double3 dir = p * (1.0 / r);
-                double roof = t.Stack.Height(dir);
+                double roof = t.Heights.Height(dir);
                 if (r >= roof - 0.5) return true;
                 // Check whether solid rock exists overhead between the vessel and the original surface
                 bool overhang = false;
@@ -225,7 +225,7 @@ namespace VolumetricAsteroids
                 double r = p.Length;
                 if (!(r > 0)) return;
                 Double3 dir = p * (1.0 / r);
-                if (r >= t.Stack.Height(dir) - 0.5) return;
+                if (r >= t.Heights.Height(dir) - 0.5) return;
                 Vector3 up = (__instance.CoM - __instance.mainBody.position).normalized;
                 if (Physics.Raycast(__instance.CoM, -up, out RaycastHit hit, 500f, 1 << 15))
                 {
@@ -268,7 +268,7 @@ namespace VolumetricAsteroids
 
                 Double3 pLocal = t.Collision.Local(pivot);
                 double pr = pLocal.Length;
-                bool pivotUnder = pr > 0 && pr < t.Stack.Height(pLocal * (1.0 / pr)) - 0.5;
+                bool pivotUnder = pr > 0 && pr < t.Heights.Height(pLocal * (1.0 / pr)) - 0.5;
                 if (!pivotUnder && t.Field.Evaluate(t.Collision.Local(camPos)) <= 0) return;
 
                 Vector3 dir = delta / dist;

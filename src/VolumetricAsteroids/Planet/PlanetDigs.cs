@@ -16,6 +16,7 @@ namespace VolumetricAsteroids
         private sealed class Body
         {
             public string File;          // the file a save names, null until packed
+            public string Shape;         // hash of the shape recipe the digs were made in, null in saves from before recipes
             public DigBytes Bytes;       // its content
             public EditTree Edits;       // what is dug now, null if only the file is known
             public bool Stale;           // Edits newer than File
@@ -47,8 +48,8 @@ namespace VolumetricAsteroids
             _folder = HighLogic.SaveFolder;
             foreach (ConfigNode n in node.GetNodes("BODY"))
             {
-                string name = n.GetValue("name"), file = n.GetValue("digs");
-                if (!string.IsNullOrEmpty(name) && DigFolder.IsName(file)) Bodies[name] = new Body { File = file };
+                string name = n.GetValue("name"), file = n.GetValue("digs"), shape = n.GetValue("shape");
+                if (!string.IsNullOrEmpty(name) && DigFolder.IsName(file)) Bodies[name] = new Body { File = file, Shape = shape };
             }
             // the terrain may be built already (scene start): give it its digs
             PlanetTerrain t = PlanetTerrain.Instance;
@@ -80,6 +81,7 @@ namespace VolumetricAsteroids
                     ConfigNode n = node.AddNode("BODY");
                     n.AddValue("name", kv.Key);
                     n.AddValue("digs", b.File);
+                    if (b.Shape != null) n.AddValue("shape", b.Shape);
                 }
                 catch (Exception e) { Debug.LogWarning("[VolumetricAsteroids] digs in " + kv.Key + " couldn't be saved: " + e.Message); }
             }
@@ -91,6 +93,16 @@ namespace VolumetricAsteroids
             string name = t.Body.bodyName;
             if (!Bodies.TryGetValue(name, out Body b)) Bodies[name] = b = new Body();
             if (b.Packer == null) b.Packer = new DigPacker(t.Field.Shape, t.Field.VoxelSize);
+            string shape = t.Shape != null ? t.Shape.Hash.ToString("x16") : null;
+            // option B: the current recipe always wins; digs made in another shape are dropped, never patched onto changed rock
+            bool stockNow = t.Heights != null && t.Heights.IsPlain && !t.Shape.HasVolume;
+            if (b.File != null && b.Edits == null && (b.Shape != null ? b.Shape != shape : !stockNow))
+            {
+                Debug.LogWarning("[VolumetricAsteroids] planet " + name + " shape changed since its digs were saved (" + (b.Shape ?? "stock") + " -> " + shape + "): digs dropped");
+                LastLoad = name + ": dropped, shape changed";
+                b.File = null; b.Bytes = null;
+            }
+            b.Shape = shape;
             if (b.Edits == null && b.File != null)
             {
                 try

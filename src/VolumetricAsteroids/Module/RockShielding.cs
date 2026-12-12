@@ -138,7 +138,7 @@ namespace VolumetricAsteroids
                             {
                                 Double3 lp = _planet.Collision.Local(at0);
                                 double l = lp.Length;
-                                if (l > 0 && l < _planet.Stack.Height(lp * (1.0 / l)) + 2.0)
+                                if (l > 0 && l < _planet.Heights.Height(lp * (1.0 / l)) + 2.0)
                                 {
                                     _hasPlanet = true;
                                     _planetUp = (at0 - _planet.Body.position).normalized;

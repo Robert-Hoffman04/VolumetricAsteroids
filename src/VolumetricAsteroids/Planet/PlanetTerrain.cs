@@ -100,6 +100,9 @@ namespace VolumetricAsteroids
 
         public CelestialBody Body { get; private set; }
         public PqsStack Stack { get; private set; }
+        /// <summary>The body's built shape recipe (stock terrain if it has none) and its height stage.</summary>
+        public PlanetBuild Shape { get; private set; }
+        public PlanetHeight Heights { get; private set; }
         public DensityField Field { get; private set; }
         public AsteroidSurface Surface { get; private set; }
         /// <summary>Where the vessel was when it was built, a unit direction of the PQS frame.</summary>
@@ -174,19 +177,26 @@ namespace VolumetricAsteroids
             PortMs = PlanetSphere.PortMs.TryGetValue(pqs, out double ms) ? ms : 0;
             if (Stack == null) { Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " keeps its terrain: " + unported); return false; }
             Stack.StockGridCells = pqs.maxLevel > 0 ? Math.Max(1, PQS.cacheSideVertCount - 1) * (1 << Math.Min(pqs.maxLevel, 16)) : 0;
+            PlanetRecipe recipe = PlanetRecipes.For(b.bodyName);
+            try { Shape = PlanetShape.Build(Stack, b.bodyName, recipe); }
+            catch (Exception e) { Debug.LogWarning("[VolumetricAsteroids] planet shape " + recipe?.Name + " for " + b.bodyName + " failed, stock terrain used: " + e.Message); Shape = PlanetShape.Build(Stack, b.bodyName); }
+            Heights = Shape.Height;
+            string fits = PlanetShape.Fits(Shape.MaxHeight, Planets.Voxel);
+            if (fits != null) { Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " keeps its terrain: shape " + fits); Shape = null; Heights = null; return false; }
+            if (recipe != null) Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " shape " + recipe.Name + ": heights " + Heights.Min.ToString("F0") + " to " + Heights.Max.ToString("F0") + " m, hash " + Shape.Hash.ToString("x16") + (Shape.HasVolume ? ", volume stage" : ""));
             PlanetSphere.Shut(pqs);
             Body = b;
-            PlanetQueries.Register(pqs, Stack);
-            Field = new DensityField(PlanetShape.Of(Stack), Planets.Voxel) { Near = PlanetNear.For(Stack, Planets.Voxel / DensityField.PerVoxel), Height = Stack.Height, HeightRadius = Stack.Sphere.Radius };
-            var lod = new LodSurface { Field = Field, LowestRadius = Stack.Min, HighestRadius = Stack.Max, OriginStep = 1000 };
-            Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Stack.Max + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
+            PlanetQueries.Register(pqs, Heights);
+            Field = new DensityField(Shape.Shape, Planets.Voxel) { Near = Shape.HasVolume ? null : Heights.IsPlain ? PlanetNear.For(Stack, Planets.Voxel / DensityField.PerVoxel) : PlanetNear.For(Heights, Planets.Voxel / DensityField.PerVoxel), Height = Heights.IsPlain ? (Func<Double3, double>)Stack.Height : Heights.Height, HeightRadius = Stack.Sphere.Radius };
+            var lod = new LodSurface { Field = Field, LowestRadius = Heights.Min, HighestRadius = Shape.MaxHeight, OriginStep = 1000 };
+            Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Shape.MaxHeight + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
             Surface.Failed = e => Debug.LogException(e);
             Surface.FirstFloor = Settings.PlanetFirstFloor;
             Surface.FirstRadius = Settings.PlanetFirstRadius;
             float built = Time.realtimeSinceStartup;
             Surface.First = () => Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " surface first shown " + (Time.realtimeSinceStartup - built).ToString("F1") + " s after it was started");
             StartOcean(pqs);
-            Collision = PlanetCollision.Create(b, Field, Stack.Max + 4 * Planets.Voxel);
+            Collision = PlanetCollision.Create(b, Field, Shape.MaxHeight + 4 * Planets.Voxel);
             Collision.Failed = e => Debug.LogException(e);
             // full-detail pieces next to a coarser level connect to it; their colliders take the same neighbour mask
             Collision.CoarserOf = k => Surface != null && Surface.Level0.TryGetValue(k, out int m) ? m : 0;
@@ -196,11 +206,11 @@ namespace VolumetricAsteroids
             Surface.Measure = edits => PlanetDigs.Measure(this, edits);
             Surface.Dug = edits => PlanetDigs.Dug(this, edits);
             StartSites(pqs);
-            try { Scatter = PlanetScatter.For(pqs, Stack, Field); } catch (Exception e) { Debug.LogException(e); }
+            try { Scatter = PlanetScatter.For(pqs, Stack, Field, Heights); } catch (Exception e) { Debug.LogException(e); }
             _link = pqs.GetComponentsInChildren<PQSMod_CelestialBodyTransform>(true).FirstOrDefault(m => m.sphere == pqs);
             Fade();
-            Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": " + Stack.Mods.Count + " mods ported in " + PortMs.ToString("F0") + " ms, heights " + Stack.Min.ToString("F0") + " to "
-                + Stack.Max.ToString("F0") + " m from the centre, material " + (pqs.surfaceMaterial != null ? pqs.surfaceMaterial.shader.name : "none") + ", " + _cities.Count + " sites, collider material "
+            Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": " + Stack.Mods.Count + " mods ported in " + PortMs.ToString("F0") + " ms, heights " + Heights.Min.ToString("F0") + " to "
+                + Heights.Max.ToString("F0") + " m from the centre, material " + (pqs.surfaceMaterial != null ? pqs.surfaceMaterial.shader.name : "none") + ", " + _cities.Count + " sites, collider material "
                 + (Collision.Material != null ? Collision.Material.name : "none"));
             return true;
         }
@@ -452,7 +462,7 @@ namespace VolumetricAsteroids
             if (Ocean != null) { Ocean.Stop(); Destroy(Ocean.gameObject); }
             Ocean = null; OceanSphere = null;
             if (Collision != null) Destroy(Collision.gameObject);
-            Surface = null; Field = null; Stack = null; Body = null; Collision = null; _parallax = null; // a new surface needs the picker again
+            Surface = null; Field = null; Stack = null; Shape = null; Heights = null; Body = null; Collision = null; _parallax = null; // a new surface needs the picker again
         }
 
         private void OnDestroy()

@@ -288,21 +288,25 @@ namespace VolumetricAsteroids.Core.Pqs
         /// <summary>For tests: on this thread, stop refining (answer "may have surface") once Stopwatch.GetTimestamp passes this. 0: none.</summary>
         [ThreadStatic] public static long Deadline;
 
-        public static Func<Double3, double, Interval> For(PqsStack stack, double band = 0) => (c, r) => Bound(stack, c, r, band);
+        public static Func<Double3, double, Interval> For(PqsStack stack, double band = 0) => (c, r) => Bound(stack.Bound, stack.Min, c, r, band);
+        /// <summary>The same over a recipe's height stage.</summary>
+        public static Func<Double3, double, Interval> For(PlanetHeight height, double band = 0) => (c, r) => Bound(height.Bound, height.Min, c, r, band);
 
         /// <summary>Statistics (approximate under threads): cone bounds taken.</summary>
         public static long Cones;
 
         /// <summary>The density over the ball. Decides only whether it may straddle [-band, band] (the surface test): an
         /// enclosure in all cases, the hull of the pieces when no piece straddles, else the ball's single-cone bound.</summary>
-        public static Interval Bound(PqsStack stack, Double3 c, double r, double band)
+        public static Interval Bound(PqsStack stack, Double3 c, double r, double band) => Bound(stack.Bound, stack.Min, c, r, band);
+
+        public static Interval Bound(Func<PqsCone, Interval> cones, double min, Double3 c, double r, double band)
         {
             double l = c.Length;
             var all = new Interval(double.NegativeInfinity, double.PositiveInfinity);
-            if (!(l - r > stack.Min * 0.5)) return all;
+            if (!(l - r > min * 0.5)) return all;
             double sinA = Math.Min(1, r / l), A = Math.Asin(sinA);
             Double3 ax = c * (1 / l);
-            Interval h = stack.Bound(new PqsCone(ax, A)); Cones++;
+            Interval h = cones(new PqsCone(ax, A)); Cones++;
             var whole = new Interval(h.Lo - (l + r), h.Hi - (l - r));
             if (!(whole.Lo <= band && whole.Hi >= -band) || A > 1.0) return whole;
             Double3 e1 = Double3.Cross(ax, Math.Abs(ax.X) < 0.6 ? new Double3(1, 0, 0) : new Double3(0, 1, 0)).Normalized, e2 = Double3.Cross(ax, e1);
@@ -311,12 +315,12 @@ namespace VolumetricAsteroids.Core.Pqs
             bool straddle = false;
             int budget = MaxCones;
             for (int q = 0; q < 4 && !straddle; q++)
-                Piece(stack, ax, e1, e2, l, r, band, q % 2 == 0 ? -t : 0, q % 2 == 0 ? 0 : t, q / 2 == 0 ? -t : 0, q / 2 == 0 ? 0 : t, 1, ref lo, ref hi, ref straddle, ref budget);
+                Piece(cones, ax, e1, e2, l, r, band, q % 2 == 0 ? -t : 0, q % 2 == 0 ? 0 : t, q / 2 == 0 ? -t : 0, q / 2 == 0 ? 0 : t, 1, ref lo, ref hi, ref straddle, ref budget);
             if (straddle || lo > hi) return whole;
             return new Interval(Math.Max(lo, whole.Lo), Math.Min(hi, whole.Hi));
         }
 
-        private static void Piece(PqsStack stack, Double3 ax, Double3 e1, Double3 e2, double l, double r, double band,
+        private static void Piece(Func<PqsCone, Interval> cones, Double3 ax, Double3 e1, Double3 e2, double l, double r, double band,
             double x0, double x1, double y0, double y1, int depth, ref double lo, ref double hi, ref bool straddle, ref int budget)
         {
             if (--budget < 0 || Deadline != 0 && System.Diagnostics.Stopwatch.GetTimestamp() > Deadline) { straddle = true; return; }
@@ -338,7 +342,7 @@ namespace VolumetricAsteroids.Core.Pqs
                 ang = Math.Max(ang, Math.Acos(Math.Max(-1, Math.Min(1, Double3.Dot(d, corner)))));
             }
             ang = ang * 1.000001 + 1e-12;
-            Interval h = stack.Bound(new PqsCone(d, ang)); Cones++;
+            Interval h = cones(new PqsCone(d, ang)); Cones++;
             double a = h.Lo - Math.Max(0, dmax), b = h.Hi - Math.Max(0, dmin);
             if (!(a <= band && b >= -band))
             {
@@ -348,7 +352,7 @@ namespace VolumetricAsteroids.Core.Pqs
             }
             if (depth >= Depth) { straddle = true; return; }
             for (int q = 0; q < 4 && !straddle; q++)
-                Piece(stack, ax, e1, e2, l, r, band, q % 2 == 0 ? x0 : mx, q % 2 == 0 ? mx : x1, q / 2 == 0 ? y0 : my, q / 2 == 0 ? my : y1, depth + 1, ref lo, ref hi, ref straddle, ref budget);
+                Piece(cones, ax, e1, e2, l, r, band, q % 2 == 0 ? x0 : mx, q % 2 == 0 ? mx : x1, q / 2 == 0 ? y0 : my, q / 2 == 0 ? my : y1, depth + 1, ref lo, ref hi, ref straddle, ref budget);
         }
     }
 

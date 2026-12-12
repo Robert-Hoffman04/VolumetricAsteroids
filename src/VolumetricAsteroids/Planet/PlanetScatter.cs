@@ -62,6 +62,7 @@ namespace VolumetricAsteroids
         private readonly bool _plx; // Parallax scatter body: quads are handed to Parallax's ScatterComponent
         private readonly int _minSub; // lowest subdivision level Parallax scatters on for this body
         private readonly double _maxRange; // furthest scatter range on this body
+        private readonly PlanetHeight _heights;
         private readonly PqsStack _stack; // our mod stack: the vertex colours stock's quads carry
         private readonly DensityField _field; // the planet's diggable field: digs suppress scatter via Parallax blockMap & allowScatter
         private readonly List<PQSMod> _masks; // Parallax KSC decal: registers quads in maskedScattersPerQuad from its quad hooks, as on stock quads
@@ -72,9 +73,9 @@ namespace VolumetricAsteroids
         private bool _digDirty;
         private float _nextDigRefresh;
 
-        private PlanetScatter(PQS pqs, List<PQSLandControl> lcs, bool plx, int minSub, double maxRange, PqsStack stack, DensityField field, List<PQSMod> masks, List<string> allScatters)
+        private PlanetScatter(PQS pqs, List<PQSLandControl> lcs, bool plx, int minSub, double maxRange, PqsStack stack, DensityField field, List<PQSMod> masks, List<string> allScatters, PlanetHeight heights = null)
         {
-            _pqs = pqs; _lcs = lcs; _plx = plx; _minSub = minSub; _maxRange = maxRange; _stack = stack; _field = field; _masks = masks; _allScatters = allScatters;
+            _pqs = pqs; _lcs = lcs; _plx = plx; _minSub = minSub; _maxRange = maxRange; _stack = stack; _heights = heights ?? (stack != null ? PlanetShape.Build(stack, null).Height : null); _field = field; _masks = masks; _allScatters = allScatters;
         }
 
         // Parallax (reflection, optional)
@@ -131,7 +132,7 @@ namespace VolumetricAsteroids
             get { LookParallax(); return (_plxQuadData?.GetValue(null) as System.Collections.IDictionary)?.Count ?? -1; }
         }
 
-        public static PlanetScatter For(PQS pqs, PqsStack stack = null, DensityField field = null)
+        public static PlanetScatter For(PQS pqs, PqsStack stack = null, DensityField field = null, PlanetHeight heights = null)
         {
             if (!PQS.Global_AllowScatter || VbData == null || PQS.cacheVerts == null) return null;
             var lcs = pqs.GetComponentsInChildren<PQSLandControl>(true).Where(m => m.sphere == pqs && m.modEnabled && m.createScatter && m.scatters != null && m.scatters.Length > 0).ToList();
@@ -176,7 +177,7 @@ namespace VolumetricAsteroids
                 Debug.Log("[VolumetricAsteroids] " + pqs.name + ": Parallax scatter fed from stand-in quads (sub " + minSub + ".." + pqs.maxLevel + ", range " + maxRange.ToString("F0") + " m)");
             }
             var masks = plx ? pqs.GetComponentsInChildren<PQSMod>(true).Where(m => m.sphere == pqs && m.modEnabled && m.GetType().FullName == "Parallax.PQS_Mods.PQSMod_MapDecalVertexRemoveScatter").ToList() : new List<PQSMod>();
-            return lcs.Count == 0 && !plx ? null : new PlanetScatter(pqs, lcs, plx, minSub, maxRange, stack, field, masks, allScatters);
+            return lcs.Count == 0 && !plx ? null : new PlanetScatter(pqs, lcs, plx, minSub, maxRange, stack, field, masks, allScatters, heights);
         }
 
         private struct Node { public string Name; public Vector3d Plane; public Quaternion RootRot; public double Scale; public int Sub; public int Plane0; public double Dist; }
@@ -398,7 +399,7 @@ namespace VolumetricAsteroids
         }
 
         private double SurfaceHeight(Vector3d dir) =>
-            _stack != null ? _stack.Height(new Double3(dir.x, dir.y, dir.z)) : _pqs.GetSurfaceHeight(dir);
+            _heights != null ? _heights.Height(new Double3(dir.x, dir.y, dir.z)) : _pqs.GetSurfaceHeight(dir);
 
         private PQ Make(Node n)
         {
@@ -575,7 +576,7 @@ namespace VolumetricAsteroids
                     double ty = Math.Sqrt(Math.Max(0.0, 1.0 - tx * tx - tz * tz));
                     Vector3 d3 = (invRot0 * new Vector3((float)tx, (float)ty, (float)tz)).normalized;
                     var dir = new Double3(d3.x, d3.y, d3.z);
-                    double h = _stack != null ? _stack.Height(dir) : _pqs.GetSurfaceHeight(new Vector3d(dir.X, dir.Y, dir.Z));
+                    double h = _heights != null ? _heights.Height(dir) : _pqs.GetSurfaceHeight(new Vector3d(dir.X, dir.Y, dir.Z));
                     if (IsDugAt(dir, h)) { dugSum = dugSum + dir; dugHits++; }
                 }
             }
@@ -608,7 +609,7 @@ namespace VolumetricAsteroids
                     double ty = Math.Sqrt(Math.Max(0.0, 1.0 - tx * tx - tz * tz));
                     Vector3 d3 = (invRot * new Vector3((float)tx, (float)ty, (float)tz)).normalized;
                     var dir = new Double3(d3.x, d3.y, d3.z);
-                    double h = _stack != null ? _stack.Height(dir) : _pqs.GetSurfaceHeight(new Vector3d(dir.X, dir.Y, dir.Z));
+                    double h = _heights != null ? _heights.Height(dir) : _pqs.GetSurfaceHeight(new Vector3d(dir.X, dir.Y, dir.Z));
                     int idx = py * Res + px;
                     if (IsDugAt(dir, h)) { dugGrid[idx] = true; anyDug = true; }
                     if (canReadExisting)
