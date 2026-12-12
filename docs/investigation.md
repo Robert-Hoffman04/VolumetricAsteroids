@@ -117,7 +117,7 @@ pieces are shown. Candidates to test:
 
 ## Session 6 (2026-12-03): user's "Major Asteroid Holes" save, not reproduced yet (load blocked)
 - The user still sees the strips/holes, less often, on a 1 km rock. Save copied to the dev instance as
-  `instances/volasteroids-dev/state/root-upper/saves/holes/major.sfs` (plus `persistent.sfs`, `Ships`, `Subassemblies`).
+  `instances/volasteroids-dev/game/saves/holes/major.sfs` (plus `persistent.sfs`, `Ships`, `Subassemblies`).
   Two vessels in it carry `ModuleVolumetricAsteroid` (both `PA_E`); the active vessel is #37 "Untitled Space Craft".
 - **Test setup fixed:** the launcher's store no longer has ModuleManager 4.2.3, so every launch died ("mapping source missing").
   `tools/instances/volasteroids-dev.toml` and `volasteroids-retooled.toml` now map `ModuleManager/4.3.0/content/ModuleManager.4.3.0.dll`.
@@ -141,9 +141,9 @@ pieces are shown. Candidates to test:
 - **The "hang at ExtremeGrip" was not a mod.** KSP loaded no plugin at all: `AssemblyLoader.LoadPluginInfo` threw
   `ArgumentNullException ... System.Version.Parse` on the first DLL, so neither ModuleManager nor our driver ran, and the game sat
   in the loading screen. The cause was **zero-byte `ModuleManager.4.2.3.dll` / `ModuleManager.4.3.0.dll` / `999_Scale_Redist.dll`
-  files left in the writable layer** (`instances/volasteroids-dev/state/GameData/`). A 0-byte DLL has no file version, and KSP
+  files left in the writable layer** (`instances/volasteroids-dev/game/GameData/`). A 0-byte DLL has no file version, and KSP
   builds `new Version(FileVersion)` for every DLL. Session 6's switch to MM 4.3.0 un-hid the stale 0-byte 4.2.3 copy. Deleted them;
-  the next run logged `Load(Assembly)` for every plugin. If this comes back: `find state/GameData -name '*.dll' -size 0`.
+  the next run logged `Load(Assembly)` for every plugin. If this comes back: `find game/GameData -name '*.dll' -size 0`.
 - **Cut save** `saves/holes/rocks.sfs` (and `rocks2.sfs`, the other rock active): only the two `PA_E` vessels, each cut down to its
   `PotatoRoid` part (made root, no attach nodes), so no modded parts are needed. Made by a scratch script; the full craft is gone, so
   the view is the rock alone. Run: `EXTRA="Deferred Shabby Scatterer" tools/launch-test.sh stock savecheck holes rocks notoggles`.
@@ -199,7 +199,7 @@ pieces are shown. Candidates to test:
   That FAIL is the test, not the bug.
 - **Run `20261203-212234-stock`** (`FULLMODS=1 QUIET=600 ... rocks37 craftviews noprobe notoggles`): loads fine now (95 assemblies against 26, peak 5.9 GB),
   same views, **no holes or strips**. Note: zero-byte `ModuleManager.4.3.0.dll` and `999_Scale_Redist.dll` were back in
-  `state/GameData/` before this run (something keeps writing them), but the game loaded anyway.
+  `game/GameData/` before this run (something keeps writing them), but the game loaded anyway.
 - **Next:** (1) make the dug rock the one in view: a save with vessel 0 (dug rock) kept and #37 moved next to it, or vessel 0
   active, then `digviews`; (2) step 4's last item, craft #37's real 72 parts with `FULLMODS=1` (the probe core cannot cast the
   craft's shadows/lights, which may matter); (3) fix the `Measure` shadow-toggle null so the run can PASS.

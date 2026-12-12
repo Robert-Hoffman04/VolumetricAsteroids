@@ -16,7 +16,7 @@ KSPVFS="$PROJECTS/KSPLauncher/graphical-launcher-test-v2/kspvfs/target/debug/ksp
 WATCHDOG="$PROJECTS/KSPShipyard/tools/watchdog.sh"
 MATCH="$I/"
 RUN="$REPO/runs/$(date +%Y%m%d-%H%M%S)-$1"
-U="$I/state/root-upper"; L="$U/KSP.log"; T="$U/volasteroids-trace.txt"
+U="$I/game"; L="$U/KSP.log"; T="$U/volasteroids-trace.txt"
 host() { if command -v flatpak-spawn >/dev/null 2>&1; then flatpak-spawn --host --directory=/ "$@"; else "$@"; fi; }
 ours() { host sh -c 'for p in $(pgrep -f "[K]SP_x64.exe"); do tr "\0" "\n" </proc/$p/environ 2>/dev/null | grep -qF "$1" && echo $p; done' _ "$MATCH"; }
 [ -z "$(ours)" ] || { echo "$NAME already running" >&2; exit 1; }
@@ -25,7 +25,7 @@ cp "$REPO/tools/instances/$NAME.toml" "$I/instance.toml"
 # kspvfs leaves an empty file in the writable layer as the mount point of every single-file mapping
 # (ModuleManager.4.3.0.dll, 999_Scale_Redist.dll). Once that mapping is gone, or not mounted, KSP reads the
 # 0-byte DLL, Version.Parse throws and no plugin loads. kspvfs makes the mount point again when it maps the file.
-find "$I/state/GameData" -maxdepth 1 -name '*.dll' -size 0 -print -delete 2>/dev/null
+find "$I/game/GameData" -maxdepth 1 -name '*.dll' -size 0 -print -delete 2>/dev/null
 # FULLMODS=1: also every mod the with-mod instance enables, for this run only (not what this instance already maps)
 rm -f "$I/mods.lock.json"
 if [ -n "${FULLMODS:-}" ]; then
