@@ -484,6 +484,8 @@ namespace VolumetricAsteroids
         public Func<float, float, Material[]> PickPlanet;
         private bool _planet;
         private LodCache _lodCache;
+        /// <summary>Nodes the last selection split, for the next one's hysteresis (<see cref="LodTree.Previous"/>).</summary>
+        private volatile HashSet<LodCache.Key> _splitBefore;
 
         /// <summary>For the probe: what this surface knows about a renderer.</summary>
         public string Describe(Renderer r)
@@ -669,6 +671,7 @@ namespace VolumetricAsteroids
             SurfacePaint paint = _paint;
             Func<Double3, float, Color> tint = AsteroidTint;
             LodCache cache = _lodCache;
+            if (surface.Projections == null) surface.Projections = new ProjectionCache();
             bool planet = _planet;
             float buried = _buriedLayer >= 0 ? _buriedBelow : 0;
             var have = new HashSet<LodKey>(_shown.Keys);
@@ -690,8 +693,9 @@ namespace VolumetricAsteroids
                     if (!changed.IsEmpty) have.RemoveWhere(k => changed.Touches(k.Level, k.Coord));
                     var lw = Stopwatch.StartNew();
                     int maxPar = coarse || !Ready ? Math.Max(1, Environment.ProcessorCount - 1) : Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2));
-                    var tree = new LodTree(surface.Field, extent, factor, eyes) { Floor = floor, CoarseFloor = coarseFloor, NearRadius = radius, Parallel = true, MaxParallelism = maxPar, Cache = cache };
+                    var tree = new LodTree(surface.Field, extent, factor, eyes) { Floor = floor, CoarseFloor = coarseFloor, NearRadius = radius, Parallel = true, MaxParallelism = maxPar, Cache = cache, Previous = _splitBefore };
                     var wanted = new HashSet<LodKey>(tree.Select());
+                    _splitBefore = new HashSet<LodCache.Key>(tree.SplitNodes);
                     var patches = tree.Patches;
                     r.Floor = coarse ? coarseFloor : floor;
                     r.ListMs = lw.Elapsed.TotalMilliseconds;
@@ -1019,7 +1023,7 @@ namespace VolumetricAsteroids
                     + r.ListMs.ToString("F0") + " ms, meshing " + (r.MakeTicks * 1000.0 / Stopwatch.Frequency).ToString("F0") + " ms over all workers, " + r.Eyes.Length + " eyes, " + (r.Coarse ? "coarse first build, floor " + r.Floor + " beyond " + FirstRadius + " m" : "finest level " + r.Floor) + "; per level nodes:made/ms "
                     + string.Join(" ", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(levels, x => x.Key + ":" + x.Value + (x.Key < r.LevelMade.Length ? "/" + r.LevelMade[x.Key] + "/" + (r.LevelTicks[x.Key] * 1000.0 / Stopwatch.Frequency).ToString("F0") : ""))))
                     + "; all pieces so far " + LodMesher.Pieces + ": rejected before sampling " + LodMesher.Rejected + " (by the grid " + LodMesher.GridRejected + "), one-sided after sampling " + LodMesher.OneSided + ", no triangles " + LodMesher.Empty
-                    + "; height evaluations " + RadialGrid.Evaluations + " (" + (LodMesher.Pieces - LodMesher.Rejected > 0 ? (RadialGrid.Evaluations / (double)(LodMesher.Pieces - LodMesher.Rejected)).ToString("F0") : "0") + " per sampled piece), vertices on height(dir) " + LodMesher.Radial + ", moved by the field " + LodMesher.Moved);
+                    + "; height evaluations " + RadialGrid.Evaluations + " (" + (LodMesher.Pieces - LodMesher.Rejected > 0 ? (RadialGrid.Evaluations / (double)(LodMesher.Pieces - LodMesher.Rejected)).ToString("F0") : "0") + " per sampled piece), vertices on height(dir) " + LodMesher.Radial + ", moved by the field " + LodMesher.Moved + ", projections reused " + LodMesher.Reused);
             }
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
             if (r.Digs.Length > 0) { Digs += r.Digs.Length; LastDigMs = LastBuildMs; WorstDigSwapMs = Math.Max(WorstDigSwapMs, LastSwapMs); }

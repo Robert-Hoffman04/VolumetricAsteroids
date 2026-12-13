@@ -33,6 +33,8 @@ namespace VolumetricAsteroids.Core
         public double LowestRadius, HighestRadius;
         /// <summary>Depth in metres below the original surface at which a vertex counts as fully inside.</summary>
         public double DarkDepth = 4;
+        /// <summary>Optional: keeps each piece's projected vertices across rebuilds (see <see cref="ProjectionCache"/>).</summary>
+        public ProjectionCache Projections;
     }
 
     /// <summary>
@@ -68,6 +70,9 @@ namespace VolumetricAsteroids.Core
         /// <summary>Statistics: lower-detail vertices put on the surface along their direction (one height each), and moved by
         /// the 3D field instead (near edits).</summary>
         public static long Radial, Moved;
+        /// <summary>Vertices whose projection came from the <see cref="ProjectionCache"/>.</summary>
+        public static long Reused;
+        private ProjectionCache _projections;
         /// <summary>For tests: also keep each mesh's positions in doubles.</summary>
         public static bool KeepExact;
         /// <summary>Height evaluations of the last piece built (grid directions plus vertices).</summary>
@@ -78,7 +83,7 @@ namespace VolumetricAsteroids.Core
         /// <summary>Returns null if the node has no surface.</summary>
         public LodMesh Build(LodSurface surface, LodKey key)
         {
-            _field = surface.Field; _key = key;
+            _field = surface.Field; _key = key; _projections = surface.Projections;
             _vertex.Clear(); _pos.Clear(); _normal.Clear(); _moves.Clear(); _size.Clear(); _tris.Clear();
             bool border = key.Coarser != 0;
             _s = border ? N + 5 : N + 2;
@@ -307,6 +312,41 @@ namespace VolumetricAsteroids.Core
         {
             var list = new List<int>();
             for (int i = 0; i < _moves.Count; i++) if (_moves[i]) list.Add(i);
+            ProjectionCache cache = _projections;
+            if (cache == null || list.Count == 0) { Project(edits, list); return; }
+            // a vertex's result depends only on its own start (and the field), so interior vertices, which a neighbour's level
+            // can't change, are reused; only the rest (the border strip, or everything after a dig) is projected again
+            var found = cache.Get(_key.Level, _key.Coord, _field, edits);
+            var miss = new List<int>();
+            var starts = new ProjectionCache.Vertex[list.Count];
+            for (int k = 0; k < list.Count; k++)
+            {
+                int i = list[k];
+                var v = new ProjectionCache.Vertex(_pos[3 * i], _pos[3 * i + 1], _pos[3 * i + 2], _normal[3 * i], _normal[3 * i + 1], _normal[3 * i + 2], _size[i]);
+                starts[k] = v;
+                if (found != null && found.TryGetValue(v, out ProjectionCache.Vertex e))
+                {
+                    _pos[3 * i] = e.X; _pos[3 * i + 1] = e.Y; _pos[3 * i + 2] = e.Z;
+                    _normal[3 * i] = e.NX; _normal[3 * i + 1] = e.NY; _normal[3 * i + 2] = e.NZ;
+                    System.Threading.Interlocked.Increment(ref Reused);
+                }
+                else miss.Add(i);
+            }
+            if (miss.Count == 0) { LastEvaluations = _grid.Count; return; }
+            Project(edits, miss);
+            var add = new Dictionary<ProjectionCache.Vertex, ProjectionCache.Vertex>(miss.Count);
+            for (int k = 0, m = 0; k < list.Count && m < miss.Count; k++)
+            {
+                int i = list[k];
+                if (i != miss[m]) continue;
+                m++;
+                add[starts[k]] = new ProjectionCache.Vertex(_pos[3 * i], _pos[3 * i + 1], _pos[3 * i + 2], _normal[3 * i], _normal[3 * i + 1], _normal[3 * i + 2], 0);
+            }
+            cache.Put(_key.Level, _key.Coord, _field, edits, found, add);
+        }
+
+        private void Project(bool edits, List<int> list)
+        {
             if (list.Count == 0) { LastEvaluations = _grid.Count; return; }
             if (_field.Height != null)
             {
@@ -468,5 +508,75 @@ namespace VolumetricAsteroids.Core
         }
 
         private static double Clamp(double v) => v < 0 ? 0 : v > 1 ? 1 : v;
+    }
+}
+
+namespace VolumetricAsteroids.Core
+{
+    /// <summary>
+    /// Each piece's projected vertices, from start (position, normal, cell size) to end (position, normal), kept across rebuilds of
+    /// the same node with other neighbour levels. Keyed by level and coordinate; an entry is valid only for the field, edit tree
+    /// and volume it was made with, so a dig or an undo (a different tree) never reads a stale one. Size-limited: the oldest
+    /// pieces go first. Thread-safe.
+    /// </summary>
+    public sealed class ProjectionCache
+    {
+        public readonly struct Vertex : System.IEquatable<Vertex>
+        {
+            public readonly double X, Y, Z, Size;
+            public readonly float NX, NY, NZ;
+            public Vertex(double x, double y, double z, float nx, float ny, float nz, double size) { X = x; Y = y; Z = z; NX = nx; NY = ny; NZ = nz; Size = size; }
+            public bool Equals(Vertex o) => X.Equals(o.X) && Y.Equals(o.Y) && Z.Equals(o.Z) && NX.Equals(o.NX) && NY.Equals(o.NY) && NZ.Equals(o.NZ) && Size.Equals(o.Size);
+            public override bool Equals(object obj) => obj is Vertex v && Equals(v);
+            public override int GetHashCode() => unchecked(((X.GetHashCode() * 397 ^ Y.GetHashCode()) * 397 ^ Z.GetHashCode()) * 397 ^ NX.GetHashCode());
+        }
+
+        private sealed class Entry
+        {
+            public DensityField Field; public EditTree Edits; public object Volume; public bool WithEdits;
+            public Dictionary<Vertex, Vertex> Map;
+        }
+
+        private readonly Dictionary<LodCache.Key, Entry> _entries = new Dictionary<LodCache.Key, Entry>();
+        private readonly Queue<LodCache.Key> _order = new Queue<LodCache.Key>();
+        private readonly int _maxVertices;
+        private long _vertices;
+
+        public ProjectionCache(int maxVertices = 400000) { _maxVertices = maxVertices; }
+
+        public long Vertices { get { lock (_entries) return _vertices; } }
+
+        /// <summary>The piece's map if made with this field state, else null. Read-only for the caller.</summary>
+        public Dictionary<Vertex, Vertex> Get(int level, ChunkCoord c, DensityField field, bool edits)
+        {
+            lock (_entries)
+                return _entries.TryGetValue(new LodCache.Key(level, c), out Entry e) && Valid(e, field, edits) ? e.Map : null;
+        }
+
+        private static bool Valid(Entry e, DensityField field, bool edits) =>
+            e.Field == field && e.Edits == field.Edits && ReferenceEquals(e.Volume, field.Volume) && e.WithEdits == edits;
+
+        /// <summary>Stores <paramref name="old"/> (what <see cref="Get"/> returned) plus <paramref name="add"/>.</summary>
+        public void Put(int level, ChunkCoord c, DensityField field, bool edits, Dictionary<Vertex, Vertex> old, Dictionary<Vertex, Vertex> add)
+        {
+            Dictionary<Vertex, Vertex> map = add;
+            if (old != null) { map = new Dictionary<Vertex, Vertex>(old); foreach (var kv in add) map[kv.Key] = kv.Value; }
+            if (map.Count > _maxVertices / 4) return;
+            var key = new LodCache.Key(level, c);
+            lock (_entries)
+            {
+                if (_entries.TryGetValue(key, out Entry e)) _vertices -= e.Map.Count;
+                else _order.Enqueue(key);
+                _entries[key] = new Entry { Field = field, Edits = field.Edits, Volume = field.Volume, WithEdits = edits, Map = map };
+                _vertices += map.Count;
+                while (_vertices > _maxVertices && _order.Count > 0)
+                {
+                    LodCache.Key k = _order.Dequeue();
+                    if (_entries.TryGetValue(k, out Entry gone)) { _vertices -= gone.Map.Count; _entries.Remove(k); }
+                }
+            }
+        }
+
+        public void Clear() { lock (_entries) { _entries.Clear(); _order.Clear(); _vertices = 0; } }
     }
 }

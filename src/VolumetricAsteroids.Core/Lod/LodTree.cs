@@ -73,6 +73,17 @@ namespace VolumetricAsteroids.Core
 
         private double Size(int level) => _field.ChunkSize * (1 << level);
 
+        /// <summary>Hysteresis: nodes split by the previous selection (from its <see cref="SplitNodes"/>). Such a node stays split
+        /// until a viewpoint is <see cref="Hold"/> of its size farther than the split distance, so small camera moves don't flip
+        /// levels back and forth. Null: none. <see cref="Select"/> stays a pure function of (eyes, previous set).</summary>
+        public HashSet<LodCache.Key> Previous { get; set; }
+        /// <summary>Extra reach, in node sizes, of a node split last time. At most 2 - √3 (0.268): each level's reach exceeds the
+        /// next finer one's by at least twice that one's size, a touching node adds at most √3 of it, so a held split still
+        /// keeps touching nodes within one level of each other.</summary>
+        public const double Hold = 0.25;
+        /// <summary>Nodes split by the last <see cref="Select"/>: the next selection's <see cref="Previous"/>.</summary>
+        public HashSet<LodCache.Key> SplitNodes { get; } = new HashSet<LodCache.Key>();
+
         /// <summary>Whether the node's half-size children are drawn instead, if it is reached at all.</summary>
         public bool Splits(int level, ChunkCoord c)
         {
@@ -84,6 +95,7 @@ namespace VolumetricAsteroids.Core
                 if (NearRadius < 0) return false;
                 reach = Math.Min(reach, NearRadius + 2 * s);
             }
+            if (Previous != null && Previous.Contains(new LodCache.Key(level, c))) reach += Hold * s;
             foreach (Double3 e in _eyes)
             {
                 double x = Away(e.X, c.X * s, s), y = Away(e.Y, c.Y * s, s), z = Away(e.Z, c.Z * s, s);
@@ -109,6 +121,7 @@ namespace VolumetricAsteroids.Core
         public List<LodKey> Select()
         {
             var result = new List<LodKey>();
+            SplitNodes.Clear();
             _visits = 0; _over = false;
             _clock = TimeLimit > 0 ? System.Diagnostics.Stopwatch.StartNew() : null;
             int r = (int)Math.Floor((_extent + 2 * _field.VoxelSize) / Size(MaxLevel));
@@ -144,6 +157,7 @@ namespace VolumetricAsteroids.Core
                     }
                     if (Splits(lv, c))
                     {
+                        lock (SplitNodes) SplitNodes.Add(new LodCache.Key(lv, c));
                         lock (next) for (int i = 0; i < 8; i++) next.Add(new KeyValuePair<ChunkCoord, GridPatch>(new ChunkCoord(c.X * 2 + (i & 1), c.Y * 2 + (i >> 1 & 1), c.Z * 2 + (i >> 2)), patch));
                         return;
                     }

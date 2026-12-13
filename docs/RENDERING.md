@@ -129,6 +129,24 @@ near walls clearly and the tunnel beyond 10 m stays dark. Without a lamp, dark g
 jagged rim of a mouth is close to white under a strong lamp. Straight texture seams aren't obvious in the pictures; they are still
 there. Texture is soft and the walls look scaly.
 
+## Camera moves reuse work (efficiency review item 1)
+
+- **Projection cache** (`ProjectionCache` in `LodMesher.cs`): each piece's projected vertices (start position, normal and cell size
+  mapped to the end position and normal) are kept per level and coordinate. When a piece comes back with other neighbour masks,
+  its interior vertices are looked up and only the rest (the border strip) is projected again. An entry is valid only for the
+  same field, edit tree, volume and edit flag, so a dig or an undo never reads a stale one. Capped at 400,000 vertices, oldest
+  pieces dropped first. Colliders don't use it. A unit test (`LodReuseTests`) checks that cached rebuilds under random masks
+  match a build from scratch exactly, on a rough rock and a planet, after a dig and after an undo.
+- **Hysteresis** (`LodTree.Previous`/`SplitNodes`): a node split last time stays split until a viewpoint is a quarter of its
+  size beyond the split distance. A quarter is under 2 - √3, so touching nodes still differ by one level at most.
+- Planet shell test (Vall), same camera route, moves after full detail was up:
+  - Retooled: before, 6 moves made 12,864 pieces with 374 s of worker time (29 ms each, 3.7 to 11 s wall per move). After,
+    4 moves made 8,681 pieces with 190 s (22 ms each, 3.8 to 8.1 s wall per move).
+  - Stock: before, 12,817 pieces, 379 s (30 ms each). After, 8,675 pieces, 204 s (23 ms each).
+  - About a quarter less work per piece, and fewer moves. The number of pieces per move barely changed: these moves are bigger
+    than a quarter of a piece, so the hysteresis rarely applies. A piece that comes back is still sampled and meshed again;
+    caching samples would be the next step.
+
 ## Open bugs
 
 - Texture seams on dug walls: no shader in the games was found that blends projections by vertex. Axes from vertex normals make the
