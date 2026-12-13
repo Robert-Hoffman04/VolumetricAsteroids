@@ -52,7 +52,7 @@ writing each key on its own line inside the `OP` node, as `Shapes/DresGiants.cfg
 ## Values
 
 - A number such as `0.5`, or a random range such as `0.8-1.2`, drawn from the asteroid's seed.
-- **Lengths** are multiples of the asteroid's radius unless they end in `m` (metres): `0.1` or `4m` or `2-6m`.
+- **Lengths** are multiples of the asteroid's radius unless they end in `m` (metres) or `km`: `0.1` or `4m` or `2-6m`.
 - Counts and plain numbers can end in `r` to be multiplied by the radius in metres: `count = 0.02r` gives 2 on a 100 m rock.
 - Three values separated by commas for `size`, `offset` and `rotation` (degrees about X, then Y, then Z).
 - Every source, `noise` and `warp` also takes `scale`, `rotation` and `offset`. Sources also take `combine`
@@ -103,6 +103,99 @@ VOLUMETRIC_ASTEROID_SHAPE
     OP { type = voids  count = 1-3  radius = 4-8m }
 }
 ```
+
+## Planets
+
+Planets can be shaped with recipes too. A `VOLUMETRIC_PLANET_SHAPE` node uses the same `OP` syntax and operations as an
+asteroid recipe, plus a `pqs` source and an optional `OCEAN` block. A body without a recipe keeps its stock terrain
+exactly as the mod renders it now (the same as a recipe with only `OP { type = pqs }`).
+
+| Key | Meaning |
+|---|---|
+| `name` | Required. |
+| `bodies` | Required: the bodies it is for, by name, such as `Mun` or `Mun, Minmus`. Case is ignored. |
+
+Bodies are matched by name only. If several recipes name the same body, the first by name is used and the log says so.
+Recipes on a body that the mod leaves alone (planets turned off, blacklisted or exempt bodies) are not used.
+
+```
+VOLUMETRIC_PLANET_SHAPE             // the Mun's stock ground, roughened, with extra craters and tunnels
+{
+    name = munCaves
+    bodies = Mun
+    OP { type = pqs }
+    OP { type = noise  amplitude = 60m  wavelength = 0.02 }
+    OP { type = crater  count = 300  radius = 5-15km  blend = 200m }
+    OP { type = tunnels  count = 100  radius = 20-40m }
+}
+```
+
+### Sources
+
+- `pqs` is the body's own stock terrain, unchanged. It is for planet recipes only (`stock` stays asteroid-only). It takes
+  `combine` and `blend` like other sources.
+- A recipe doesn't have to use `pqs`: it may start from `sphere`, `ellipsoid` or `heightmap` and ignore the stock terrain.
+- The first operation must be a centred source that adds rock (`pqs`, `sphere`, `ellipsoid`, `heightmap`).
+
+### Height stage and volume stage
+
+A planet recipe has two stages, in this order:
+
+1. **Height stage:** centred sources that add rock (`pqs`, `sphere`, `ellipsoid`, `heightmap`) and `noise`, `crater`,
+   `terrace`. Together they give one ground height in every direction. That height replaces the stock one everywhere the
+   game asks for the ground: altitude readouts, landing, scatter and city placement, so these follow the new ground.
+2. **Volume stage:** `caves`, `tunnels`, `voids`, `warp`, and sources that are moved off the centre or use
+   `combine = subtract`. These make caves and overhangs. They change the rock only; the ground height the game reports
+   stays the height-stage surface, as it does above a dug hole.
+
+A height operation can't come after a volume operation; such a recipe is rejected with a message in the log. A source
+that adds rock in the volume stage must have a known size. Below sea level counts as ocean everywhere, caves included,
+the same as for digging.
+
+### Lengths
+
+As for asteroids, plain lengths are multiples of the body's radius, and `m` gives metres. `km` is also
+accepted: `radius = 5-15km` is the same as `radius = 5000-15000m`. Counts ending in `r` are multiplied by the radius in
+metres. Random values are drawn from a seed made from the body's name, so a recipe always builds the same on the same body.
+
+### Oceans
+
+A recipe may hold one `OCEAN` block:
+
+| Key | Meaning |
+|---|---|
+| `altitude` | Required. Sea level in metres above the body's radius; may be negative. A plain number or one ending in `m`. |
+| `material` | Required. The body whose ocean look to use, such as `Kerbin`. |
+
+Without an `OCEAN` block the body keeps its stock ocean, if it has one. With one, a body without an ocean gets one at that
+altitude, with splashdown, buoyancy and underwater fog; on a body that already has an ocean, sea level moves.
+
+```
+VOLUMETRIC_PLANET_SHAPE             // floods the Mun's lowlands
+{
+    name = munSea
+    bodies = Mun
+    OP { type = pqs }
+    OCEAN { altitude = 2000  material = Kerbin }
+}
+```
+
+### Saves
+
+The current config is always used. Each body's digs are saved with a hash of the body's built recipe (its operations and
+ocean, not its name). If a recipe has changed since the digs were saved, that body's digs are dropped when the game loads
+and the log says so (`shape changed since its digs were saved ... digs dropped`). Don't change a planet recipe under a save
+you care about. Renaming a recipe keeps the digs.
+
+### Limits
+
+- No atmospheres: a recipe can't add or change one (Kopernicus does that).
+- The stock terrain's own settings (the PQS mods' parameters) can't be edited; `pqs` takes the terrain as it is.
+- Terrain colour and textures still come from the stock terrain in each direction, so raised or lowered ground keeps the
+  stock look. Exposed cave walls look like dug walls.
+
+An inactive example ships in `GameData/VolumetricAsteroids/Shapes/PlanetExample.cfg.off`; rename it to end in `.cfg` to
+use it.
 
 ## For mod authors
 

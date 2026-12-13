@@ -1,0 +1,25 @@
+// Example planet shape recipe, not active: KSP only reads files ending in .cfg.
+// Rename this file to PlanetExample.cfg to use it. See docs/SHAPES.md, "Planets".
+// The Mun's stock terrain with broad noise and 300 extra craters on top.
+VOLUMETRIC_PLANET_SHAPE
+{
+	name = munCratered
+	bodies = Mun
+	OP
+	{
+		type = pqs
+	}
+	OP
+	{
+		type = noise
+		amplitude = 60m
+		wavelength = 0.02
+	}
+	OP
+	{
+		type = crater
+		count = 300
+		radius = 5-15km
+		blend = 200m
+	}
+}
