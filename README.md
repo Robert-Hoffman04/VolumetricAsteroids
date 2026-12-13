@@ -57,8 +57,6 @@ Collision is always at full detail, whatever these settings are.
 - **Seams:** dug walls can show straight seams where the texture direction changes.
 - **Cave mouths:** recipe cave mouths on planets have a slightly jagged rim and can leave a small loose sliver at the
   lip (dug holes don't).
-- **Inside recipe caves:** the cave floor can fail to draw when seen from inside (it still collides), and the roof
-  can look too bright.
 
 ## License
 
