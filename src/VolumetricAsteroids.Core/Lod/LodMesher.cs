@@ -338,7 +338,7 @@ namespace VolumetricAsteroids.Core
             for (int pass = 0; pass < 3; pass++)
             {
                 Gather(list, h);
-                _field.EvaluatePoints(_points, edits);
+                _field.EvaluatePoints(_points, edits, _key.Level > 0);
                 double[] d = _points.D;
                 for (int k = 0, p = 0; k < list.Count; k++, p += 7)
                 {
@@ -437,7 +437,7 @@ namespace VolumetricAsteroids.Core
             double[] dug = null;
             if (edits)
             {
-                _field.EvaluatePoints(_points, true);
+                _field.EvaluatePoints(_points, true, _key.Level > 0);
                 dug = new double[count];
                 Array.Copy(_points.D, dug, count);
                 _points.SetPoints(count, center, radius);

@@ -101,7 +101,9 @@ namespace VolumetricAsteroidsDev
 
         private static void PlaceLanded(ConfigNode n, CelestialBody b, double lat, double lon, double above)
         {
-            double terrain = b.TerrainAltitude(lat, lon, true);
+            // from Radius (sea level), like every vessel altitude: a recipe OCEAN moves Radius off the PQS radius stock's TerrainAltitude uses
+            double terrain = b.pqsController.GetSurfaceHeight(b.GetRelSurfaceNVector(lat, lon)) - b.Radius;
+            Trace("place: " + b.bodyName + " ground " + S(Math.Round(terrain, 1)) + " m above sea level (radius " + S(b.Radius) + ", PQS radius " + S(b.pqsController.radius) + ")");
             n.SetValue("sit", "LANDED"); n.SetValue("landed", "True"); n.SetValue("splashed", "False");
             n.SetValue("lat", S(lat)); n.SetValue("lon", S(lon)); n.SetValue("alt", S(terrain + above)); n.SetValue("hgt", S(above), true);
             ConfigNode on = n.GetNode("ORBIT");

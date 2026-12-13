@@ -102,6 +102,25 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>
+        /// Stock's CelestialBody.TerrainAltitude subtracts the PQS radius, while every vessel altitude (and Vessel.PQSAltitude,
+        /// CheckGroundCollision) counts from CelestialBody.Radius. A recipe OCEAN moves Radius (sea level) and keeps the PQS radius, so
+        /// stock's answer would be off by the sea-level shift: a craft placed at TerrainAltitude would hang that far above the ground
+        /// and never get ground contact. On a replaced body, measure from Radius like the rest of KSP.
+        /// </summary>
+        [HarmonyPatch(typeof(CelestialBody), nameof(CelestialBody.TerrainAltitude), new[] { typeof(double), typeof(double), typeof(bool) })]
+        public static class TerrainAltitudePatch
+        {
+            public static bool Prefix(CelestialBody __instance, double latitude, double longitude, bool allowNegative, ref double __result)
+            {
+                PQS pqs = __instance.pqsController;
+                if (pqs == null || Stacks.Count == 0 || !Stacks.ContainsKey(pqs)) return true;
+                double h = pqs.GetSurfaceHeight(__instance.GetRelSurfaceNVector(latitude, longitude)) - __instance.Radius;
+                __result = !allowNegative && h < 0 ? 0 : h;
+                return false;
+            }
+        }
+
+        /// <summary>
         /// Stock's Cheat "Set Position" middle-click in flight view raycasts Local Scenery MeshColliders, which on replaced bodies
         /// only exist within our collision bubble around loaded vessels. Intersect our planet surface directly so middle-click works
         /// anywhere out to the horizon.
@@ -151,7 +170,7 @@ namespace VolumetricAsteroids
             {
                 if (__instance == null || __instance.skipGroundPositioning || __instance.mainBody == null) return true;
                 PlanetTerrain t = PlanetTerrain.Instance;
-                if (t == null || t.Body != __instance.mainBody || t.Field == null || t.Field.Edits.IsEmpty || t.Stack == null || t.Collision == null) return true;
+                if (t == null || t.Body != __instance.mainBody || t.Field == null || !t.MayHaveCaves || t.Stack == null || t.Collision == null) return true;
                 Double3 p = t.Collision.Local(__instance.vesselTransform.position);
                 double r = p.Length;
                 if (!(r > 0)) return true;
@@ -180,9 +199,12 @@ namespace VolumetricAsteroids
         {
             public static bool Prefix(Vessel __instance)
             {
-                if (__instance == null || __instance.LandedOrSplashed || __instance.packed || __instance.mainBody == null) return true;
+                if (__instance == null || __instance.mainBody == null) return true;
                 PlanetTerrain t = PlanetTerrain.Instance;
-                if (t == null || t.Body != __instance.mainBody || t.Field == null || t.Field.Edits.IsEmpty || t.Collision == null) return true;
+                if (t == null || t.Body != __instance.mainBody || t.Field == null || !t.MayHaveCaves || t.Collision == null) return true;
+                // Packed craft too: PlanetTerrain holds vessels packed until the ground is built (minutes on a recipe body), and stock
+                // kills a packed craft below the 2D ground. Landed/splashed too: underground (a recipe cave, or water in a subsurface
+                // ocean) the 2D ground stock compares against is the rock overhead. The field exists before the colliders are ready.
                 Double3 p = t.Collision.Local(__instance.vesselTransform.position);
                 double l = p.Length;
                 if (!(l > 0)) return true;
@@ -203,7 +225,7 @@ namespace VolumetricAsteroids
         {
             public static bool Prefix(double alt, CelestialBody body, ref double __result)
             {
-                if (body == null || !Settings.Planets || !PlanetDigs.HasDigs(body.bodyName)) return true;
+                if (body == null || !Settings.Planets || !(PlanetDigs.HasDigs(body.bodyName) || PlanetRecipes.For(body.bodyName) != null)) return true;
                 __result = alt;
                 return false;
             }

@@ -23,6 +23,7 @@ public class OperationTests
         new object[] { new[] { "sphere", "caves wavelength=0.5 threshold=0.5" } },
         new object[] { new[] { "sphere", "tunnels count=2 radius=0.1-0.15 segments=4" } },
         new object[] { new[] { "sphere", "voids count=3 radius=0.15 depth=0.1" } },
+        new object[] { new[] { "sphere", "shell top=0.2 bottom=0.4 amplitude=0.03 floorAmplitude=0.05 wavelength=0.3 crust=0.1" } },
         new object[] { new[] { "sphere", "sphere radius=0.5 offset=1,0,0 combine=intersect blend=0.1", "capsule radius=0.2 combine=subtract blend=0.05" } },
         new object[] { new[] { "sphere radius=0.6", "sphere radius=0.3 offset=1.5,0,0" } }, // a detached piece
         new object[] { new[] { "stock", "warp amplitude=0.05 wavelength=0.5", "caves kind=ridged wavelength=0.6 threshold=0.6", "crater count=3 radius=0.1-0.2 blend=0.02" } },

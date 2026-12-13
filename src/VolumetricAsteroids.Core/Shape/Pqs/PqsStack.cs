@@ -260,7 +260,20 @@ namespace VolumetricAsteroids.Core.Pqs
         }
 
         /// <summary>Lowest and highest height over a cone of directions.</summary>
+        // the last cones asked on this thread: a planet with a volume stage asks the stack for the same cone
+        // more than once per box (volume stage, ground, undug ground)
+        private sealed class ConeCache { public readonly PqsStack[] S = new PqsStack[4]; public readonly PqsCone[] C = new PqsCone[4]; public readonly Interval[] H = new Interval[4]; public int N; }
+        [ThreadStatic] private static ConeCache _cones;
         public Interval Bound(PqsCone c)
+        {
+            ConeCache m = _cones ?? (_cones = new ConeCache());
+            for (int i = 0; i < 4; i++)
+                if (ReferenceEquals(m.S[i], this) && m.C[i].Angle == c.Angle && m.C[i].Dir.X == c.Dir.X && m.C[i].Dir.Y == c.Dir.Y && m.C[i].Dir.Z == c.Dir.Z) return m.H[i];
+            Interval h = Bound0(c);
+            int k = m.N++ & 3; m.S[k] = this; m.C[k] = c; m.H[k] = h;
+            return h;
+        }
+        private Interval Bound0(PqsCone c)
         {
             int n = StockGridCells;
             if (n > 0) c = new PqsCone(c.Dir, Math.Min(Math.PI, c.Angle + 2.83 / n));
@@ -363,9 +376,37 @@ namespace VolumetricAsteroids.Core.Pqs
         public PlanetOperation(PqsStack stack) { _stack = stack; }
         public PqsStack Stack => _stack;
 
+        // A sample this deep under the lowest ground in its block's cone (the rock over and under a subsurface ocean's gap) takes
+        // that lowest ground instead of its own height: its value stays at least this deep, and what is cut later (a shell, tunnels)
+        // only replaces values it lowers under that, so everything within this distance of the final surface is exact, and the same
+        // at every detail level. Only samples nearer the ground pay a height.
+        private const double Deep = 64;
+        [ThreadStatic] private static SampleBlock _part;
+        [ThreadStatic] private static int[] _idx;
+
         public override void Apply(SampleBlock b)
         {
-            _stack.Densities(b);
+            double l = b.Center.Length, r = b.Radius;
+            if (b.Count < 8 || !(l - r > _stack.Min * 0.25) || !(l - r < _stack.Max - Deep)) { _stack.Densities(b); return; }
+            double lo = _stack.Bound(new PqsCone(b.Center * (1 / l), Math.Asin(Math.Min(1, r / l)))).Lo;
+            if (_idx == null || _idx.Length < b.Count) _idx = new int[b.Count];
+            int need = 0;
+            for (int i = 0; i < b.Count; i++)
+            {
+                double x = b.X[i], y = b.Y[i], z = b.Z[i];
+                double s = lo - Math.Sqrt(x * x + y * y + z * z);
+                if (s >= Deep) { if (s > b.D[i]) b.D[i] = s; }
+                else _idx[need++] = i;
+            }
+            if (need == 0) return;
+            if (need == b.Count) { _stack.Densities(b); return; }
+            SampleBlock part = _part ?? new SampleBlock();
+            _part = null; // taken while in use
+            part.SetPoints(need, b.Center, b.Radius);
+            for (int k = 0; k < need; k++) { int i = _idx[k]; part.X[k] = b.X[i]; part.Y[k] = b.Y[i]; part.Z[k] = b.Z[i]; part.D[k] = b.D[i]; }
+            _stack.Densities(part);
+            for (int k = 0; k < need; k++) b.D[_idx[k]] = part.D[k];
+            _part = part;
         }
 
         public override Interval Bound(Interval incoming, Double3 c, double r)

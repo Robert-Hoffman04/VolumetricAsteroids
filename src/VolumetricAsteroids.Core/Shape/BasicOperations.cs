@@ -28,6 +28,8 @@ namespace VolumetricAsteroids.Core
         protected abstract Interval EvaluateBound(Double3 center, double radius);
 
         protected Double3 ToLocal(Double3 p) => _place.ToLocal(p);
+        protected double Blend => _blend;
+        protected double Scale => _scale;
 
         /// <summary>
         /// Densities of the unscaled, unrotated shape at all of a block's samples, which are in the given sphere of its own space. An
@@ -58,6 +60,18 @@ namespace VolumetricAsteroids.Core
         /// Whether combining this source can change the density anywhere in a ball (planet volume stage): only where its own rock
         /// reaches, within its blend. An intersection changes everything outside it, so always.
         /// </summary>
+        /// <summary>
+        /// Whether combining this source can lower any density in a ball to a value that rounds differently, with every value at or
+        /// above <paramref name="full"/> rounding alike (saturated rock). A subtraction whose own value stays at or under
+        /// -(full + blend) there leaves values under full exactly as they were and keeps the rest at or above full; anything else may.
+        /// </summary>
+        public bool MayLower(Double3 center, double radius, double full)
+        {
+            if (Mode != CombineMode.Subtract) return true;
+            Interval s = EvaluateBound(ToLocal(center), radius / _scale);
+            return !(s.Hi * _scale <= -(full + _blend));
+        }
+
         public bool MayChange(Double3 center, double radius)
         {
             if (Mode == CombineMode.Intersect) return true;

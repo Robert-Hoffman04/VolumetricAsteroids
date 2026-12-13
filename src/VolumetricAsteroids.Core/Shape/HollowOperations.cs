@@ -1,4 +1,5 @@
 using System;
+using VolumetricAsteroids.Core.Pqs;
 
 namespace VolumetricAsteroids.Core
 {
@@ -130,6 +131,300 @@ namespace VolumetricAsteroids.Core
                 all[i] = new Capsule { A = dir * Math.Max(0, args.SurfaceDistance(dir) - depths[i] - radii[i]), R = radii[i] };
             }
             Set(all);
+        }
+    }
+    /// <summary>
+    /// A hollow shell under the surface made so far: rock is removed between a ceiling 'top' and a floor 'bottom' below it, both
+    /// depths under that surface along each direction, each roughened by its own noise. The ceiling stays at least 'crust' under
+    /// the surface; where the floor would rise above the ceiling they meet and the rock stays.
+    /// </summary>
+    /// <summary>
+    /// Two values that depend on direction only (a shell's ceiling and floor radii), baked once per body into an equal-angle cube map
+    /// and read bilinearly. Every detail level reads the same function, so neighbouring levels agree at their shared borders; a
+    /// min/max pyramid over the texels bounds a cone of directions without asking the terrain again.
+    /// </summary>
+    public sealed class DirectionMap
+    {
+        private const int Base = 8; // vertices per side of the pyramid's finest cell
+        public readonly int N;
+        private readonly double _offset;
+        private readonly float[][] _a = new float[6][], _b = new float[6][];
+        // per face and level: cells of Base << k vertices, four values each (a lo, a hi, b lo, b hi)
+        private readonly float[][][] _mip = new float[6][][];
+        public readonly double ALo, AHi, BLo, BHi;
+        /// <summary>Milliseconds the last bake took (wall clock).</summary>
+        public static long LastBakeMs;
+        public long Bytes { get; }
+
+        /// <summary>fill(direction, out a, out b) for unit directions; n vertices-per-side minus one, a power of two at least 8.</summary>
+        public DirectionMap(int n, double offset, Func<Double3, (double, double)> fill)
+        {
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            N = n; _offset = offset;
+            int m = n + 1;
+            for (int f = 0; f < 6; f++) { _a[f] = new float[m * m]; _b[f] = new float[m * m]; }
+            System.Threading.Tasks.Parallel.For(0, 6 * m, row =>
+            {
+                int f = row / m, j = row % m;
+                float[] a = _a[f], b = _b[f];
+                for (int i = 0; i < m; i++)
+                {
+                    (double va, double vb) = fill(Dir(f, i, j));
+                    a[j * m + i] = (float)(va - offset); b[j * m + i] = (float)(vb - offset);
+                }
+            });
+            long bytes = 2L * 6 * m * m * 4;
+            double alo = double.MaxValue, ahi = double.MinValue, blo = alo, bhi = ahi;
+            for (int f = 0; f < 6; f++)
+            {
+                var levels = new System.Collections.Generic.List<float[]>();
+                int cells = n / Base;
+                var c0 = new float[cells * cells * 4];
+                for (int cj = 0; cj < cells; cj++)
+                    for (int ci = 0; ci < cells; ci++)
+                    {
+                        float a0 = float.MaxValue, a1 = float.MinValue, b0 = a0, b1 = a1;
+                        for (int j = cj * Base; j <= (cj + 1) * Base; j++)
+                            for (int i = ci * Base; i <= (ci + 1) * Base; i++)
+                            {
+                                float va = _a[f][j * m + i], vb = _b[f][j * m + i];
+                                if (va < a0) a0 = va; if (va > a1) a1 = va; if (vb < b0) b0 = vb; if (vb > b1) b1 = vb;
+                            }
+                        int q = (cj * cells + ci) * 4;
+                        c0[q] = a0; c0[q + 1] = a1; c0[q + 2] = b0; c0[q + 3] = b1;
+                    }
+                levels.Add(c0);
+                while (cells > 1)
+                {
+                    float[] prev = levels[levels.Count - 1];
+                    int pc = cells; cells /= 2;
+                    var c = new float[cells * cells * 4];
+                    for (int cj = 0; cj < cells; cj++)
+                        for (int ci = 0; ci < cells; ci++)
+                        {
+                            int q = (cj * cells + ci) * 4;
+                            c[q] = c[q + 2] = float.MaxValue; c[q + 1] = c[q + 3] = float.MinValue;
+                            for (int k = 0; k < 4; k++)
+                            {
+                                int p = ((cj * 2 + (k >> 1)) * pc + ci * 2 + (k & 1)) * 4;
+                                c[q] = Math.Min(c[q], prev[p]); c[q + 1] = Math.Max(c[q + 1], prev[p + 1]);
+                                c[q + 2] = Math.Min(c[q + 2], prev[p + 2]); c[q + 3] = Math.Max(c[q + 3], prev[p + 3]);
+                            }
+                        }
+                    levels.Add(c);
+                }
+                _mip[f] = levels.ToArray();
+                foreach (float[] l in _mip[f]) bytes += l.Length * 4L;
+                float[] top = levels[levels.Count - 1];
+                alo = Math.Min(alo, top[0]); ahi = Math.Max(ahi, top[1]); blo = Math.Min(blo, top[2]); bhi = Math.Max(bhi, top[3]);
+            }
+            ALo = alo + offset; AHi = ahi + offset; BLo = blo + offset; BHi = bhi + offset;
+            Bytes = bytes;
+            LastBakeMs = w.ElapsedMilliseconds;
+        }
+
+        private Double3 Dir(int f, int i, int j)
+        {
+            double s = (f & 1) == 0 ? 1 : -1, u = Math.Tan((2.0 * i / N - 1) * Math.PI / 4), v = Math.Tan((2.0 * j / N - 1) * Math.PI / 4);
+            int k = f >> 1;
+            var p = new double[3];
+            p[k] = s; p[(k + 1) % 3] = u; p[(k + 2) % 3] = v;
+            return new Double3(p[0], p[1], p[2]).Normalized;
+        }
+
+        // face and continuous vertex coordinates (0..N) of a direction
+        private void Coords(Double3 d, out int f, out double fu, out double fv)
+        {
+            double ax = Math.Abs(d.X), ay = Math.Abs(d.Y), az = Math.Abs(d.Z), m, u, v;
+            if (ax >= ay && ax >= az) { f = d.X >= 0 ? 0 : 1; m = ax; u = d.Y; v = d.Z; }
+            else if (ay >= az) { f = d.Y >= 0 ? 2 : 3; m = ay; u = d.Z; v = d.X; }
+            else { f = d.Z >= 0 ? 4 : 5; m = az; u = d.X; v = d.Y; }
+            fu = (Math.Atan(u / m) * (4 / Math.PI) + 1) * 0.5 * N;
+            fv = (Math.Atan(v / m) * (4 / Math.PI) + 1) * 0.5 * N;
+        }
+
+        public void At(Double3 d, out double a, out double b)
+        {
+            Coords(d, out int f, out double fu, out double fv);
+            int m = N + 1;
+            int i = Math.Min(N - 1, Math.Max(0, (int)fu)), j = Math.Min(N - 1, Math.Max(0, (int)fv));
+            double tu = Math.Min(1, Math.Max(0, fu - i)), tv = Math.Min(1, Math.Max(0, fv - j));
+            int q = j * m + i;
+            float[] A = _a[f], B = _b[f];
+            a = (A[q] * (1 - tu) + A[q + 1] * tu) * (1 - tv) + (A[q + m] * (1 - tu) + A[q + m + 1] * tu) * tv + _offset;
+            b = (B[q] * (1 - tu) + B[q + 1] * tu) * (1 - tv) + (B[q + m] * (1 - tu) + B[q + m + 1] * tu) * tv + _offset;
+        }
+
+        /// <summary>Lowest and highest of both values over a cone of directions (whole map when the cone is wide).</summary>
+        public void Range(Double3 axis, double angle, out double alo, out double ahi, out double blo, out double bhi)
+        {
+            alo = ALo; ahi = AHi; blo = BLo; bhi = BHi;
+            if (!(angle < 0.3)) return;
+            // every face the cone may reach, each by its own texel rectangle (a cone over a face's edge reads both faces)
+            double a0 = double.MaxValue, a1 = double.MinValue, b0 = a0, b1 = a1;
+            double[] c = { axis.X, axis.Y, axis.Z };
+            for (int f = 0; f < 6; f++)
+            {
+                int k = f >> 1;
+                double dm = (f & 1) == 0 ? c[k] : -c[k];
+                // a direction of the cone that falls on face f has that component at least cos(45 deg) * ... > 0.577 - angle
+                if (dm < 0.577 - angle - 0.01) continue;
+                double u = c[(k + 1) % 3], v = c[(k + 2) % 3];
+                double fu = (Math.Atan(u / dm) * (4 / Math.PI) + 1) * 0.5 * N, fv = (Math.Atan(v / dm) * (4 / Math.PI) + 1) * 0.5 * N;
+                // along an arc of the cone a face coordinate moves at most 1 / sqrt(1 - w^2) times as fast as the angle, w the
+                // largest other component the arc reaches (on the face that is at most sqrt 2)
+                double w = Math.Max(Math.Abs(u), Math.Abs(v)) + angle, g = 1 - w * w;
+                if (!(g > 0.05)) { a0 = double.MaxValue; break; }
+                double rad = angle * N * 2 / Math.PI * Math.Max(1.4143, 1 / Math.Sqrt(g)) + 1;
+                int i0 = Math.Max(0, (int)Math.Floor(fu - rad)), i1 = Math.Min(N, (int)Math.Ceiling(fu + rad));
+                int j0 = Math.Max(0, (int)Math.Floor(fv - rad)), j1 = Math.Min(N, (int)Math.Ceiling(fv + rad));
+                if (i0 > i1 || j0 > j1) continue;
+                Rect(f, i0, i1, j0, j1, ref a0, ref a1, ref b0, ref b1);
+            }
+            if (!(a0 <= a1)) { alo = ALo; ahi = AHi; blo = BLo; bhi = BHi; return; }
+            // float rounding of the stored values: a hair of slack
+            alo = a0 + _offset - 0.05; ahi = a1 + _offset + 0.05; blo = b0 + _offset - 0.05; bhi = b1 + _offset + 0.05;
+        }
+
+        private void Rect(int f, int i0, int i1, int j0, int j1, ref double a0, ref double a1, ref double b0, ref double b1)
+        {
+            if (Math.Max(i1 - i0, j1 - j0) <= 24)
+            {
+                // a small rectangle: the vertices themselves (bilinear values stay within them), far tighter than a pyramid cell
+                int m = N + 1;
+                float[] A = _a[f], B = _b[f];
+                for (int j = j0; j <= j1; j++)
+                    for (int i = i0, q = j * m + i0; i <= i1; i++, q++)
+                    {
+                        float va = A[q], vb = B[q];
+                        if (va < a0) a0 = va; if (va > a1) a1 = va; if (vb < b0) b0 = vb; if (vb > b1) b1 = vb;
+                    }
+                return;
+            }
+            int k = 0, size = Base;
+            while (Math.Max(i1 - i0, j1 - j0) > 2 * size && k < _mip[f].Length - 1) { k++; size *= 2; }
+            int cells = N / size;
+            int ci0 = Math.Min(cells - 1, i0 / size), ci1 = Math.Min(cells - 1, Math.Max(i0, i1 - 1) / size);
+            int cj0 = Math.Min(cells - 1, j0 / size), cj1 = Math.Min(cells - 1, Math.Max(j0, j1 - 1) / size);
+            float[] c = _mip[f][k];
+            for (int cj = cj0; cj <= cj1; cj++)
+                for (int ci = ci0; ci <= ci1; ci++)
+                {
+                    int q = (cj * cells + ci) * 4;
+                    a0 = Math.Min(a0, c[q]); a1 = Math.Max(a1, c[q + 1]); b0 = Math.Min(b0, c[q + 2]); b1 = Math.Max(b1, c[q + 3]);
+                }
+        }
+    }
+
+    public sealed class ShellOperation : SourceOperation
+    {
+        private const int Lat = 16, Lon = 32;
+        private readonly double _top, _bottom, _crust, _ceilAmp, _floorAmp, _noiseAt;
+        private readonly NoiseLayers _ceil, _floor;
+        private readonly Func<Double3, double> _height;
+        private readonly double _min, _max;
+        private readonly Lazy<DirectionMap> _map;
+
+        public ShellOperation(OperationArgs args) : base(args, CombineMode.Subtract)
+        {
+            _top = args.Length("top", null);
+            _bottom = args.Length("bottom", null);
+            if (!(_top >= 0)) throw args.Error("top can't be negative");
+            if (!(_bottom > _top)) throw args.Error("bottom must be deeper than top");
+            _ceilAmp = args.Length("amplitude", 0);
+            _floorAmp = args.Length("floorAmplitude", _ceilAmp);
+            if (!(_ceilAmp >= 0) || !(_floorAmp >= 0)) throw args.Error("amplitudes can't be negative");
+            _crust = args.Length("crust", Math.Min(1000, _top * 0.5)); // a shallow ceiling keeps room for its bumps
+            if (!(_crust >= 0)) throw args.Error("crust can't be negative");
+            // one noise setting, two fields with their own random numbers: ceiling and floor never match
+            _ceil = new NoiseLayers(args, "shell", 1, 2, out NoiseLayers[] all);
+            _floor = all[1];
+            _noiseAt = args.Radius;
+            DensityOperation[] before = args.OperationsBefore();
+            if (before.Length > 0 && before[0] is PlanetHeightOperation ph)
+            {
+                PlanetHeight h = ph.Height;
+                _height = h.Height; _min = h.Min; _max = h.Max;
+            }
+            else if (before.Length > 0 && before[0] is Pqs.PlanetOperation po)
+            {
+                Pqs.PqsStack st = po.Stack;
+                _height = st.Height; _min = st.Min; _max = st.Max;
+            }
+            else
+            {
+                // no height per direction to ask: a latitude / longitude table of the surface, read bilinearly
+                var table = new double[(Lat + 1) * (Lon + 1)];
+                double min = double.MaxValue, max = 0;
+                for (int a = 0; a <= Lat; a++)
+                    for (int o = 0; o <= Lon; o++)
+                    {
+                        double v = o == Lon ? table[a * (Lon + 1)] : args.SurfaceDistance(Dir(a * Math.PI / Lat - Math.PI / 2, o * 2 * Math.PI / Lon));
+                        table[a * (Lon + 1) + o] = v;
+                        min = Math.Min(min, v); max = Math.Max(max, v);
+                    }
+                _min = min; _max = max;
+                _height = d =>
+                {
+                    Double3 u = d.Normalized;
+                    double fa = (Math.Asin(Math.Max(-1, Math.Min(1, u.Y))) + Math.PI / 2) / Math.PI * Lat;
+                    double fo = (Math.Atan2(u.Z, u.X) + Math.PI) / (2 * Math.PI) * Lon;
+                    int a0 = Math.Min(Lat - 1, Math.Max(0, (int)fa)), o0 = Math.Min(Lon - 1, Math.Max(0, (int)fo));
+                    double ta = Math.Min(1, Math.Max(0, fa - a0)), to = Math.Min(1, Math.Max(0, fo - o0));
+                    double v0 = table[a0 * (Lon + 1) + o0] * (1 - to) + table[a0 * (Lon + 1) + o0 + 1] * to;
+                    double v1 = table[(a0 + 1) * (Lon + 1) + o0] * (1 - to) + table[(a0 + 1) * (Lon + 1) + o0 + 1] * to;
+                    return v0 * (1 - ta) + v1 * ta;
+                };
+            }
+            // texels a 16th of the bumps' wavelength apart, at most 1024 per cube face side (about 50 MB)
+            double arc = Math.PI / 2 * Math.Max(1, _max);
+            int n = 8;
+            while (n < MaxSide && arc / n > 1 / (16 * _ceil.Frequency)) n *= 2;
+            _map = new Lazy<DirectionMap>(() => new DirectionMap(n, _min, d => { Exact(d, out double c, out double f); return (c, f); }), System.Threading.LazyThreadSafetyMode.ExecutionAndPublication);
+        }
+        private const int MaxSide = 1024;
+
+        private static Double3 Dir(double lat, double lon) =>
+            new Double3(-Math.Cos(lat) * Math.Cos(lon), Math.Sin(lat), -Math.Cos(lat) * Math.Sin(lon));
+
+        public override bool CanBeFirst => false;
+
+        /// <summary>The baked map of ceiling and floor radii (built on first use; ask early to bake it ahead of meshing).</summary>
+        public DirectionMap Map => _map.Value;
+
+        private void Exact(Double3 u, out double ceiling, out double floor)
+        {
+            Double3 q = u * _noiseAt;
+            double s = _height(u);
+            ceiling = Math.Min(s - _top + _ceilAmp * _ceil.Value(q), s - _crust);
+            floor = Math.Min(s - _bottom + _floorAmp * _floor.Value(q), ceiling);
+        }
+
+        /// <summary>Ceiling and floor distances from the centre along a direction, as every detail level reads them.</summary>
+        public double Surfaces(Double3 dir, out double ceiling, out double floor)
+        {
+            Map.At(dir.Normalized, out ceiling, out floor);
+            floor = Math.Min(floor, ceiling);
+            return ceiling;
+        }
+
+        protected override double Evaluate(Double3 p)
+        {
+            double r = p.Length;
+            if (!(r > 0)) return -_min;
+            Map.At(p * (1 / r), out double c, out double f);
+            return Math.Min(c - r, r - Math.Min(f, c));
+        }
+
+        protected override Interval EvaluateBound(Double3 c, double r)
+        {
+            double l = c.Length;
+            DirectionMap m = Map;
+            double cLo = m.ALo, cHi = m.AHi, fLo = m.BLo, fHi = m.BHi;
+            if (l - r > _min * 0.25) m.Range(c * (1 / l), Math.Asin(Math.Min(1, r / l)), out cLo, out cHi, out fLo, out fHi);
+            fLo = Math.Min(fLo, cLo); fHi = Math.Min(fHi, cHi);
+            double near = Math.Max(0, l - r), far = l + r;
+            return new Interval(Math.Min(cLo - far, near - fHi), Math.Min(cHi - near, far - fLo));
         }
     }
 }

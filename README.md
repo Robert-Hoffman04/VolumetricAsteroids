@@ -16,7 +16,7 @@ and mined-out hollows that stay where you made them.
 - **Saving:** digs are saved with your game, in small files in the save's folder.
 - **Shape recipes:** other mods and players can give asteroids other shapes, per size class, per Kopernicus
   asteroid group or per body. Planets can be reshaped the same way, by body name: new height detail, caves
-  and overhangs, and an ocean at a chosen sea level. See [docs/SHAPES.md](docs/SHAPES.md).
+  and overhangs, a hollow shell for a hidden subsurface ocean, and an ocean at a chosen sea level. See [docs/SHAPES.md](docs/SHAPES.md).
 - **Giants around Dres:** a few asteroids of new classes L (about 900 m radius) and M (about 1500 m) orbit Dres, with
   shapes of their own. Track them in the Tracking Station like any asteroid. See [docs/DRES_GIANTS.md](docs/DRES_GIANTS.md).
 

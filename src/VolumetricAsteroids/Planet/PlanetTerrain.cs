@@ -102,6 +102,8 @@ namespace VolumetricAsteroids
         public PqsStack Stack { get; private set; }
         /// <summary>The body's built shape recipe (stock terrain if it has none) and its height stage.</summary>
         public PlanetBuild Shape { get; private set; }
+        /// <summary>Underground open air can exist: digs, or a recipe volume stage (caves, shells).</summary>
+        public bool MayHaveCaves => (Field != null && !Field.Edits.IsEmpty) || (Shape != null && Shape.HasVolume);
         public PlanetHeight Heights { get; private set; }
         public DensityField Field { get; private set; }
         public AsteroidSurface Surface { get; private set; }
@@ -187,7 +189,8 @@ namespace VolumetricAsteroids
             PlanetSphere.Shut(pqs);
             Body = b;
             PlanetQueries.Register(pqs, Heights);
-            Field = new DensityField(Shape.Shape, Planets.Voxel) { Near = Shape.HasVolume ? null : Heights.IsPlain ? PlanetNear.For(Stack, Planets.Voxel / DensityField.PerVoxel) : PlanetNear.For(Heights, Planets.Voxel / DensityField.PerVoxel), Height = Heights.IsPlain ? (Func<Double3, double>)Stack.Height : Heights.Height, HeightRadius = Stack.Sphere.Radius, Volume = Shape.VolumeNear, Undug = Shape.HeightShape };
+            if (Shape.HasVolume) { long bake = Shape.Shape.Prepare(); if (bake > 0) Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " shell direction map baked in " + bake + " ms, before the first mesh"); }
+            Field = new DensityField(Shape.Shape, Planets.Voxel) { Near = Shape.HasVolume ? null : Heights.IsPlain ? PlanetNear.For(Stack, Planets.Voxel / DensityField.PerVoxel) : PlanetNear.For(Heights, Planets.Voxel / DensityField.PerVoxel), Height = Heights.IsPlain ? (Func<Double3, double>)Stack.Height : Heights.Height, HeightRadius = Stack.Sphere.Radius, Volume = Shape.VolumeNear, Keeps = Shape.VolumeKeeps, Undug = Shape.HeightShape };
             var lod = new LodSurface { Field = Field, LowestRadius = Heights.Min, HighestRadius = Shape.MaxHeight, OriginStep = 1000 };
             Surface = AsteroidSurface.CreatePlanet(pqs.transform, lod, Shape.MaxHeight + 4 * Planets.Voxel, 15, pqs.surfaceMaterial, new PlanetPaint(pqs, Stack));
             Surface.Failed = e => Debug.LogException(e);

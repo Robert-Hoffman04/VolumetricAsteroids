@@ -185,7 +185,7 @@ public class PlanetLodTests
         var n = new ShapeNode(PlanetRecipe.NodeName).Add("name", "x").Add("bodies", "B").Add(new ShapeNode("OP").Add("type", "pqs"))
             .Add(new ShapeNode("OP").Add("type", "sphere").Add("combine", "subtract").Add("radius", "10m").Add("offset", "0m," + (R - 4) + "m,0m"));
         PlanetBuild b = PlanetRecipe.Parse(n).Build(stack, "B");
-        var f = new DensityField(b.Shape, 0.5) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Undug = b.HeightShape };
+        var f = new DensityField(b.Shape, 0.5) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Keeps = b.VolumeKeeps, Undug = b.HeightShape };
         var surface = new LodSurface { Field = f, LowestRadius = R - 20, HighestRadius = R + 2, OriginStep = 0 };
         var m = new LodMesher();
         int into = 0, away = 0; double deepest = 0;
@@ -223,7 +223,7 @@ public class PlanetLodTests
             .Add(new ShapeNode("OP").Add("type", "sphere").Add("combine", "subtract").Add("radius", "10m")
                 .Add("offset", c.X.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "m," + c.Y.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "m," + c.Z.ToString("R", System.Globalization.CultureInfo.InvariantCulture) + "m"));
         PlanetBuild b = PlanetRecipe.Parse(n).Build(stack, "B");
-        var f = new DensityField(b.Shape, voxel) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Undug = b.HeightShape };
+        var f = new DensityField(b.Shape, voxel) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Keeps = b.VolumeKeeps, Undug = b.HeightShape };
         var surface = new LodSurface { Field = f, LowestRadius = R - 20, HighestRadius = R + 2, OriginStep = originStep };
         double rim = Math.Sqrt(100 - 16);
         var m = new LodMesher();
@@ -272,7 +272,7 @@ public class PlanetLodTests
         foreach (Double3 s in centres)
             cave.Add(new ShapeNode("OP").Add("type", "sphere").Add("combine", "subtract").Add("radius", "10m").Add("offset", F(s.X) + "," + F(s.Y) + "," + F(s.Z)));
         PlanetBuild b = PlanetRecipe.Parse(cave).Build(stack, "B");
-        var fc = new DensityField(b.Shape, voxel) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Undug = b.HeightShape };
+        var fc = new DensityField(b.Shape, voxel) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Keeps = b.VolumeKeeps, Undug = b.HeightShape };
         PlanetBuild plain = PlanetRecipe.Parse(new ShapeNode(PlanetRecipe.NodeName).Add("name", "y").Add("bodies", "B").Add(new ShapeNode("OP").Add("type", "pqs"))).Build(stack, "B");
         var fd = new DensityField(plain.Shape, voxel) { Height = stack.Height, HeightRadius = R };
         foreach (Double3 s in centres) fd.Dig(new DigCapsule(s, s, 10));

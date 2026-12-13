@@ -195,4 +195,64 @@ public class PlanetRecipeTests
         Assert.NotEqual(a.Hash, c.Hash);
         Assert.Equal(PlanetRecipe.BodySeed("Mun"), PlanetRecipe.BodySeed("Mun"));
     }
+
+    private static readonly ShapeNode[] ShellOps =
+    {
+        Op("pqs"),
+        Op("shell", "top", "20m", "bottom", "60m", "amplitude", "6m", "floorAmplitude", "10m", "wavelength", "30m", "crust", "5m"),
+    };
+
+    [Fact]
+    public void ShellParsesAndIsVolumeStage()
+    {
+        PlanetBuild b = Recipe(ShellOps).Build(S, "Mun");
+        Assert.True(b.HasVolume);
+        Assert.True(b.Height.IsPlain); // the height stage stays the stock terrain
+        Assert.Equal(S.Max, b.MaxHeight);
+        CheckBounds(b, 40);
+        // surface chunks: a ball around the ground, clear of the shell, is not a volume chunk
+        foreach (Double3 p in Points(100, 41, 0))
+        {
+            Double3 d = p.Normalized;
+            Assert.False(b.VolumeNear(d * S.Height(d), 2));
+            Assert.True(b.VolumeNear(d * (S.Height(d) - 40), 2));
+        }
+        Assert.Throws<ShapeException>(() => Recipe(Op("pqs"), Op("shell", "top", "60m", "bottom", "20m", "wavelength", "30m")).Build(S, "Mun"));
+        Assert.Throws<ShapeException>(() => Recipe(Op("pqs"), Op("shell", "bottom", "20m", "wavelength", "30m")).Build(S, "Mun"));
+        Assert.Throws<ShapeException>(() => Recipe(Op("shell", "top", "1m", "bottom", "2m", "wavelength", "30m")).Build(S, "Mun"));
+    }
+
+    [Fact]
+    public void ShellCeilingAndFloorAreRoughCrustedAndOrdered()
+    {
+        PlanetBuild b = Recipe(ShellOps).Build(S, "Mun");
+        double cMin = 1e9, cMax = -1e9, fMin = 1e9, fMax = -1e9;
+        foreach (Double3 p in Points(300, 42, 0))
+        {
+            Double3 d = p.Normalized;
+            double s = S.Height(d), r = s - 0.01, ceiling, floor;
+            while (b.Shape.Evaluate(d * r) > 0) r -= 0.05;
+            ceiling = s - r;
+            while (b.Shape.Evaluate(d * r) <= 0 && r > s - 100) r -= 0.05;
+            floor = s - r;
+            Assert.True(ceiling >= 5 - 0.1, "crust " + ceiling);
+            Assert.InRange(ceiling, 20 - 6 - 0.1, 20 + 6 + 0.1);
+            Assert.InRange(floor, 60 - 10 - 0.1, 60 + 10 + 0.1);
+            cMin = Math.Min(cMin, ceiling); cMax = Math.Max(cMax, ceiling); fMin = Math.Min(fMin, floor); fMax = Math.Max(fMax, floor);
+        }
+        Assert.True(cMax - cMin > 4, "ceiling not flat");
+        Assert.True(fMax - fMin > 6, "floor not flat");
+        // a deep crust flattens the ceiling to it; a floor above the ceiling leaves rock
+        PlanetBuild crusted = Recipe(Op("pqs"), Op("shell", "top", "20m", "bottom", "60m", "amplitude", "6m", "wavelength", "30m", "crust", "30m")).Build(S, "Mun");
+        PlanetBuild closed = Recipe(Op("pqs"), Op("shell", "top", "20m", "bottom", "21m", "amplitude", "10m", "wavelength", "30m", "crust", "1m")).Build(S, "Mun");
+        int rock = 0;
+        foreach (Double3 p in Points(200, 43, 0))
+        {
+            Double3 d = p.Normalized;
+            double s = S.Height(d);
+            Assert.True(crusted.Shape.Evaluate(d * (s - 29.9)) > 0);
+            if (closed.Shape.Evaluate(d * (s - 20.5)) > 0) rock++;
+        }
+        Assert.InRange(rock, 1, 199);
+    }
 }

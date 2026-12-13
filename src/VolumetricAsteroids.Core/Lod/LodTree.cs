@@ -49,6 +49,8 @@ namespace VolumetricAsteroids.Core
         public int Limit { get; set; }
         public long TimeLimit { get; set; }
         private int _visits;
+        /// <summary>Nodes visited by the last <see cref="Select"/> (counted only with a <see cref="Limit"/> or <see cref="TimeLimit"/>).</summary>
+        public int Visits => _visits;
         private bool _over;
         private System.Diagnostics.Stopwatch _clock;
 
@@ -126,7 +128,7 @@ namespace VolumetricAsteroids.Core
                 {
                     ChunkCoord c = e.Key;
                     if (_over) return;
-                    if (Limit > 0 && System.Threading.Interlocked.Increment(ref _visits) > Limit || _clock != null && _clock.ElapsedMilliseconds > TimeLimit) { _over = true; return; }
+                    if ((Limit > 0 || TimeLimit > 0) && System.Threading.Interlocked.Increment(ref _visits) > Limit && Limit > 0 || _clock != null && _clock.ElapsedMilliseconds > TimeLimit) { _over = true; return; }
                     bool edits = _field.HasEditsNear(lv, c);
                     GridPatch patch = null;
                     if (!edits && cache != null && cache.TryGet(lv, c, out LodCache.Entry cached))

@@ -289,6 +289,7 @@ namespace VolumetricAsteroids.Core
             Register("caves", a => new CavesOperation(a));
             Register("tunnels", a => new TunnelsOperation(a));
             Register("voids", a => new VoidsOperation(a));
+            Register("shell", a => new ShellOperation(a));
             Register("noise", a => new NoiseOperation(a));
             Register("crater", a => new CraterOperation(a));
             Register("stock", a => a.Context.Pqs != null ? throw a.Error("stock is for asteroids; planet recipes use pqs")

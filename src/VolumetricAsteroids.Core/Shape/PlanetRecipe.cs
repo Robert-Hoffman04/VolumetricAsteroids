@@ -147,6 +147,9 @@ namespace VolumetricAsteroids.Core
         public Shape HeightShape { get; internal set; }
         /// <summary>Whether a volume operation may change the density within a ball; null without a volume stage.</summary>
         public Func<Double3, double, bool> VolumeNear { get; internal set; }
+        /// <summary>(centre, radius, full): whether the volume stage leaves every rounded value in the ball as the ground has it, every
+        /// value at or above full rounding alike. Decides a box by bounds where the ground's own bound can't.</summary>
+        public Func<Double3, double, double, bool> VolumeKeeps { get; internal set; }
         /// <summary>Farthest rock from the centre, for <see cref="PlanetShape.Fits"/>.</summary>
         public double MaxHeight { get; internal set; }
         public PlanetOcean Ocean { get; internal set; }
@@ -279,6 +282,14 @@ namespace VolumetricAsteroids.Core
                 resolved.Add(new ShapeNode("OCEAN").Add("altitude", Ocean.Altitude.ToString("R", CultureInfo.InvariantCulture) + "m").Add("material", Ocean.Material));
             DensityOperation[] volumeOps = ops.Skip(1).ToArray();
             Func<Double3, double, bool> near = null;
+            Func<Double3, double, double, bool> keeps = null;
+            if (volume)
+                keeps = (c, r, full) =>
+                {
+                    foreach (DensityOperation o in volumeOps)
+                        if (!(o is SourceOperation so) || so.MayLower(c, r, full)) return false;
+                    return true;
+                };
             if (volume)
                 near = (c, r) =>
                 {
@@ -288,7 +299,7 @@ namespace VolumetricAsteroids.Core
                 };
             return new PlanetBuild
             {
-                HeightShape = volume ? new Shape(new[] { ops[0] }, resolved) : null, VolumeNear = near,
+                HeightShape = volume ? new Shape(new[] { ops[0] }, resolved) : null, VolumeNear = near, VolumeKeeps = keeps,
                 Shape = new Shape(ops.ToArray(), resolved), Height = height, HasVolume = volume, MaxHeight = extent, Ocean = Ocean,
                 Resolved = resolved, Hash = HashOf(resolved),
             };

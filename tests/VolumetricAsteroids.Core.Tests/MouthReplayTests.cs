@@ -68,7 +68,7 @@ public class MouthReplayTests
         double rad = mouth.Length;
         var stack = new PqsStack(new PqsSphere { Radius = rad, RadiusMin = g.Lo, RadiusMax = g.Hi, RadiusDelta = g.Hi - g.Lo, MapCoords = true }, new List<PqsMod> { g });
         PlanetBuild b = PlanetRecipe.Parse(recipe).Build(stack, "Mun");
-        var f = new DensityField(b.Shape, voxel) { Height = stack.Height, HeightRadius = rad, Volume = b.VolumeNear, Undug = b.HeightShape };
+        var f = new DensityField(b.Shape, voxel) { Height = stack.Height, HeightRadius = rad, Volume = b.VolumeNear, Keeps = b.VolumeKeeps, Undug = b.HeightShape };
         return (f, mouth, mouth.Normalized, g, b);
     }
 

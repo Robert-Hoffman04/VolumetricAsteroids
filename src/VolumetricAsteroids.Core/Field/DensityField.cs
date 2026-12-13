@@ -37,6 +37,9 @@ namespace VolumetricAsteroids.Core
         /// Where they may, nodes are treated as if edited: sampled and meshed from the 3D field, never from <see cref="Height"/>.
         /// </summary>
         public Func<Double3, double, bool> Volume;
+        /// <summary>(centre, radius, full): whether the volume stage keeps every rounded value of the ground in the ball (see
+        /// PlanetBuild.VolumeKeeps); lets boxes and chunks a shell or cave can't reach skip their per-sample check. Optional.</summary>
+        public Func<Double3, double, double, bool> Keeps;
         /// <summary>The ground before digs and caves, for the depth that gives exposed walls the dug look; null: <see cref="Shape"/>.</summary>
         public Shape Undug;
 
@@ -47,7 +50,11 @@ namespace VolumetricAsteroids.Core
             double size = ChunkSize * (1 << level), half = size * 0.5;
             var center = new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half);
             double r = (3 * half + VoxelSize * (4 << level)) * 1.7320508075688772 * 1.000001;
-            return Volume(center, r + GridPad(level, center, r));
+            r += GridPad(level, center, r);
+            if (!Volume(center, r)) return false;
+            // the volume stage reaches the ball but keeps every value under saturation exactly (a shell's ceiling far under the
+            // ground): the node reads the ground alone, from the direction grid, as on a planet without a volume stage
+            return !(Undug != null && Keeps != null && Keeps(center, r, 127 / PerVoxel * VoxelSize));
         }
 
         /// <summary>Radius that sets the direction grids' steps (the planet's).</summary>
@@ -425,12 +432,24 @@ namespace VolumetricAsteroids.Core
             EditNode last = null;
             ChunkCoord at = default;
             bool found = false, cave = false;
+            byte[] plain = null;
+            if (edits && tree.IsEmpty && Volume != null)
+            {
+                plain = _plain.Value;
+                if (plain.Length < n * n * n) _plain.Value = plain = new byte[n * n * n];
+                Array.Clear(plain, 0, n * n * n);
+                PlainBoxes(level, ox, oy, oz, n, 0, 0, 0, n, plain);
+                // saturated rock the bound can't decide (a shell's ceiling or floor band) reads as dug deep rock at every level, as a
+                // level-0 chunk there would: the shape's rounded value, so neighbouring levels agree
+                for (int i = 0, m = n * n * n; i < m; i++) if (plain[i] == 3) plain[i] = 2;
+            }
             for (int z = 0, p = 0; z < n; z++)
                 for (int y = 0; y < n; y++)
                     for (int x = 0; x < n; x++, p++)
                     {
                         double d = scratch.D[p];
-                        if (edits)
+                        if (plain != null && plain[p] == 2) d = WithEdits(DugDeep, (sbyte)Quantise(d, VoxelSize)); // as CaveSample in saturated rock
+                        else if (edits && (plain == null || plain[p] == 0))
                         {
                             int sx = (ox + x) << level, sy = (oy + y) << level, sz = (oz + z) << level;
                             ChunkCoord c = ChunkCoord.FromCell(sx, sy, sz);
@@ -440,6 +459,29 @@ namespace VolumetricAsteroids.Core
                         }
                         result[p] = d;
                     }
+        }
+
+        private readonly ThreadLocal<byte[]> _plain = new ThreadLocal<byte[]>(() => new byte[0]);
+
+        // Marks the samples of a box of a level's n^3 grid (corner x, y, z, side m) whose chunks the volume stage can't lower, by one
+        // bound per box, splitting boxes larger than two chunks; the rest are left for the per-chunk test.
+        // A box is marked 1 when its chunks keep the shape's values, 2 when every chunk is dug deep in rock (CaveState).
+        private void PlainBoxes(int level, int ox, int oy, int oz, int n, int x, int y, int z, int m, byte[] plain)
+        {
+            int mx = Math.Min(m, n - x), my = Math.Min(m, n - y), mz = Math.Min(m, n - z);
+            if (mx <= 0 || my <= 0 || mz <= 0) return;
+            double st = VoxelSize * (1 << level);
+            int state = CaveState(new Double3((ox + x) * st, (oy + y) * st, (oz + z) * st), new Double3((ox + x + mx - 1) * st, (oy + y + my - 1) * st, (oz + z + mz - 1) * st));
+            // an undecided band in saturated rock reads as dug deep rock (see SampleLevel), whatever the box's size: no split
+            if (state == 3) { for (int k = z; k < z + mz; k++) for (int j = y; j < y + my; j++) for (int i = x; i < x + mx; i++) plain[(k * n + j) * n + i] = 3; return; }
+            if (state == 1 || state == 2)
+            {
+                for (int k = z; k < z + mz; k++) for (int j = y; j < y + my; j++) for (int i = x; i < x + mx; i++) plain[(k * n + j) * n + i] = (byte)state;
+                return;
+            }
+            if (m <= 1 || (m - 1) * st <= 2 * ChunkSize) return;
+            int h = (m + 1) / 2;
+            for (int o = 0; o < 8; o++) PlainBoxes(level, ox, oy, oz, n, x + (o & 1) * h, y + (o >> 1 & 1) * h, z + (o >> 2) * h, h, plain);
         }
 
         /// <summary>One sample of a level (index in that level's steps), as <see cref="SampleLevel(int, int, int, int, int, bool, SampleBlock, double[], RadialGrid)"/> gives it.</summary>
@@ -468,18 +510,75 @@ namespace VolumetricAsteroids.Core
         /// Whether the volume stage lowers a sample of a level-0 chunk below the ground (<see cref="Undug"/>), as a dig that stores the
         /// chunk would. Such a chunk's samples read exactly as a dug one's: see <see cref="CaveSample"/>.
         /// </summary>
+        /// <summary>
+        /// Whether no level-0 chunk touching the box [lo, hi] can be one <see cref="VolumeChunk"/> lowers: the volume stage stays out
+        /// of it, or the box is deep in rock the shape's bound keeps saturated (a subsurface ocean's crust far from its ceiling and
+        /// floor). Decides a coarse node with one bound instead of a chunk lookup per vertex; same answer as asking every chunk.
+        /// </summary>
+        private bool NoCaveIn(Double3 lo, Double3 hi) => CaveState(lo, hi) == 1;
+
+        // Undug value standing in for saturated rock: WithEdits of it and a rounded value below saturation is that value.
+        private const double DugDeep = 1e9;
+
+        /// <summary>
+        /// The box [lo, hi] by bounds alone: 1 when no level-0 chunk touching it can be lowered (<see cref="NoCaveIn"/>); 2 when it lies
+        /// in saturated undug rock (a shell's gap) and the shape stays under saturation there, so every chunk is lowered (the shape
+        /// differs from the undug, so the volume stage is active) and every sample is the shape's rounded value; 3 when it lies in
+        /// saturated undug rock but the shape's bound can't decide it (a shell's ceiling or floor band); 0 otherwise.
+        /// </summary>
+        private int CaveState(Double3 lo, Double3 hi)
+        {
+            if (Volume == null) return 1;
+            Double3 c = (lo + hi) * 0.5;
+            double r = (hi - lo).Length * 0.5 + (ChunkSize + 2 * VoxelSize) * 1.7320508075688772 * 1.000001;
+            if (!Volume(c, r)) return 1;
+            double full = 127 / PerVoxel * VoxelSize, under = 126.4 / PerVoxel * VoxelSize;
+            if (Undug == null) return 0;
+            Interval ub = Undug.Bound(c, r);
+            // saturated undug air can't be lowered further, nor can a shape saturated in rock: no chunk there is dug
+            if (ub.Hi <= -full) return 1;
+            Interval sb = Shape.Bound(c, r);
+            // the ground's surface is in the box: the volume stage's own bound (a shell's ceiling hundreds of metres down) decides it
+            if (ub.Lo < full) return sb.Lo >= full || Keeps != null && Keeps(c, r, full) ? 1 : 0;
+            return sb.Lo >= full ? 1 : sb.Hi < under ? 2 : 3;
+        }
+
         private bool VolumeChunk(ChunkCoord c)
         {
             if (Volume == null) return false;
             if (_caveChunks.TryGetValue(c, out bool known)) return known;
             double size = ChunkSize, half = size * 0.5;
             bool dug = false;
-            if (Volume(new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half), half * 1.7320508075688772 * 1.000001))
+            var center = new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half);
+            // decided by bounds alone: not kept (a coarse node's samples each fall in their own chunk, and keeping millions of
+            // those answers filled the heap until the game's collector crawled)
+            if (!Volume(center, half * 1.7320508075688772 * 1.000001)) return false;
             {
-                var a = new SampleBlock(); var b = new SampleBlock();
-                a.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize); b.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize);
-                Shape.Evaluate(a); (Undug ?? Shape).Evaluate(b);
-                for (int i = 0; i < a.Count && !dug; i++) dug = Quantise(a.D[i], VoxelSize) < Quantise(b.D[i], VoxelSize);
+                // Deep under the ground (a subsurface ocean's gap, kilometres of it) every undug sample is saturated rock, so
+                // the chunk is dug exactly where the volume stage leaves a sample under saturation: decided by bounds where they
+                // can, else by the volume stage's samples alone. Sampling both shapes for every such chunk took minutes per node.
+                double r = (half + VoxelSize) * 1.7320508075688772 * 1.000001, full = 127 / PerVoxel * VoxelSize, under = 126.4 / PerVoxel * VoxelSize;
+                bool deep = Undug != null && Undug.Bound(center, r).Lo >= full;
+                Interval sb = deep ? Shape.Bound(center, r) : default;
+                if (deep && sb.Hi < under) return true;
+                if (deep && sb.Lo >= full) return false;
+                // undecided deep rock (a shell's ceiling or floor band) counts as dug: a chunk with no sample under saturation reads
+                // saturated either way (dug: its rounded 127 or more; undug: the shape, at least full), so only rounded values change
+                // and the mesh doesn't; sampling the band chunk by chunk to tell them apart cost most of a coarse node's time
+                if (deep) dug = true;
+                else if (Undug != null && Keeps != null && Keeps(center, r, full)) dug = false; // same answer as both blocks' samples
+                else
+                {
+                    var a = new SampleBlock();
+                    a.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize);
+                    Shape.Evaluate(a);
+                    {
+                        var b = new SampleBlock();
+                        b.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize);
+                        (Undug ?? Shape).Evaluate(b);
+                        for (int i = 0; i < a.Count && !dug; i++) dug = Quantise(a.D[i], VoxelSize) < Quantise(b.D[i], VoxelSize);
+                    }
+                }
             }
             _caveChunks[c] = dug;
             return dug;
@@ -514,37 +613,103 @@ namespace VolumetricAsteroids.Core
 
         /// <summary>As <see cref="EvaluatePoints(SampleBlock, bool)"/>, with scratch for the interpolation given (a block and 8 sbytes) so
         /// nothing is allocated; either may be null to have it made when needed.</summary>
-        public void EvaluatePoints(SampleBlock b, bool edits, SampleBlock corner, sbyte[] eight)
+        public void EvaluatePoints(SampleBlock b, bool edits, SampleBlock corner, sbyte[] eight) => EvaluatePoints(b, edits, corner, eight, false);
+
+        /// <summary>As <see cref="EvaluatePoints(SampleBlock, bool)"/>; coarse (a detail level above 0) also keeps the shape's value in
+        /// saturated undug rock, as that level's samples do, while level 0 interpolates there as a dig does.</summary>
+        public void EvaluatePoints(SampleBlock b, bool edits, bool coarse) => EvaluatePoints(b, edits, null, null, coarse);
+
+        private void EvaluatePoints(SampleBlock b, bool edits, SampleBlock corner, sbyte[] eight, bool coarse)
         {
             Shape.Evaluate(b);
             if (!edits) return;
             EditTree tree = _edits;
             if (tree.IsEmpty && Volume == null) return;
-            for (int i = 0; i < b.Count; i++)
+            if (corner == null) corner = new SampleBlock();
+            if (eight == null) eight = new sbyte[8];
+            int[] idx = new int[b.Count];
+            for (int i = 0; i < idx.Length; i++) idx[i] = i;
+            PointsIn(b, tree, idx, 0, idx.Length, corner, eight, coarse);
+        }
+
+        // The points idx[from..to): a box of them the volume stage can't lower (by one bound) keeps the shape's values; a larger box is
+        // split in eight, a small one asks each point's level-0 chunks.
+        private void PointsIn(SampleBlock b, EditTree tree, int[] idx, int from, int to, SampleBlock corner, sbyte[] eight, bool coarse)
+        {
+            if (from >= to) return;
+            double x0 = double.MaxValue, y0 = x0, z0 = x0, x1 = -x0, y1 = x1, z1 = x1;
+            for (int k = from; k < to; k++)
             {
+                int i = idx[k];
+                x0 = Math.Min(x0, b.X[i]); x1 = Math.Max(x1, b.X[i]); y0 = Math.Min(y0, b.Y[i]); y1 = Math.Max(y1, b.Y[i]); z0 = Math.Min(z0, b.Z[i]); z1 = Math.Max(z1, b.Z[i]);
+            }
+            // saturated undug rock (a shell's gap and bands) keeps the shape's own value above level 0, as those levels' samples do
+            if (tree.IsEmpty) { int cs = CaveState(new Double3(x0, y0, z0), new Double3(x1, y1, z1)); if (cs == 1 || (coarse && cs != 0)) return; }
+            double ext = Math.Max(x1 - x0, Math.Max(y1 - y0, z1 - z0));
+            if (to - from > 8 && ext > 2 * ChunkSize)
+            {
+                // split at the box's middle into octants (in place)
+                double mx = (x0 + x1) * 0.5, my = (y0 + y1) * 0.5, mz = (z0 + z1) * 0.5;
+                int[] start = new int[9];
+                int[] counts = new int[8];
+                for (int k = from; k < to; k++) counts[Octant(b, idx[k], mx, my, mz)]++;
+                start[0] = from;
+                for (int o = 0; o < 8; o++) start[o + 1] = start[o] + counts[o];
+                int[] tmp = new int[to - from];
+                int[] put = new int[8];
+                for (int o = 0; o < 8; o++) put[o] = start[o] - from;
+                for (int k = from; k < to; k++) { int i = idx[k]; tmp[put[Octant(b, i, mx, my, mz)]++] = i; }
+                Array.Copy(tmp, 0, idx, from, tmp.Length);
+                for (int o = 0; o < 8; o++) PointsIn(b, tree, idx, start[o], start[o + 1], corner, eight, coarse);
+                return;
+            }
+            for (int k = from; k < to; k++)
+            {
+                int i = idx[k];
                 double gx = b.X[i] / VoxelSize, gy = b.Y[i] / VoxelSize, gz = b.Z[i] / VoxelSize;
                 int x = (int)Math.Floor(gx), y = (int)Math.Floor(gy), z = (int)Math.Floor(gz);
                 bool near = false;
                 if (!tree.IsEmpty)
-                    for (int k = 0; k < 8 && !near; k++)
-                        near = tree.Find(0, ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2))) != null;
+                    for (int c = 0; c < 8 && !near; c++)
+                        near = tree.Find(0, ChunkCoord.FromCell(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2))) != null;
                 // caves and overhangs read as digs do: interpolated from the voxel samples, so their rims come out alike
                 if (!near && Volume != null)
-                    for (int k = 0; k < 8 && !near; k++)
+                    for (int c = 0; c < 8 && !near; c++)
                     {
-                        ChunkCoord c = ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2));
-                        near = tree.Find(0, c) == null && VolumeChunk(c);
+                        ChunkCoord cc = ChunkCoord.FromCell(x + (c & 1), y + (c >> 1 & 1), z + (c >> 2));
+                        near = tree.Find(0, cc) == null && VolumeChunk(cc);
                     }
                 if (!near) continue;
-                if (corner == null) corner = new SampleBlock();
-                if (eight == null) eight = new sbyte[8];
                 b.D[i] = Interpolate(gx - x, gy - y, gz - z, x, y, z, corner, eight);
             }
         }
 
+        private static int Octant(SampleBlock b, int i, double mx, double my, double mz) => (b.X[i] > mx ? 1 : 0) | (b.Y[i] > my ? 2 : 0) | (b.Z[i] > mz ? 4 : 0);
+
+        // The last cells interpolated on this thread: a vertex's gradient points and its passes share their eight samples.
+        private sealed class CellCache
+        {
+            public const int Slots = 4096;
+            public EditTree Edits;
+            public readonly bool[] Full = new bool[Slots];
+            public readonly int[] X = new int[Slots], Y = new int[Slots], Z = new int[Slots];
+            public readonly sbyte[] S = new sbyte[Slots * 8];
+        }
+        private readonly ThreadLocal<CellCache> _cells = new ThreadLocal<CellCache>(() => new CellCache());
+
         private double Interpolate(double u, double v, double w, int x, int y, int z, SampleBlock scratch, sbyte[] s)
         {
-            Sample(x, y, z, 2, scratch, s);
+            CellCache cache = _cells.Value;
+            EditTree tree = _edits;
+            if (cache.Edits != tree) { Array.Clear(cache.Full, 0, cache.Full.Length); cache.Edits = tree; }
+            int slot = (int)(((uint)x * 73856093u ^ (uint)y * 19349663u ^ (uint)z * 83492791u) & (CellCache.Slots - 1));
+            if (cache.Full[slot] && cache.X[slot] == x && cache.Y[slot] == y && cache.Z[slot] == z) Array.Copy(cache.S, slot * 8, s, 0, 8);
+            else
+            {
+                Sample(x, y, z, 2, scratch, s);
+                Array.Copy(s, 0, cache.S, slot * 8, 8);
+                cache.X[slot] = x; cache.Y[slot] = y; cache.Z[slot] = z; cache.Full[slot] = true;
+            }
             double sum = 0;
             for (int i = 0; i < 8; i++)
                 sum += s[i] * ((i & 1) == 0 ? 1 - u : u) * ((i & 2) == 0 ? 1 - v : v) * ((i & 4) == 0 ? 1 - w : w);

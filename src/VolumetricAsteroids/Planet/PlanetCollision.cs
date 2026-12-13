@@ -279,8 +279,11 @@ namespace VolumetricAsteroids
                 Double3 ahead = p + new Double3(rel.x, rel.y, rel.z) * Math.Min(1, 200 / Math.Max(1, rel.magnitude));
                 ChunkCoord a = Field.ChunkAt(ahead);
                 if (now.Add(a) && !_anchors.Contains(a)) changed = true;
-                // what it could touch within a few steps must exist now; once per chunk of parts
-                if (ensured.Add(c)) Ensure(new Double3((c.X + 0.5) * s, (c.Y + 0.5) * s, (c.Z + 0.5) * s), NearRange + 0.87 * s + Math.Min(rel.magnitude * 0.1, 30));
+                if (!ensured.Add(c)) return; // once per chunk of parts
+                // a roof overhead (a hollow planet's ceiling) gets colliders too, however far up
+                if (Overhead(c, p, out ChunkCoord roof) && now.Add(roof) && !_anchors.Contains(roof)) changed = true;
+                // what it could touch within a few steps must exist now
+                Ensure(new Double3((c.X + 0.5) * s, (c.Y + 0.5) * s, (c.Z + 0.5) * s), NearRange + 0.87 * s + Math.Min(rel.magnitude * 0.1, 30));
             });
             if (changed || now.Count != _anchors.Count) { _anchors.Clear(); _anchors.UnionWith(now); Request(); }
             for (int n = 0; n < 8 && _upload.Count > 0 && _upload.Peek().Meshed && FrameBudget.Left;)
@@ -301,6 +304,38 @@ namespace VolumetricAsteroids
                 if (e.Error != null && !e.Dropped) throw new InvalidOperationException(e.Error);
                 if (!e.Dropped && e.Object == null) using (FrameBudget.Use()) using (MainClock.Use("collider attach", true)) Attach(e, e.Surface.Coord);
             }
+        }
+
+        /// <summary>Range straight up searched for a roof (a hollow planet's ceiling) to give colliders.</summary>
+        public double RoofRange = 1500;
+        private readonly Dictionary<ChunkCoord, ChunkCoord?> _roofs = new Dictionary<ChunkCoord, ChunkCoord?>();
+
+        /// <summary>The first chunk straight above <paramref name="c"/>, past the load range, that may hold surface (cached per chunk).</summary>
+        private bool Overhead(ChunkCoord c, Double3 p, out ChunkCoord roof)
+        {
+            if (!_roofs.TryGetValue(c, out ChunkCoord? r))
+            {
+                if (_roofs.Count > 256) _roofs.Clear();
+                r = null;
+                double s = Field.ChunkSize, len = p.Length;
+                if (len > 0 && len < Top)
+                {
+                    Double3 up = p * (1 / len);
+                    // march up through the field itself (bounds alone can't tell an open gap from its ceiling); rock found = the roof
+                    var scratch = new SampleBlock();
+                    double v = Field.VoxelSize, step = 2 * v;
+                    for (double t = LoadRange; t <= RoofRange && len + t < Top + s; t += step)
+                    {
+                        Double3 q = p + up * t;
+                        ChunkCoord k = Field.ChunkAt(q);
+                        if (!Field.MayHaveSurface(k)) { t += s * 0.5 - step; continue; }
+                        if (Field.SampleAt(0, (int)Math.Round(q.X / v), (int)Math.Round(q.Y / v), (int)Math.Round(q.Z / v), true, null, scratch) > 0) { r = k; break; }
+                    }
+                }
+                _roofs[c] = r;
+            }
+            roof = r ?? default;
+            return r.HasValue;
         }
 
         private void Request()

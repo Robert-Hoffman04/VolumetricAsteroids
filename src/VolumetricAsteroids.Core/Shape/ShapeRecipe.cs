@@ -123,6 +123,15 @@ namespace VolumetricAsteroids.Core
 
         internal Shape(DensityOperation[] ops, ShapeNode resolved) { _ops = ops; Resolved = resolved; }
 
+        /// <summary>Builds what the operations bake once per shape (a shell's direction map) now, before any meshing asks for it;
+        /// milliseconds taken.</summary>
+        public long Prepare()
+        {
+            var w = System.Diagnostics.Stopwatch.StartNew();
+            foreach (DensityOperation o in _ops) if (o is ShellOperation s) _ = s.Map;
+            return w.ElapsedMilliseconds;
+        }
+
         public void Evaluate(SampleBlock block) => Run(_ops, block);
 
         internal static void Run(DensityOperation[] ops, SampleBlock block)
