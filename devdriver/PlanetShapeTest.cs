@@ -33,14 +33,14 @@ namespace VolumetricAsteroidsDev
             _done = true;
         }
 
-        private IEnumerator Ready(string what)
+        protected IEnumerator Ready(string what)
         {
             yield return Until(() => HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && FlightGlobals.ActiveVessel != null && !FlightGlobals.ActiveVessel.packed
                 && PlanetTerrain.Instance != null && PlanetTerrain.Instance.ShownAt >= 0, 240, what + " flight ready");
             yield return new WaitForSecondsRealtime(3);
         }
 
-        private IEnumerator Shot(string name, float pitch, float hdg, float dist)
+        protected IEnumerator Shot(string name, float pitch, float hdg, float dist)
         {
             GameEvents.onHideUI.Fire();
             FlightCamera cam = FlightCamera.fetch;
@@ -60,7 +60,7 @@ namespace VolumetricAsteroidsDev
             return t.Heights.Height(u) - t.Body.Radius;
         }
 
-        private IEnumerator Load(Guid me, string what)
+        protected IEnumerator Load(Guid me, string what)
         {
             Game g2 = GamePersistence.LoadGame("persistent", Save, true, false);
             FlightDriver.StartAndFocusVessel(g2, g2.flightState.protoVessels.FindIndex(p => p.vesselID == me));
@@ -69,14 +69,14 @@ namespace VolumetricAsteroidsDev
         }
 
         // sun elevation (deg) at a surface point
-        private static double SunElevation(CelestialBody k, double lat, double lon)
+        protected static double SunElevation(CelestialBody k, double lat, double lon)
         {
             Vector3d sun = (Planetarium.fetch.Sun.position - k.position).normalized;
             return Math.Asin(Vector3d.Dot(k.GetSurfaceNVector(lat, lon), sun)) * 180 / Math.PI;
         }
 
         // the longitude at this latitude nearest the subsolar point that passes ok; slightly west of noon, so the site stays lit while it loads
-        private double SunLon(CelestialBody k, double lat, Func<double, bool> ok)
+        protected double SunLon(CelestialBody k, double lat, Func<double, bool> ok)
         {
             double best = 0, bestE = -99;
             for (double lon = -180; lon < 180; lon += 2)
@@ -88,7 +88,7 @@ namespace VolumetricAsteroidsDev
             return best;
         }
 
-        private IEnumerator Place(CelestialBody k, double lat, double lon, string name, string[] partNames)
+        protected IEnumerator Place(CelestialBody k, double lat, double lon, string name, string[] partNames)
         {
             ConfigNode[] parts = PhysicsSpike.Stack(partNames);
             ConfigNode n = ProtoVessel.CreateVesselNode(name, VesselType.Probe, new Orbit(0, 0, k.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), k), 0, parts);

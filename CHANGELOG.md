@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Planet shape recipes: `VOLUMETRIC_PLANET_SHAPE` config nodes reshape replaced planets with a recipe, using the body's own PQS terrain as a `pqs` source and adding caves and overhangs on top. Craft can fly into recipe caves, land on their floors and dig inside them.
+
 ## 0.0.5-alpha (2026-12-10)
 
 - Volumetric planets: rocky planets and moons with ported PQS mod stacks (stock, OPM, MPE, including `VertexHeightOblateAdvanced` and `VertexMitchellNetravaliHeightMap`) are replaced with diggable volumetric rock and full-resolution streamed colliders. Toggle with `planets = True/False` or per-body `planetBlacklist` in `Settings.cfg`.

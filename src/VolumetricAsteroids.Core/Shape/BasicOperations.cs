@@ -54,6 +54,17 @@ namespace VolumetricAsteroids.Core
             return Combine.Apply(Mode, incoming, new Interval(s.Lo * _scale, s.Hi * _scale), _blend);
         }
 
+        /// <summary>
+        /// Whether combining this source can change the density anywhere in a ball (planet volume stage): only where its own rock
+        /// reaches, within its blend. An intersection changes everything outside it, so always.
+        /// </summary>
+        public bool MayChange(Double3 center, double radius)
+        {
+            if (Mode == CombineMode.Intersect) return true;
+            Interval s = EvaluateBound(ToLocal(center), radius / _scale);
+            return !(s.Hi * _scale < -_blend - 1e-9);
+        }
+
         // ---- planet height stage: a centred shape that has one surface distance per direction ----
 
         /// <summary>Whether the unscaled shape has one surface distance per direction from its own centre.</summary>

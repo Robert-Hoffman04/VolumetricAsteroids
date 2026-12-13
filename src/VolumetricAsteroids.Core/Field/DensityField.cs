@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 
 namespace VolumetricAsteroids.Core
 {
@@ -31,6 +32,24 @@ namespace VolumetricAsteroids.Core
         /// mesher from the same samples, so the collision surface is the full-detail render surface.
         /// </summary>
         public Func<Double3, double> Height;
+        /// <summary>
+        /// For a planet with a volume stage (caves, overhangs): whether those operations may change the density within a ball.
+        /// Where they may, nodes are treated as if edited: sampled and meshed from the 3D field, never from <see cref="Height"/>.
+        /// </summary>
+        public Func<Double3, double, bool> Volume;
+        /// <summary>The ground before digs and caves, for the depth that gives exposed walls the dug look; null: <see cref="Shape"/>.</summary>
+        public Shape Undug;
+
+        /// <summary>Whether the volume stage may change the density in the node of a level or one touching it.</summary>
+        public bool HasVolumeNear(int level, ChunkCoord c)
+        {
+            if (Volume == null) return false;
+            double size = ChunkSize * (1 << level), half = size * 0.5;
+            var center = new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half);
+            double r = (3 * half + VoxelSize * (4 << level)) * 1.7320508075688772 * 1.000001;
+            return Volume(center, r + GridPad(level, center, r));
+        }
+
         /// <summary>Radius that sets the direction grids' steps (the planet's).</summary>
         public double HeightRadius = 1;
 
@@ -221,6 +240,7 @@ namespace VolumetricAsteroids.Core
         /// <summary>Whether the node of a detail level, or one touching it, has edits.</summary>
         public bool HasEditsNear(int level, ChunkCoord c)
         {
+            if (HasVolumeNear(level, c)) return true;
             EditTree edits = _edits;
             if (edits.IsEmpty) return false;
             for (int i = 0; i < 27; i++)
@@ -404,7 +424,7 @@ namespace VolumetricAsteroids.Core
             EditTree tree = _edits;
             EditNode last = null;
             ChunkCoord at = default;
-            bool found = false;
+            bool found = false, cave = false;
             for (int z = 0, p = 0; z < n; z++)
                 for (int y = 0; y < n; y++)
                     for (int x = 0; x < n; x++, p++)
@@ -414,8 +434,9 @@ namespace VolumetricAsteroids.Core
                         {
                             int sx = (ox + x) << level, sy = (oy + y) << level, sz = (oz + z) << level;
                             ChunkCoord c = ChunkCoord.FromCell(sx, sy, sz);
-                            if (!found || !c.Equals(at)) { last = tree.Find(0, c); at = c; found = true; }
+                            if (!found || !c.Equals(at)) { last = tree.Find(0, c); at = c; found = true; cave = last == null && VolumeChunk(c); }
                             if (last != null) d = WithEdits(d, last.At(sx & 15, sy & 15, sz & 15));
+                            else if (cave) d = CaveSample(d, sx * VoxelSize, sy * VoxelSize, sz * VoxelSize); // as a dug chunk's
                         }
                         result[p] = d;
                     }
@@ -435,10 +456,48 @@ namespace VolumetricAsteroids.Core
             if (edits)
             {
                 int sx = ix << level, sy = iy << level, sz = iz << level;
-                EditNode e = _edits.Find(0, ChunkCoord.FromCell(sx, sy, sz));
+                ChunkCoord c = ChunkCoord.FromCell(sx, sy, sz);
+                EditNode e = _edits.Find(0, c);
                 if (e != null) d = WithEdits(d, e.At(sx & 15, sy & 15, sz & 15));
+                else if (VolumeChunk(c)) d = CaveSample(d, sx * VoxelSize, sy * VoxelSize, sz * VoxelSize);
             }
             return d;
+        }
+
+        /// <summary>
+        /// Whether the volume stage lowers a sample of a level-0 chunk below the ground (<see cref="Undug"/>), as a dig that stores the
+        /// chunk would. Such a chunk's samples read exactly as a dug one's: see <see cref="CaveSample"/>.
+        /// </summary>
+        private bool VolumeChunk(ChunkCoord c)
+        {
+            if (Volume == null) return false;
+            if (_caveChunks.TryGetValue(c, out bool known)) return known;
+            double size = ChunkSize, half = size * 0.5;
+            bool dug = false;
+            if (Volume(new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half), half * 1.7320508075688772 * 1.000001))
+            {
+                var a = new SampleBlock(); var b = new SampleBlock();
+                a.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize); b.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize);
+                Shape.Evaluate(a); (Undug ?? Shape).Evaluate(b);
+                for (int i = 0; i < a.Count && !dug; i++) dug = Quantise(a.D[i], VoxelSize) < Quantise(b.D[i], VoxelSize);
+            }
+            _caveChunks[c] = dug;
+            return dug;
+        }
+
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<ChunkCoord, bool> _caveChunks = new System.Collections.Concurrent.ConcurrentDictionary<ChunkCoord, bool>();
+        private readonly ThreadLocal<SampleBlock> _undugOne = new ThreadLocal<SampleBlock>(() => new SampleBlock());
+
+        /// <summary>A sample in a chunk the volume stage lowers: the ground with the volume stage's rounded value as its dug value.</summary>
+        private double CaveSample(double shape, double x, double y, double z)
+        {
+            int q = Quantise(shape, VoxelSize);
+            if (Undug == null) return WithEdits(shape, (sbyte)q);
+            SampleBlock b = _undugOne.Value;
+            b.SetGrid(0, 0, 0, 1, 1); b.X[0] = x; b.Y[0] = y; b.Z[0] = z;
+            Undug.Evaluate(b);
+            int g = Quantise(b.D[0], VoxelSize);
+            return WithEdits(b.D[0], q < g ? (sbyte)q : (sbyte)127); // a dig stores only the samples it lowers
         }
 
         private double WithEdits(double d, sbyte low)
@@ -460,14 +519,22 @@ namespace VolumetricAsteroids.Core
             Shape.Evaluate(b);
             if (!edits) return;
             EditTree tree = _edits;
-            if (tree.IsEmpty) return;
+            if (tree.IsEmpty && Volume == null) return;
             for (int i = 0; i < b.Count; i++)
             {
                 double gx = b.X[i] / VoxelSize, gy = b.Y[i] / VoxelSize, gz = b.Z[i] / VoxelSize;
                 int x = (int)Math.Floor(gx), y = (int)Math.Floor(gy), z = (int)Math.Floor(gz);
                 bool near = false;
-                for (int k = 0; k < 8 && !near; k++)
-                    near = tree.Find(0, ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2))) != null;
+                if (!tree.IsEmpty)
+                    for (int k = 0; k < 8 && !near; k++)
+                        near = tree.Find(0, ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2))) != null;
+                // caves and overhangs read as digs do: interpolated from the voxel samples, so their rims come out alike
+                if (!near && Volume != null)
+                    for (int k = 0; k < 8 && !near; k++)
+                    {
+                        ChunkCoord c = ChunkCoord.FromCell(x + (k & 1), y + (k >> 1 & 1), z + (k >> 2));
+                        near = tree.Find(0, c) == null && VolumeChunk(c);
+                    }
                 if (!near) continue;
                 if (corner == null) corner = new SampleBlock();
                 if (eight == null) eight = new sbyte[8];

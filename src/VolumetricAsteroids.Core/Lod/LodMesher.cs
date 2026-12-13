@@ -47,6 +47,8 @@ namespace VolumetricAsteroids.Core
         private double[] _d = new double[0];
         private readonly SampleBlock _block = new SampleBlock(), _points = new SampleBlock(), _one = new SampleBlock();
         private readonly RadialGrid _grid = new RadialGrid();
+        // the grid to sample the shape from: none where the volume stage (caves, overhangs) may reach, as the grid holds one height per direction
+        private RadialGrid _sampleGrid;
         private readonly Dictionary<int, int> _vertex = new Dictionary<int, int>(); // packed level bit and cell -> index, -1 if none
         private readonly List<double> _pos = new List<double>(); // asteroid-local metres
         private readonly List<float> _normal = new List<float>();
@@ -89,9 +91,10 @@ namespace VolumetricAsteroids.Core
             if (Patch != null && !edits) _grid.Use(Patch);
             Patch = null;
             // a planet: the direction grid's nodes decide (kept for the samples); elsewhere, or across faces, the bounds
+            _sampleGrid = _field.HasVolumeNear(key.Level, c) || border && _field.HasVolumeNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1)) ? null : _grid;
             int side = edits ? 2 : _field.GridSide(key.Level, c, _grid);
             if (side == 2 && !edits && !Possible(key) || side == 1 || side == -1) { System.Threading.Interlocked.Increment(ref Rejected); if (side != 2) System.Threading.Interlocked.Increment(ref GridRejected); return null; }
-            _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d, _grid);
+            _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d, _sampleGrid);
             if (border && _field.Height != null) CoarseSamples(edits);
             // all on one side: no surface (blends of samples on one side stay on it)
             bool any = false, all = true;
@@ -173,7 +176,7 @@ namespace VolumetricAsteroids.Core
                         if (!TouchesCoarser(x, y, z)) continue;
                         // global index at this level is even (node origin and _first are), so half of it is the coarser level's
                         int gx = c.X * N + x, gy = c.Y * N + y, gz = c.Z * N + z;
-                        _d[((z - _first) * _s + y - _first) * _s + x - _first] = _field.SampleAt(_key.Level + 1, gx >> 1, gy >> 1, gz >> 1, edits, _grid, _one);
+                        _d[((z - _first) * _s + y - _first) * _s + x - _first] = _field.SampleAt(_key.Level + 1, gx >> 1, gy >> 1, gz >> 1, edits, _sampleGrid, _one);
                     }
         }
 
@@ -318,7 +321,7 @@ namespace VolumetricAsteroids.Core
                     Double3 dir = p * (1 / l);
                     double hgt = _field.Height(dir);
                     Double3 q = dir * hgt;
-                    if (!tree.IsEmpty && Touched(tree, p, q)) { rest.Add(i); continue; }
+                    if ((!tree.IsEmpty || _field.Volume != null) && Touched(tree, p, q)) { rest.Add(i); continue; }
                     _pos[3 * i] = q.X; _pos[3 * i + 1] = q.Y; _pos[3 * i + 2] = q.Z;
                     System.Threading.Interlocked.Increment(ref Radial);
                 }
@@ -360,6 +363,11 @@ namespace VolumetricAsteroids.Core
         private bool Touched(EditTree tree, Double3 a, Double3 b)
         {
             double cs = _field.ChunkSize;
+            if (_field.Volume != null)
+            {
+                Double3 mid = (a + b) * 0.5;
+                if (_field.Volume(mid, (a - b).Length * 0.5 + 2 * cs * 1.7320508075688772)) return true;
+            }
             int x0 = (int)Math.Floor(Math.Min(a.X, b.X) / cs) - 1, x1 = (int)Math.Floor(Math.Max(a.X, b.X) / cs) + 1;
             int y0 = (int)Math.Floor(Math.Min(a.Y, b.Y) / cs) - 1, y1 = (int)Math.Floor(Math.Max(a.Y, b.Y) / cs) + 1;
             int z0 = (int)Math.Floor(Math.Min(a.Z, b.Z) / cs) - 1, z1 = (int)Math.Floor(Math.Max(a.Z, b.Z) / cs) + 1;
@@ -436,7 +444,7 @@ namespace VolumetricAsteroids.Core
                 for (int k = 0; k < count; k++) { _points.X[k] = _pos[3 * all[k]]; _points.Y[k] = _pos[3 * all[k] + 1]; _points.Z[k] = _pos[3 * all[k] + 2]; }
             }
             // the undug depth is only needed where something was dug
-            if (edits) _field.Shape.Evaluate(_points);
+            if (edits) (_field.Undug ?? _field.Shape).Evaluate(_points);
             double span = Math.Max(1e-6, surface.HighestRadius - surface.LowestRadius);
             for (int k = 0; k < count; k++)
             {

@@ -1,0 +1,205 @@
+using System;
+using System.Collections;
+using System.Linq;
+using UnityEngine;
+using VolumetricAsteroids;
+using VolumetricAsteroids.Core;
+
+namespace VolumetricAsteroidsDev
+{
+    /// <summary>
+    /// Planet recipe volume stage in game: needs the test-only Mun recipe (pqs + tunnels) in the dev GameData. Lands a drill probe
+    /// in daylight, then adds at its site a sloping tunnel with an open mouth just east of the craft and a rock arch over a trench to
+    /// the north (off-centre subtracted spheres), reloads, pushes the craft through the mouth into the tunnel, checks it rests on the
+    /// cave floor under rock, digs there. Shots: volasteroids-cave-mouth/-arch/-inside/-inside2.png. Word: planetcave.
+    /// </summary>
+    public class PlanetCaveTest : PlanetShapeTest
+    {
+        private bool _end;
+        protected override bool Complete => _end;
+
+        protected override IEnumerator Run()
+        {
+            yield return new WaitForSecondsRealtime(5);
+            Game g = GamePersistence.CreateNewGame(Save, Game.Modes.SANDBOX, GameParameters.GetDefaultParameters(Game.Modes.SANDBOX,
+                GameParameters.Preset.Normal), "Squad/Flags/default", GameScenes.SPACECENTER, EditorFacility.VAB);
+            HighLogic.CurrentGame = g; HighLogic.SaveFolder = Save;
+            g.Start();
+            yield return Until(() => HighLogic.LoadedScene == GameScenes.SPACECENTER, 120, "space center");
+            yield return new WaitForSecondsRealtime(3);
+            yield return Guarded(Cave(), "cave");
+            _end = true;
+        }
+
+        private static ShapeNode Sphere(Double3 c, double r) => new ShapeNode("OP").Add("type", "sphere").Add("combine", "subtract")
+            .Add("radius", S(r) + "m").Add("offset", S(c.X) + "m," + S(c.Y) + "m," + S(c.Z) + "m");
+
+        private bool InRock(PlanetTerrain t, Vessel v)
+        {
+            foreach (Part p in v.parts)
+            {
+                Double3 l = t.Collision.Local(p.transform.position);
+                var b = new SampleBlock(); b.SetPoints(1, l, 0.1); b.X[0] = l.X; b.Y[0] = l.Y; b.Z[0] = l.Z;
+                t.Field.EvaluatePoints(b, true);
+                if (b.D[0] > 0.3) return true;
+            }
+            return false;
+        }
+
+        private IEnumerator Cave()
+        {
+            CelestialBody k = FlightGlobals.Bodies.First(b => b.bodyName == "Mun");
+            if (!Check(PlanetRecipes.For("Mun") != null, "cave: a test recipe for the Mun was loaded")) yield break;
+            double lat = 10, lon = SunLon(k, lat, _ => true);
+            yield return Place(k, lat, lon, "cave rover", new[] { "probeCoreOcto2_v2", "batteryBankMini", "SmallTank", "VABoreHead" });
+            yield return Ready("cave site");
+            Vessel v = FlightGlobals.ActiveVessel;
+            PlanetTerrain t = PlanetTerrain.Instance;
+            Check(t.Body == k && t.Shape.HasVolume, "cave: the Mun recipe has a volume stage");
+            yield return new WaitForSecondsRealtime(5);
+            // site frame in the field's space
+            Double3 o = t.Collision.Local(v.CoM), up = o.Normalized;
+            Vector3 wn = Vector3.ProjectOnPlane((Vector3)(k.GetWorldSurfacePosition(lat + 0.02, lon, 0) - k.GetWorldSurfacePosition(lat, lon, 0)), (Vector3)(v.CoM - k.position)).normalized;
+            Double3 north = (t.Collision.Local(v.CoM + wn * 100) - o).Normalized;
+            Double3 east = Double3.Cross(up, north).Normalized;
+            Double3 At(Double3 p, double depth) { Double3 d = p.Normalized; return d * (t.Heights.Height(d) - depth); }
+            ShapeNode recipe = new ShapeNode(PlanetRecipe.NodeName).Add("name", "cave-site").Add("bodies", "Mun");
+            foreach (UrlDir.UrlConfig c in GameDatabase.Instance.GetConfigs(PlanetRecipe.NodeName))
+                if (c.config.GetValue("bodies") == "Mun") foreach (ConfigNode n in c.config.GetNodes("OP")) recipe.Add(ConfigNodeAdapter.ToShapeNode(o2(n)));
+            // the tunnel: from a mouth 14 m east of the craft, sloping down to the east
+            for (int s = 0; s < 9; s++) recipe.Add(Sphere(At(o + east * (14 + 9 * s), 4 + 3.2 * s), 10));
+            // the arch: a trench running north-south 50 m west of the craft, its middle (due west) under a rock bridge, so a camera
+            // east of the craft looking west sees the bridge side-on across the trench
+            for (int s = 0; s <= 12; s++) recipe.Add(Sphere(At(o - east * 50 + north * (5 * (s - 6)), Math.Abs(s - 6) <= 1 ? 11 : 3), 8));
+            PlanetRecipes.All.Clear();
+            PlanetRecipes.All.Add(PlanetRecipe.Parse(recipe));
+            GamePersistence.SaveGame(HighLogic.CurrentGame.Updated(), "persistent", Save, SaveMode.OVERWRITE);
+            Guid me = v.id;
+            yield return Load(me, "cave recipe");
+            v = FlightGlobals.ActiveVessel; t = PlanetTerrain.Instance;
+            yield return new WaitForSecondsRealtime(6);
+            Check(SunElevation(k, v.latitude, v.longitude) > 15, "cave: daylight (sun " + S(Math.Round(SunElevation(k, v.latitude, v.longitude), 1)) + " deg up)");
+            Check(!InRock(t, v), "cave: the craft starts outside rock");
+            Check(v.Landed && v.srfSpeed < 0.3, "cave: the craft rests outside the mouth (speed " + S(Math.Round(v.srfSpeed, 3)) + ")");
+            Vector3 wEast = (Vector3)(t.Collision.WorldPoint(o + east * 10) - t.Collision.WorldPoint(o)).normalized;
+            Vector3 wNorth = (Vector3)(t.Collision.WorldPoint(o + north * 10) - t.Collision.WorldPoint(o)).normalized;
+            FlightCamera cam = FlightCamera.fetch;
+            yield return ShotFacing("cave-mouth", wEast, 0.35f, 30);
+            // the mouth is open: a ray down at its middle passes the height-stage ground and hits the pit floor
+            Vector3 wUp0 = (Vector3)(v.CoM - k.position).normalized;
+            Vector3 above = (Vector3)t.Collision.WorldPoint(At(o + east * 16, -20));
+            bool hitMouth = Physics.Raycast(above, -wUp0, out RaycastHit mh, 80, 1 << 15);
+            Check(hitMouth && mh.distance > 20 + 8, "cave: the mouth's colliders are open (ray down hits " + (hitMouth ? S(Math.Round(mh.distance - 20, 1)) + " m below the ground" : "nothing") + ")");
+            // push through the mouth: along the tunnel until well under its roof
+            float end = Time.realtimeSinceStartup + 150;
+            double under = 0;
+            while (Time.realtimeSinceStartup < end)
+            {
+                Double3 c = t.Collision.Local(v.CoM);
+                under = t.Heights.Height(c.Normalized) - c.Length;
+                double along = Double3.Dot(c - o, east);
+                if (along > 44) break;
+                // gently, along the ground, so it slides into the pit and down the tunnel without tumbling
+                foreach (Part p in v.parts) if (p.rb != null) p.rb.AddForce(wEast * 1.5f, ForceMode.Acceleration);
+                yield return new WaitForFixedUpdate();
+            }
+            Trace("cave: pushed, CoM " + S(Math.Round(under, 1)) + " m below the height-stage ground, " + S(Math.Round(Double3.Dot(t.Collision.Local(v.CoM) - o, east), 1)) + " m east of the site");
+            // the tunnel floor slopes: wait (bounded) until the craft has actually stopped, not a fixed time
+            end = Time.realtimeSinceStartup + 30;
+            float still = 0;
+            while (Time.realtimeSinceStartup < end && still < 2)
+            {
+                still = v.srfSpeed < 0.3 ? still + Time.unscaledDeltaTime : 0;
+                yield return null;
+            }
+            Double3 cc = t.Collision.Local(v.CoM);
+            under = t.Heights.Height(cc.Normalized) - cc.Length;
+            Vector3 wUp = (Vector3)(v.CoM - k.position).normalized;
+            bool down = Physics.Raycast(v.CoM, -wUp, out RaycastHit dh, 30, 1 << 15), roof = Physics.Raycast(v.CoM, wUp, out RaycastHit uh, 60, 1 << 15);
+            Trace("cave: rest " + S(Math.Round(under, 1)) + " m under ground, floor " + (down ? S(Math.Round(dh.distance, 2)) : "none") + " m below CoM, roof " + (roof ? S(Math.Round(uh.distance, 2)) : "none") + " m above, speed " + S(Math.Round(v.srfSpeed, 3)) + ", landed " + v.Landed + ", terrainAltitude " + S(Math.Round(v.terrainAltitude, 1)) + " (height-stage " + S(Math.Round(t.Heights.Height(cc.Normalized) - k.Radius, 1)) + ")");
+            Check(under > 4, "cave: the craft is inside the tunnel, " + S(Math.Round(under, 1)) + " m under the surface");
+            Check(roof && uh.distance < under + 1, "cave: rock colliders over the craft (the roof)");
+            Check(down && dh.distance < 4, "cave: a floor collider right under the craft");
+            Check(v.srfSpeed < 0.3 && !InRock(t, v), "cave: the craft rests on the cave floor, not in rock");
+            Check(Math.Abs(v.terrainAltitude - (t.Heights.Height(cc.Normalized) - k.Radius)) < 2 || v.terrainAltitude < v.altitude, "cave: height queries keep a sane terrain height");
+            var lightGo = new GameObject("cave light");
+            Light light = lightGo.AddComponent<Light>(); light.type = LightType.Point; light.range = 80; light.intensity = 3; light.color = Color.white;
+            lightGo.transform.position = v.CoM + wUp * 2.5f - wEast * 4;
+            yield return ShotFacing("cave-inside", wEast, 0.05f, 9);
+            Part head = v.parts.FirstOrDefault(p => p.partInfo.name == "VABoreHead");
+            if (!Check(head != null, "cave: the drill is still on the craft")) { UnityEngine.Object.Destroy(lightGo); PlanetRecipes.Reload(); yield break; }
+            var drill = head.FindModuleImplementing<ModuleAsteroidDigger>();
+            CheatOptions.InfiniteElectricity = true;
+            drill.StartCutting();
+            end = Time.realtimeSinceStartup + 20;
+            while (Time.realtimeSinceStartup < end && drill.Digs < 20) yield return null;
+            drill.StopCutting();
+            yield return new WaitForSecondsRealtime(3);
+            Check(drill.Digs > 5 && !t.Field.Edits.IsEmpty, "cave: the drill dug the cave floor (" + drill.Digs + " cuts)");
+            Check(!InRock(t, v), "cave: still not in rock after the dig");
+            UnityEngine.Object.Destroy(lightGo);
+            PlanetRecipes.Reload();
+        }
+
+        // the shown pieces at the mouth, as drawn and rebuilt fresh, with each vertex's density, for replay (mouth-dump.txt)
+        private void DumpMouth(PlanetTerrain t, Double3 mouth)
+        {
+            var sb = new System.Text.StringBuilder();
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            DensityField f = t.Field;
+            sb.AppendLine("mouth " + mouth.X.ToString("R", inv) + " " + mouth.Y.ToString("R", inv) + " " + mouth.Z.ToString("R", inv) + " voxel " + f.VoxelSize);
+            // for replay: the resolved recipe, and the ground (the height stage) on a 0.25 m tangent grid of +-40 m around the mouth
+            void Node(ShapeNode n, string ind) { sb.AppendLine(ind + "node " + n.Name); foreach (var kv in n.Values) sb.AppendLine(ind + " " + kv.Key + " = " + kv.Value); foreach (ShapeNode c in n.Nodes) Node(c, ind + " "); sb.AppendLine(ind + "end"); }
+            Node(t.Shape.Resolved, "");
+            Double3 up = mouth.Normalized, ax = Double3.Cross(up, new Double3(0, 0, 1)).Normalized, ay = Double3.Cross(up, ax);
+            sb.AppendLine("frame " + string.Join(" ", new[] { ax.X, ax.Y, ax.Z, ay.X, ay.Y, ay.Z }.Select(x => x.ToString("R", inv))) + " min " + t.Stack.Min.ToString("R", inv) + " max " + t.Stack.Max.ToString("R", inv) + " plain " + t.Heights.IsPlain + " cells " + t.Stack.StockGridCells);
+            for (int j = -160; j <= 160; j++)
+            {
+                sb.Append("h");
+                for (int i = -160; i <= 160; i++) sb.Append(' ').Append(t.Stack.Height(mouth + ax * (i * 0.25) + ay * (j * 0.25)).ToString("R", inv));
+                sb.AppendLine();
+            }
+            var lod = new LodSurface { Field = f, LowestRadius = t.Heights.Min, HighestRadius = t.Shape.MaxHeight, OriginStep = 1000 };
+            var mesher = new LodMesher();
+            foreach (var (key, mesh, origin) in t.Surface.ShownMeshes())
+            {
+                double size = f.ChunkSize * (1 << key.Level);
+                var cen = new Double3((key.Coord.X + 0.5) * size, (key.Coord.Y + 0.5) * size, (key.Coord.Z + 0.5) * size);
+                if ((cen - mouth).Length > 30 + size) continue;
+                var c = new ChunkCoord(key.Coord.X, key.Coord.Y, key.Coord.Z);
+                sb.AppendLine("piece " + key.Coord.X + " " + key.Coord.Y + " " + key.Coord.Z + " " + key.Coarser + " " + key.Finer + " level " + key.Level + " volume " + f.HasVolumeNear(key.Level, c) + " edits " + f.HasEditsNear(key.Level, c));
+                Vector3[] vs = mesh.vertices;
+                var blk = new SampleBlock();
+                foreach (Vector3 vv in vs)
+                {
+                    var q = new Double3(origin.x + vv.x, origin.y + vv.y, origin.z + vv.z);
+                    blk.SetPoints(1, q, 0.1); blk.X[0] = q.X; blk.Y[0] = q.Y; blk.Z[0] = q.Z; f.EvaluatePoints(blk, true);
+                    sb.AppendLine("v " + q.X.ToString("R", inv) + " " + q.Y.ToString("R", inv) + " " + q.Z.ToString("R", inv) + " " + blk.D[0].ToString("R", inv) + " " + t.Heights.Height(q).ToString("R", inv));
+                }
+                int[] tr = mesh.triangles; sb.Append("t"); foreach (int i in tr) sb.Append(' ').Append(i); sb.AppendLine();
+                LodMesh fresh = mesher.Build(lod, key);
+                sb.AppendLine("fresh " + (fresh == null ? 0 : fresh.VertexCount));
+                if (fresh != null) for (int i = 0; i < fresh.VertexCount; i++)
+                {
+                    var q = fresh.Origin + new Double3(fresh.Positions[3 * i], fresh.Positions[3 * i + 1], fresh.Positions[3 * i + 2]);
+                    blk.SetPoints(1, q, 0.1); blk.X[0] = q.X; blk.Y[0] = q.Y; blk.Z[0] = q.Z; f.EvaluatePoints(blk, true);
+                    sb.AppendLine("f " + q.X.ToString("R", inv) + " " + q.Y.ToString("R", inv) + " " + q.Z.ToString("R", inv) + " " + blk.D[0].ToString("R", inv));
+                }
+            }
+            System.IO.File.WriteAllText(KSPUtil.ApplicationRootPath + "volasteroids-mouth-dump.txt", sb.ToString());
+            Trace("cave: mouth dump written");
+        }
+
+        private static ConfigNode o2(ConfigNode n) => n;
+
+        // camera behind the craft looking along a world direction
+        private IEnumerator ShotFacing(string name, Vector3 look, float pitch, float dist)
+        {
+            FlightCamera cam = FlightCamera.fetch;
+            Vector3 up = (Vector3)(FlightGlobals.ActiveVessel.CoM - FlightGlobals.ActiveVessel.mainBody.position).normalized;
+            Quaternion frame = cam.transform.parent != null ? cam.transform.parent.rotation : Quaternion.identity;
+            Vector3 lf = Quaternion.Inverse(frame) * Vector3.ProjectOnPlane(look, up).normalized;
+            yield return Shot(name, pitch, Mathf.Atan2(lf.x, lf.z), dist);
+        }
+    }
+}

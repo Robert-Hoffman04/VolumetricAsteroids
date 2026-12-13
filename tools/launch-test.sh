@@ -41,7 +41,9 @@ lock["mods"] = [m for m in lock["mods"] if m.get("enabled") and not any(x["targe
 json.dump(lock, open(sys.argv[3], "w"), indent=1)
 print("full mod set:", len(lock["mods"]), "mods")
 EOF
-  # and with-mod's on-demand part textures, which keeps that many parts' textures within video memory
+fi
+# ODPT=1 (or FULLMODS): with-mod's on-demand part textures, which keeps many parts' (and Parallax runs') textures within video memory
+if [ -n "${FULLMODS:-}${ODPT:-}" ]; then
   printf '\n[[mappings]]\nsource = "%s"\ntarget = "GameData/OnDemandPartTextures"\nreadonly = true\n' "$PROJECTS/KSPOnDemandTextures/deploy/GameData/OnDemandPartTextures" >>"$I/instance.toml"
 fi
 # EXTRA="Deferred Scatterer": also map those mods from the launcher's mod store, read-only, for this run only
@@ -84,7 +86,7 @@ PY
   fi
 done
 [ -f "$U/settings.cfg" ] || cp "$REPO/tools/instances/settings.cfg" "$U/"
-rm -f "$L" "$T" "$U"/volasteroids-*.png "$U"/volasteroids-*.ppm
+rm -f "$L" "$T" "$U"/volasteroids-*.png "$U"/volasteroids-*.ppm "$U"/volasteroids-mouth-dump.txt
 echo "${*:2}" | sed 's/^$/survey/' >"$U/volasteroids-test.txt"
 # Always closes the game, whatever ends this script.
 close() { local p; for p in $(ours); do host kill "$p"; done; sleep 5; for p in $(ours); do host kill -9 "$p"; done; }
@@ -107,7 +109,7 @@ done
 [ -n "$why" ] || for _ in $(seq 10); do [ -z "$(ours)" ] && break; sleep 3; done
 close
 cp "$L" "$T" "$RUN/" 2>/dev/null
-mv "$U"/volasteroids-*.png "$U"/volasteroids-*.ppm "$RUN/" 2>/dev/null
+mv "$U"/volasteroids-*.png "$U"/volasteroids-*.ppm "$U"/volasteroids-mouth-dump.txt "$RUN/" 2>/dev/null
 echo "run folder runs/$(basename "$RUN")"
 tail -1 "$RUN/watchdog.log"; tail -3 "$RUN/launch.out"
 [ -z "$why" ] || { echo "$why"; exit 1; }

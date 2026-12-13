@@ -13,4 +13,7 @@
   <ItemGroup>
     <Compile Include="../../devdriver/SlabBuilder.cs" />
   </ItemGroup>
+  <ItemGroup>
+    <None Include="Data/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

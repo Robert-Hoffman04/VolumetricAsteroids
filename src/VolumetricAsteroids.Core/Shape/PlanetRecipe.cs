@@ -143,6 +143,10 @@ namespace VolumetricAsteroids.Core
         public PlanetHeight Height { get; internal set; }
         /// <summary>Whether caves, tunnels, voids, warps or off-centre sources follow the height stage.</summary>
         public bool HasVolume { get; internal set; }
+        /// <summary>The height stage alone as a shape: the ground before caves, for the dug-wall look of exposed cave walls.</summary>
+        public Shape HeightShape { get; internal set; }
+        /// <summary>Whether a volume operation may change the density within a ball; null without a volume stage.</summary>
+        public Func<Double3, double, bool> VolumeNear { get; internal set; }
         /// <summary>Farthest rock from the centre, for <see cref="PlanetShape.Fits"/>.</summary>
         public double MaxHeight { get; internal set; }
         public PlanetOcean Ocean { get; internal set; }
@@ -273,8 +277,18 @@ namespace VolumetricAsteroids.Core
             if (!(height.Min > 0)) throw new ShapeException(recipe + ": the ground reaches the body's centre");
             if (Ocean != null)
                 resolved.Add(new ShapeNode("OCEAN").Add("altitude", Ocean.Altitude.ToString("R", CultureInfo.InvariantCulture) + "m").Add("material", Ocean.Material));
+            DensityOperation[] volumeOps = ops.Skip(1).ToArray();
+            Func<Double3, double, bool> near = null;
+            if (volume)
+                near = (c, r) =>
+                {
+                    foreach (DensityOperation o in volumeOps)
+                        if (!(o is SourceOperation so) || so.MayChange(c, r)) return true;
+                    return false;
+                };
             return new PlanetBuild
             {
+                HeightShape = volume ? new Shape(new[] { ops[0] }, resolved) : null, VolumeNear = near,
                 Shape = new Shape(ops.ToArray(), resolved), Height = height, HasVolume = volume, MaxHeight = extent, Ocean = Ocean,
                 Resolved = resolved, Hash = HashOf(resolved),
             };
