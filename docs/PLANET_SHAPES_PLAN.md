@@ -54,6 +54,12 @@ fit "one height per direction".
 3. Volume stage: caves/voids on the Mun, collision through a cave mouth, screenshots.
 4. Oceans: `OCEAN` block, ocean on an ocean-less body (e.g. Mun) and moved sea level on Kerbin; splashdown, buoyancy, screenshots.
 5. Docs: a planet section in `SHAPES.md` and an example config (not active).
+6. `shell` hollow (approved 2026-12-12): removes rock between a ceiling `top` and floor `bottom`, both depths below the
+   shaped surface. Ceiling and floor each get their own noise (`amplitude`, `wavelength`, noise keys; optional
+   `floorAmplitude`), different seeds, never smooth. Ceiling kept at least `crust` (1 km) under the surface; floor never
+   crosses ceiling. Volume stage; known depth range so surface chunks skip it. Shared registry, works for asteroids.
+   Unit tests + in-game Vall test (pqs + shell + tunnels shaft + OCEAN inside the gap): craft floats in the gap, ceiling
+   overhead, rough surfaces, screenshots. The Vall config's gap is 1 km thick (user). Docs in `SHAPES.md`.
 
 ## Decisions (user, 2026-12-12)
 
@@ -63,3 +69,4 @@ fit "one height per direction".
 4. Changing the ported PQS mods' own parameters is out of scope.
 5. Oceans: an `OCEAN` block with material (taken from a named body) and altitude.
 6. Below sea level counts as ocean everywhere, caves included, as digging already does; no special cave handling.
+7. Subsurface oceans use a `shell` op with roughness built in; the real Vall config is 1 km thick.
