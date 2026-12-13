@@ -255,4 +255,31 @@ public class PlanetRecipeTests
         }
         Assert.InRange(rock, 1, 199);
     }
+
+    [Fact]
+    public void AbsoluteShellCeilingNeverAboveItsAltitude()
+    {
+        double R = S.Sphere.Radius, ca = Math.Floor(S.Min - R) - 10, fa = ca - 40;
+        string M(double v) => v.ToString(System.Globalization.CultureInfo.InvariantCulture) + "m";
+        PlanetBuild b = Recipe(Op("pqs"), Op("shell", "ceilingAltitude", M(ca), "floorAltitude", M(fa), "amplitude", "6m", "floorAmplitude", "10m", "wavelength", "30m")).Build(S, "Mun");
+        Assert.True(b.HasVolume);
+        double cMin = 1e9, cMax = -1e9, fMin = 1e9, fMax = -1e9;
+        foreach (Double3 p in Points(300, 44, 0))
+        {
+            Double3 d = p.Normalized;
+            double r = S.Height(d) - 0.01;
+            while (b.Shape.Evaluate(d * r) > 0) r -= 0.05;
+            double ceiling = r - R;
+            while (b.Shape.Evaluate(d * r) <= 0 && r > R + fa - 50) r -= 0.05;
+            double floor = r - R;
+            Assert.InRange(ceiling, ca - 6 - 0.2, ca + 0.1); // bumps only go down: thinnest crust exact
+            Assert.InRange(floor, fa - 10 - 0.2, fa + 10 + 0.2);
+            Assert.True(floor < ceiling);
+            cMin = Math.Min(cMin, ceiling); cMax = Math.Max(cMax, ceiling); fMin = Math.Min(fMin, floor); fMax = Math.Max(fMax, floor);
+        }
+        Assert.True(cMax - cMin > 2, "ceiling not rough");
+        Assert.True(fMax - fMin > 4, "floor not rough");
+        Assert.Throws<ShapeException>(() => Recipe(Op("pqs"), Op("shell", "ceilingAltitude", M(fa), "floorAltitude", M(ca), "wavelength", "30m")).Build(S, "Mun"));
+        Assert.Throws<ShapeException>(() => Recipe(Op("pqs"), Op("shell", "ceilingAltitude", M(ca), "wavelength", "30m")).Build(S, "Mun"));
+    }
 }

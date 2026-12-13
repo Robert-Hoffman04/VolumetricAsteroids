@@ -24,7 +24,12 @@ namespace VolumetricAsteroids
     /// </summary>
     public sealed class AsteroidSurface : MonoBehaviour
     {
-        private sealed class Piece { public GameObject Go; public Mesh Mesh; public MeshRenderer Renderer; public Material[] Materials; public int Fills; public float Low, High; }
+        private sealed class Piece
+        {
+            public GameObject Go; public Mesh Mesh; public MeshRenderer Renderer; public Material[] Materials; public int Fills; public float Low, High;
+            // the buried triangles (see Bury), a child renderer of their own; null until a piece first has some
+            public Mesh UnderMesh; public MeshRenderer Under; public bool HasUnder;
+        }
 
         // A mesh ready for Unity; made in the background.
         private sealed class Made
@@ -40,6 +45,7 @@ namespace VolumetricAsteroids
             public Vector3 Origin;
             public Bounds Bounds;
             public float Low, High;
+            public Made Under; // the buried triangles (see Bury), or null
         }
 
         private sealed class Request
@@ -120,6 +126,57 @@ namespace VolumetricAsteroids
 
         /// <summary>For tests: the viewpoints of the last set asked for, in the rock's frame.</summary>
         public Double3[] LastEyes => _eyes;
+
+        /// <summary>Turns the shown pieces' renderers off or on (diagnostic shots).</summary>
+        public void ShowPieces(bool on)
+        {
+            foreach (var kv in _shown)
+            {
+                if (kv.Value == null || kv.Value.Renderer == null) continue;
+                kv.Value.Renderer.enabled = on;
+                if (kv.Value.Under != null) kv.Value.Under.enabled = on && kv.Value.HasUnder;
+            }
+        }
+
+        // Buried rock: the sun lights it like open ground wherever its shadows stop (QualitySettings.shadowDistance, 5 km in flight),
+        // so beyond that a subsurface ocean's floor, km under the crust, was drawn sunlit (a pale band along the floor's horizon).
+        private float _buriedBelow;
+        private int _buriedLayer = -1;
+        private float _buriedCheck;
+
+        /// <summary>Planets: triangles lying wholly nearer the centre than <paramref name="radius"/> (under the lowest ground, so
+        /// rock is over them) are drawn by a renderer of their own. Away from the camera it is on <paramref name="layer"/>, one the
+        /// camera draws and no sun lights, so they get the ambient light only: what the rock's shadow, which ends at the shadow
+        /// distance, gives them nearer. Near the camera they stay on the surface's layer, in the sun's shadows and lamps' light.</summary>
+        public void Bury(float radius, int layer) { _buriedBelow = radius; _buriedLayer = layer; }
+
+        /// <summary>For tests: the buried radius and layer (0 and -1: off).</summary>
+        public float BuriedBelow => _buriedBelow;
+        public int BuriedLayer => _buriedLayer;
+
+        /// <summary>Within this distance of the camera buried triangles keep the surface's layer: well inside the sun's shadow
+        /// distance (a piece reaches a third of its distance past its nearest point), and the reach of lamps. 0 without shadows.</summary>
+        private static float BuriedNear()
+        {
+            if (QualitySettings.shadows == ShadowQuality.Disable) return 0;
+            return Mathf.Min(1000f, 0.5f * QualitySettings.shadowDistance);
+        }
+
+        private void PlaceUnder(Piece p, Vector3 eye, float near)
+        {
+            int layer = p.Under.bounds.SqrDistance(eye) < near * near ? _layer : _buriedLayer;
+            if (p.Under.gameObject.layer != layer) p.Under.gameObject.layer = layer;
+        }
+
+        private void PlaceBuried()
+        {
+            if (_buriedLayer < 0 || Time.realtimeSinceStartup < _buriedCheck) return;
+            _buriedCheck = Time.realtimeSinceStartup + 0.2f;
+            Camera c = Camera.main;
+            if (c == null) return;
+            Vector3 eye = c.transform.position; float near = BuriedNear();
+            foreach (Piece p in _shown.Values) if (p != null && p.HasUnder) PlaceUnder(p, eye, near);
+        }
 
         /// <summary>For tests: the shown set's keys, meshes and mesh origins in the rock's frame.</summary>
         public IEnumerable<(LodKey Key, Mesh Mesh, Vector3 Origin)> ShownMeshes()
@@ -454,6 +511,7 @@ namespace VolumetricAsteroids
                 Material[] mats = pick(p.Low, p.High) ?? _outside;
                 p.Renderer.sharedMaterials = mats; p.Materials = mats;
                 p.Renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox;
+                if (p.Under != null) { p.Under.sharedMaterials = mats; p.Under.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox; }
             }
         }
 
@@ -468,7 +526,7 @@ namespace VolumetricAsteroids
 
         private void LateUpdate()
         {
-            try { using (MainClock.Use("surface")) Step(); }
+            try { using (MainClock.Use("surface")) { Step(); PlaceBuried(); } }
             catch (Exception e) { Fail(e); }
         }
 
@@ -519,7 +577,7 @@ namespace VolumetricAsteroids
         {
             if (r.Digs.Length > 0 || r.Swapping || r.Coarse || r.Batch != null) return;
             lock (r) r.Cancelled = true;
-            foreach (Piece p in r.New.Values) if (p != null) Destroy(p.Mesh);
+            foreach (Piece p in r.New.Values) if (p != null) { Destroy(p.Mesh); if (p.UnderMesh != null) Destroy(p.UnderMesh); }
             _request = null; SwapPending = false;
             DigsJumped++;
         }
@@ -612,6 +670,7 @@ namespace VolumetricAsteroids
             Func<Double3, float, Color> tint = AsteroidTint;
             LodCache cache = _lodCache;
             bool planet = _planet;
+            float buried = _buriedLayer >= 0 ? _buriedBelow : 0;
             var have = new HashSet<LodKey>(_shown.Keys);
             WorkQueue.Add(() =>
             {
@@ -641,7 +700,7 @@ namespace VolumetricAsteroids
                     r.Wanted = wanted; r.Missing = missing.Count; r.Listed = true;
                     // nearest first: a dig's pieces, and the ground around the viewpoint while the rest is still being made
                     if (eyes.Length > 0) missing.Sort((a, b) => Away(surface, a, eyes[0]).CompareTo(Away(surface, b, eyes[0])));
-                    foreach (LodKey k in missing) { patches.TryGetValue(k, out GridPatch gp); WorkQueue.Add(() => Make(r, surface, k, cut, paint, planet, gp, tint), r.Digs.Length > 0); }
+                    foreach (LodKey k in missing) { patches.TryGetValue(k, out GridPatch gp); WorkQueue.Add(() => Make(r, surface, k, cut, paint, planet, gp, tint, buried), r.Digs.Length > 0); }
                 }
                 catch (Exception e) { r.Error = e; r.Listed = true; }
             });
@@ -653,7 +712,7 @@ namespace VolumetricAsteroids
             return (new Double3((k.Coord.X + 0.5) * size, (k.Coord.Y + 0.5) * size, (k.Coord.Z + 0.5) * size) - eye).LengthSquared;
         }
 
-        private static void Make(Request r, LodSurface surface, LodKey k, RockMaterial.Cut cut, SurfacePaint paint, bool planet, GridPatch patch = null, Func<Double3, float, Color> tint = null)
+        private static void Make(Request r, LodSurface surface, LodKey k, RockMaterial.Cut cut, SurfacePaint paint, bool planet, GridPatch patch = null, Func<Double3, float, Color> tint = null, float buried = 0)
         {
             if (r.Cancelled || r.Error != null) return;
             try
@@ -662,6 +721,7 @@ namespace VolumetricAsteroids
                 long t0 = Stopwatch.GetTimestamp();
                 _mesher.Patch = patch;
                 Made made = Convert(_mesher.Build(surface, k), cut, paint, planet, tint);
+                if (made != null && buried > 0) Bury(made, buried);
                 long dt = Stopwatch.GetTimestamp() - t0;
                 System.Threading.Interlocked.Add(ref r.MakeTicks, dt);
                 if (k.Level < r.LevelTicks.Length) { System.Threading.Interlocked.Add(ref r.LevelTicks[k.Level], dt); System.Threading.Interlocked.Increment(ref r.LevelMade[k.Level]); }
@@ -757,6 +817,51 @@ namespace VolumetricAsteroids
             return r;
         }
 
+        /// <summary>Moves the triangles lying wholly under <paramref name="radius"/> from the centre into <see cref="Made.Under"/>;
+        /// both keep only the vertices they use. Not for pieces with dug-rock triangles (asteroids).</summary>
+        private static void Bury(Made m, float radius)
+        {
+            if (m.Cut != null || m.Triangles.Length == 0) return;
+            float r2 = radius * radius;
+            var low = new bool[m.Positions.Length];
+            for (int i = 0; i < low.Length; i++) low[i] = (m.Positions[i] + m.Origin).sqrMagnitude < r2;
+            var lit = new List<int>(m.Triangles.Length); var deep = new List<int>();
+            for (int t = 0; t < m.Triangles.Length; t += 3)
+            {
+                int a = m.Triangles[t], b = m.Triangles[t + 1], c = m.Triangles[t + 2];
+                List<int> to = low[a] && low[b] && low[c] ? deep : lit;
+                to.Add(a); to.Add(b); to.Add(c);
+            }
+            if (deep.Count == 0) return;
+            m.Under = Subset(m, deep);
+            Made top = Subset(m, lit);
+            m.Positions = top.Positions; m.Normals = top.Normals; m.Uv = top.Uv; m.Colors = top.Colors; m.FColors = top.FColors;
+            m.Tangents = top.Tangents; m.Uv2 = top.Uv2; m.Uv3 = top.Uv3; m.Uv4 = top.Uv4; m.Triangles = top.Triangles;
+            if (lit.Count > 0) m.Bounds = top.Bounds;
+        }
+
+        /// <summary>The piece's triangles <paramref name="tris"/> with only their vertices; same origin and Low/High (so it takes the
+        /// same picked materials).</summary>
+        private static Made Subset(Made s, List<int> tris)
+        {
+            var map = new int[s.Positions.Length];
+            for (int i = 0; i < map.Length; i++) map[i] = -1;
+            var used = new List<int>();
+            var t = new int[tris.Count];
+            for (int i = 0; i < tris.Count; i++) { int v = tris[i]; if (map[v] < 0) { map[v] = used.Count; used.Add(v); } t[i] = map[v]; }
+            int n = used.Count;
+            T[] Pick<T>(T[] a) { if (a == null) return null; var o = new T[n]; for (int i = 0; i < n; i++) o[i] = a[used[i]]; return o; }
+            var d = new Made { Key = s.Key, Origin = s.Origin, Low = s.Low, High = s.High, Triangles = t, Positions = Pick(s.Positions), Normals = Pick(s.Normals), Uv = Pick(s.Uv),
+                Colors = Pick(s.Colors), FColors = Pick(s.FColors), Tangents = Pick(s.Tangents), Uv2 = Pick(s.Uv2), Uv3 = Pick(s.Uv3), Uv4 = Pick(s.Uv4) };
+            if (n > 0)
+            {
+                Vector3 lo = d.Positions[0], hi = lo;
+                foreach (Vector3 p in d.Positions) { lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p); }
+                d.Bounds = new Bounds((lo + hi) * 0.5f, hi - lo);
+            }
+            return d;
+        }
+
         private static Vector3 At(float[] a, int i) => new Vector3(a[3 * i], a[3 * i + 1], a[3 * i + 2]);
 
         private void Upload(Request r)
@@ -805,8 +910,40 @@ namespace VolumetricAsteroids
             mesh.bounds = m.Bounds;
             mesh.UploadMeshData(false);
             p.Go.transform.localPosition = m.Origin;
+            FillUnder(p, m.Under, materials);
             p.Go.SetActive(true);
             return p;
+        }
+
+        private void FillUnder(Piece p, Made u, Material[] materials)
+        {
+            p.HasUnder = u != null;
+            if (u == null) { if (p.Under != null) { p.Under.enabled = false; p.UnderMesh.Clear(false); } return; }
+            if (p.Under == null)
+            {
+                var go = new GameObject("buried") { layer = _layer };
+                go.transform.SetParent(p.Go.transform, false);
+                p.UnderMesh = new Mesh { name = "VolumetricAsteroidBuried" };
+                go.AddComponent<MeshFilter>().sharedMesh = p.UnderMesh;
+                p.Under = go.AddComponent<MeshRenderer>();
+                p.Under.shadowCastingMode = ShadowCastingMode.On;
+                p.Under.enabled = false;
+                _block.SetFloat(NoBatch, ++_pieces);
+                p.Under.SetPropertyBlock(_block);
+            }
+            Mesh mesh = p.UnderMesh;
+            mesh.Clear(false);
+            mesh.vertices = u.Positions; mesh.normals = u.Normals; mesh.uv = u.Uv;
+            if (u.FColors != null) mesh.colors = u.FColors; else mesh.colors32 = u.Colors;
+            if (u.Uv2 != null) { mesh.uv2 = u.Uv2; mesh.uv3 = u.Uv3; mesh.uv4 = u.Uv4; }
+            if (u.Tangents != null) mesh.tangents = u.Tangents;
+            mesh.SetTriangles(u.Triangles, 0, false);
+            mesh.bounds = u.Bounds;
+            mesh.UploadMeshData(false);
+            p.Under.reflectionProbeUsage = p.Renderer.reflectionProbeUsage;
+            p.Under.sharedMaterials = materials;
+            Camera c = Camera.main;
+            if (c != null) PlaceUnder(p, c.transform.position, BuriedNear());
         }
 
         private Piece NewPiece()
@@ -841,12 +978,14 @@ namespace VolumetricAsteroids
                 if (p == null) continue;
                 pieces++; for (int i = 0; i < p.Mesh.subMeshCount; i++) triangles += (int)p.Mesh.GetIndexCount(i) / 3;
                 if (!p.Renderer.enabled) p.Renderer.enabled = true;
+                if (p.HasUnder) { triangles += (int)p.UnderMesh.GetIndexCount(0) / 3; if (!p.Under.enabled) p.Under.enabled = true; }
                 // made while the picker was missing (SetPlanetPicker only sees shown pieces): pick now
                 if (_planet && PickPlanet != null && p.Materials == _outside && p.Low <= p.High)
                 {
                     Material[] mats = PickPlanet(p.Low, p.High) ?? _outside;
                     p.Renderer.sharedMaterials = mats; p.Materials = mats;
                     p.Renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox;
+                    if (p.Under != null) { p.Under.sharedMaterials = mats; p.Under.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox; }
                 }
             }
             foreach (var old in _shown)
@@ -906,9 +1045,10 @@ namespace VolumetricAsteroids
         private void Recycle(Piece p)
         {
             p.Renderer.enabled = false;
+            if (p.Under != null) p.Under.enabled = false;
             int cap = _planet ? 512 : 64;
             if (_pool.Count < cap) { _pool.Push(p); return; }
-            Destroy(p.Mesh); Destroy(p.Go);
+            Destroy(p.Mesh); if (p.UnderMesh != null) Destroy(p.UnderMesh); Destroy(p.Go);
         }
 
         private void OnDestroy()
@@ -918,10 +1058,10 @@ namespace VolumetricAsteroids
             {
                 _request.Cancelled = true;
                 if (_request.Batch != null && Collision != null) Collision.Cancel(_request.Batch);
-                foreach (Piece p in _request.New.Values) if (p != null) Destroy(p.Mesh);
+                foreach (Piece p in _request.New.Values) if (p != null) { Destroy(p.Mesh); if (p.UnderMesh != null) Destroy(p.UnderMesh); }
             }
-            foreach (Piece p in _shown.Values) if (p != null) Destroy(p.Mesh);
-            foreach (Piece p in _pool) Destroy(p.Mesh);
+            foreach (Piece p in _shown.Values) if (p != null) { Destroy(p.Mesh); if (p.UnderMesh != null) Destroy(p.UnderMesh); }
+            foreach (Piece p in _pool) { Destroy(p.Mesh); if (p.UnderMesh != null) Destroy(p.UnderMesh); }
             // a glowing rock's dug material is its own; the others share theirs
             if (_cut != null && _ownCut) Destroy(_cut.Material);
         }

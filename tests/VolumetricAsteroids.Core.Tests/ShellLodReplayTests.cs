@@ -33,6 +33,7 @@ public class ShellLodReplayTests
         return m;
     }
     private const int Detail = 20;
+    private const double Weld = 1000; // shared vertices are welded to the millimetre
 
     [Fact]
     public void ShellGapAroundViewpointIsSelectedAndMeshed()
@@ -121,5 +122,91 @@ public class ShellLodReplayTests
             // 5.8 s here (was 20 s, ~1000 s in game against the 180 s hold): far under the 60 s ground-ready goal even at in-game cost
             Assert.True(all < 10000, "first request too slow: " + all + " ms");
         }
+    }
+
+    /// <summary>
+    /// The same shell planet with the viewpoint on its SURFACE, meshed as the game requests it: every border between nodes and
+    /// levels is closed (no open edge once shared vertices are welded) and the drawn ground near the eye is the exact height
+    /// within half a voxel of its level.
+    /// </summary>
+    [Theory]
+    [InlineData("plain")]
+    [InlineData("tunnels")]
+    [InlineData("shell")]
+    public void SurfaceAroundViewpointIsClosedAndExact(string variant)
+    {
+        var stack = new PqsStack(new PqsSphere { Radius = R, RadiusMin = R - 500, RadiusMax = R + 3000, RadiusDelta = 3500, MapCoords = true }, Mods());
+        var n = new ShapeNode(PlanetRecipe.NodeName).Add("name", "x").Add("bodies", "B").Add(new ShapeNode("OP").Add("type", "pqs"));
+        if (variant != "plain") n.Add(new ShapeNode("OP").Add("type", "tunnels").Add("count", "12").Add("radius", "60-90m"));
+        if (variant == "shell") n.Add(new ShapeNode("OP").Add("type", "shell").Add("top", "1km").Add("bottom", "4km").Add("amplitude", "200m").Add("floorAmplitude", "400m").Add("wavelength", "3km").Add("octaves", "3").Add("crust", "300m"));
+        PlanetBuild b = PlanetRecipe.Parse(n).Build(stack, "B");
+        var f = new DensityField(b.Shape, 1) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Keeps = b.VolumeKeeps, Undug = b.HeightShape };
+        if (variant == "plain") f.Near = PlanetNear.For(stack, 1.0 / DensityField.PerVoxel);
+        Double3 d = new Double3(0.3, 0.9, 0.2).Normalized;
+        Double3 eye = d * (stack.Height(d) + 2);
+        // a level's samples depend only on their position: two overlapping blocks agree on every shared sample
+        foreach (int lv in new[] { 6, 8, 10, 12 })
+        {
+            double st = 1 << lv; Double3 at = d * stack.Height(d);
+            int ox = (int)Math.Floor(at.X / st) - 9, oy = (int)Math.Floor(at.Y / st) - 9, oz = (int)Math.Floor(at.Z / st) - 9;
+            var r1 = new double[18 * 18 * 18]; var r2 = new double[18 * 18 * 18];
+            f.SampleLevel(lv, ox, oy, oz, 18, true, new SampleBlock(), r1, null, new RadialGrid());
+            f.SampleLevel(lv, ox + 7, oy + 5, oz + 3, 18, true, new SampleBlock(), r2, null, new RadialGrid());
+            double worstS = 0; int nearS = 0;
+            for (int z = 3; z < 18; z++) for (int y = 5; y < 18; y++) for (int x = 7; x < 18; x++)
+            {
+                double a = r1[(z * 18 + y) * 18 + x], c = r2[((z - 3) * 18 + y - 5) * 18 + x - 7];
+                if (Math.Abs(a) < 4 * st) nearS++;
+                worstS = Math.Max(worstS, Math.Abs(a - c));
+            }
+            Log("level " + lv + " overlapping blocks: worst difference " + worstS + " m, near-surface samples " + nearS);
+            Assert.True(nearS > 0, "no surface in the level " + lv + " blocks");
+            Assert.True(worstS == 0, "level " + lv + " samples depend on their block, by up to " + worstS + " m");
+        }
+        var surface = new LodSurface { Field = f, LowestRadius = stack.Min, HighestRadius = b.MaxHeight, OriginStep = 1000 };
+        var tree = new LodTree(f, b.MaxHeight, 3, new[] { eye }) { Floor = 0, CoarseFloor = 10, NearRadius = 0, Parallel = true, TimeLimit = 60000 };
+        List<LodKey> keys = tree.Select();
+        Assert.NotNull(keys);
+        LodMesher.KeepExact = true;
+        var meshes = new System.Collections.Concurrent.ConcurrentBag<LodMesh>();
+        var mesher = new System.Threading.ThreadLocal<LodMesher>(() => new LodMesher());
+        System.Threading.Tasks.Parallel.ForEach(keys, new System.Threading.Tasks.ParallelOptions { MaxDegreeOfParallelism = 8 }, k => { var m = mesher.Value.Build(surface, k); if (m != null) meshes.Add(m); });
+        Log("surface eye: " + keys.Count + " nodes, " + meshes.Count + " meshed");
+        // weld by position, count edges used once
+        var edges = new Dictionary<(long, long, long, long, long, long), int>();
+        var where = new Dictionary<(long, long, long, long, long, long), (Double3, int)>();
+        double worst = 0; int bad = 0, checkedV = 0; string worstAt = "";
+        foreach (LodMesh m in meshes)
+        {
+            var v = new (long, long, long)[m.VertexCount];
+            for (int i = 0; i < m.VertexCount; i++)
+            {
+                var p = new Double3(m.Exact[3 * i], m.Exact[3 * i + 1], m.Exact[3 * i + 2]);
+                v[i] = ((long)Math.Round(p.X * Weld), (long)Math.Round(p.Y * Weld), (long)Math.Round(p.Z * Weld));
+                double l = p.Length, h = stack.Height(p * (1 / l)), voxel = f.VoxelSize * (1 << m.Key.Level);
+                if (Math.Abs(l - h) < 100 && (p - eye).Length < 3000)
+                {
+                    checkedV++;
+                    double e = Math.Abs(l - h) / voxel;
+                    if (e > 0.5 + 1e-6) { bad++; if (e > worst) { worst = e; worstAt = "level " + m.Key.Level + " off " + (l - h) + " m at " + (p - eye).Length + " m"; } }
+                }
+            }
+            for (int t = 0; t < m.Triangles.Length; t += 3)
+                for (int j = 0; j < 3; j++)
+                {
+                    var a = v[m.Triangles[t + j]]; var c = v[m.Triangles[t + (j + 1) % 3]];
+                    var key = a.CompareTo(c) < 0 ? (a.Item1, a.Item2, a.Item3, c.Item1, c.Item2, c.Item3) : (c.Item1, c.Item2, c.Item3, a.Item1, a.Item2, a.Item3);
+                    edges.TryGetValue(key, out int cnt); edges[key] = cnt + 1;
+                    if (cnt == 0) where[key] = (new Double3(a.Item1, a.Item2, a.Item3) * (1 / Weld), m.Key.Level);
+                }
+        }
+        var open = edges.Where(e => e.Value == 1).Select(e => where[e.Key]).ToList();
+        var nearSurface = open.Where(o => Math.Abs(o.Item1.Length - stack.Height(o.Item1.Normalized)) < 100).ToList();
+        Log("open edges " + open.Count + ", on the surface band " + nearSurface.Count + " by level " + string.Join(" ", nearSurface.GroupBy(o => o.Item2).OrderBy(g => g.Key).Select(g => g.Key + ":" + g.Count())));
+        foreach (var o in nearSurface.Take(5)) Log("  open at " + (o.Item1 - eye).Length + " m from eye, level " + o.Item2 + ", height off " + (o.Item1.Length - stack.Height(o.Item1.Normalized)));
+        Log("surface vertices checked " + checkedV + ", over half a voxel " + bad + ", worst " + worst + " voxels " + worstAt);
+        LodMesher.KeepExact = false;
+        Assert.True(nearSurface.Count == 0, nearSurface.Count + " open edges (cracks) on the surface");
+        Assert.True(bad == 0, bad + " surface vertices off the exact ground by over half a voxel, worst " + worst + " voxels " + worstAt);
     }
 }

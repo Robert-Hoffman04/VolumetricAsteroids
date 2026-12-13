@@ -496,7 +496,7 @@ namespace VolumetricAsteroids.Core
                     for (int x = 0; x < n; x++, p++)
                     {
                         double d = scratch.D[p];
-                        if (plain != null && plain[p] == 2) d = WithEdits(DugDeep, (sbyte)Quantise(d, VoxelSize)); // as CaveSample in saturated rock
+                        if (plain != null && plain[p] == 2) { int q = Quantise(d, VoxelSize); if (q < 127) d = WithEdits(DugDeep, (sbyte)q); } // as CaveSample in saturated rock
                         else if (edits && (plain == null || plain[p] == 0))
                         {
                             int sx = (ox + x) << level, sy = (oy + y) << level, sz = (oz + z) << level;
@@ -732,7 +732,9 @@ namespace VolumetricAsteroids.Core
         private double CaveSample(double shape, double x, double y, double z, double undug = double.NaN)
         {
             int q = Quantise(shape, VoxelSize);
-            if (Undug == null) return WithEdits(shape, (sbyte)q);
+            // rock the volume stage leaves saturated reads the shape's own value by every route (plain, banded, dug): which route a
+            // sample takes depends on boxes around it, and saturated values still place a coarse level's vertices, so they must agree
+            if (q == 127 || Undug == null) return WithEdits(shape, (sbyte)q);
             if (double.IsNaN(undug))
             {
                 SampleBlock b = _undugOne.Value;
@@ -789,7 +791,8 @@ namespace VolumetricAsteroids.Core
                 x0 = Math.Min(x0, b.X[i]); x1 = Math.Max(x1, b.X[i]); y0 = Math.Min(y0, b.Y[i]); y1 = Math.Max(y1, b.Y[i]); z0 = Math.Min(z0, b.Z[i]); z1 = Math.Max(z1, b.Z[i]);
             }
             // saturated undug rock (a shell's gap and bands) keeps the shape's own value above level 0, as those levels' samples do
-            if (tree.IsEmpty) { int cs = CaveState(new Double3(x0, y0, z0), new Double3(x1, y1, z1)); if (cs == 1 || (coarse && cs != 0)) return; }
+            // (a box no chunk can be lowered in has only such boxes inside, so this is the answer of every point's own box below)
+            if (tree.IsEmpty && CaveState(new Double3(x0, y0, z0), new Double3(x1, y1, z1)) == 1) return;
             double ext = Math.Max(x1 - x0, Math.Max(y1 - y0, z1 - z0));
             if (to - from > 8 && ext > 2 * ChunkSize)
             {
@@ -813,6 +816,10 @@ namespace VolumetricAsteroids.Core
                 int i = idx[k];
                 double gx = b.X[i] / VoxelSize, gy = b.Y[i] / VoxelSize, gz = b.Z[i] / VoxelSize;
                 int x = (int)Math.Floor(gx), y = (int)Math.Floor(gy), z = (int)Math.Floor(gz);
+                // saturated undug rock keeps the shape's own value above level 0, as that level's samples do; decided by the
+                // point's own chunk (a box fixed by its position), never by the batch it came in, so every node that moves a
+                // shared border vertex moves it alike
+                if (coarse && tree.IsEmpty && PointCaveState(x, y, z) != 0) continue;
                 bool near = false;
                 if (!tree.IsEmpty)
                     for (int c = 0; c < 8 && !near; c++)
@@ -827,6 +834,13 @@ namespace VolumetricAsteroids.Core
                 if (!near) continue;
                 b.D[i] = Interpolate(gx - x, gy - y, gz - z, x, y, z, corner, eight);
             }
+        }
+
+        private int PointCaveState(int x, int y, int z)
+        {
+            ChunkCoord c = ChunkCoord.FromCell(x, y, z);
+            double cs = ChunkSize;
+            return CaveState(new Double3(c.X * cs, c.Y * cs, c.Z * cs), new Double3((c.X + 1) * cs, (c.Y + 1) * cs, (c.Z + 1) * cs));
         }
 
         private static int Octant(SampleBlock b, int i, double mx, double my, double mz) => (b.X[i] > mx ? 1 : 0) | (b.Y[i] > my ? 2 : 0) | (b.Z[i] > mz ? 4 : 0);

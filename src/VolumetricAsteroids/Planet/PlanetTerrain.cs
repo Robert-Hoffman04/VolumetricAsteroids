@@ -237,6 +237,7 @@ namespace VolumetricAsteroids
             Surface.Failed = e => Debug.LogException(e);
             Surface.FirstFloor = Settings.PlanetFirstFloor;
             Surface.FirstRadius = Settings.PlanetFirstRadius;
+            if (Shape.HasVolume) Bury(b);
             float built = Time.realtimeSinceStartup;
             Surface.First = () => Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " surface first shown " + (Time.realtimeSinceStartup - built).ToString("F1") + " s after it was started");
             if (recipe?.Ocean != null) StartRecipeOcean(b, recipe.Ocean); else StartOcean(pqs);
@@ -257,6 +258,25 @@ namespace VolumetricAsteroids
                 + Heights.Max.ToString("F0") + " m from the centre, material " + (pqs.surfaceMaterial != null ? pqs.surfaceMaterial.shader.name : "none") + ", " + _cities.Count + " sites, collider material "
                 + (Collision.Material != null ? Collision.Material.name : "none"));
             return true;
+        }
+
+        /// <summary>Caves and shells reach under the lowest ground, where the sun's shadows, which stop at the shadow distance, no
+        /// longer keep the sun off: rock there, under the lowest ground (less a few voxels), is drawn on a layer the flight camera draws
+        /// and no sun lights (see AsteroidSurface.Bury). That layer: one in the camera's mask and in no directional light's that
+        /// lights the terrain; KSP's TerrainColliders (28) when it qualifies.</summary>
+        private void Bury(CelestialBody b)
+        {
+            Camera cam = FlightCamera.fetch != null && FlightCamera.fetch.mainCamera != null ? FlightCamera.fetch.mainCamera : Camera.main;
+            int lit = 0, suns = 0;
+            foreach (Light l in FindObjectsOfType<Light>())
+                if (l.type == LightType.Directional && (l.cullingMask & (1 << 15)) != 0) { lit |= l.cullingMask; suns++; }
+            int free = cam != null && suns > 0 ? cam.cullingMask & ~lit & ~(1 << 15) : 0;
+            int layer = (free & (1 << 28)) != 0 ? 28 : -1;
+            for (int i = 0; layer < 0 && i < 32; i++) if ((free & (1 << i)) != 0) layer = i;
+            if (layer < 0) { Debug.LogWarning("[VolumetricAsteroids] planet " + b.bodyName + ": no camera layer without sunlight (camera " + (cam != null ? cam.name : "none") + ", " + suns + " suns), buried rock keeps the sun beyond its shadows"); return; }
+            float below = (float)(Heights.Min - 4 * Planets.Voxel);
+            Surface.Bury(below, layer);
+            Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": rock under " + below.ToString("F0") + " m from the centre drawn without sunlight beyond the camera's near range (layer " + layer + ", " + suns + " suns)");
         }
 
         /// <summary>A recipe's OCEAN: the body's Radius (KSP's sea level) and ocean fields were already moved by RecipeSeaLevels. The sphere is drawn by the ocean path below: flat at that radius, painted and textured like the

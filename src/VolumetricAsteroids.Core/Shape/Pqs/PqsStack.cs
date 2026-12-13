@@ -376,18 +376,19 @@ namespace VolumetricAsteroids.Core.Pqs
         public PlanetOperation(PqsStack stack) { _stack = stack; }
         public PqsStack Stack => _stack;
 
-        // A sample this deep under the lowest ground in its block's cone (the rock over and under a subsurface ocean's gap) takes
-        // that lowest ground instead of its own height: its value stays at least this deep, and what is cut later (a shell, tunnels)
-        // only replaces values it lowers under that, so everything within this distance of the final surface is exact, and the same
-        // at every detail level. Only samples nearer the ground pay a height.
-        private const double Deep = 64;
+        // Rock this deep under the ground reads exactly this deep: a pure function of the position. A sample this deep under the
+        // lowest ground in its block's cone (the rock over and under a subsurface ocean's gap) takes it without paying a height.
+        // What is cut later (a shell, tunnels) only lowers values, so everything within this distance of the final surface is
+        // exact. Before, such a sample read its block's lowest ground instead, which differs between neighbouring nodes and
+        // levels: coarse levels interpolate their vertices from those values, so shared border vertices split into cracks.
+        public const double Deep = 64;
         [ThreadStatic] private static SampleBlock _part;
         [ThreadStatic] private static int[] _idx;
 
         public override void Apply(SampleBlock b)
         {
             double l = b.Center.Length, r = b.Radius;
-            if (b.Count < 8 || !(l - r > _stack.Min * 0.25) || !(l - r < _stack.Max - Deep)) { _stack.Densities(b); return; }
+            if (b.Count < 8 || !(l - r > _stack.Min * 0.25) || !(l - r < _stack.Max - Deep)) { Exact(b); return; }
             double lo = _stack.Bound(new PqsCone(b.Center * (1 / l), Math.Asin(Math.Min(1, r / l)))).Lo;
             if (_idx == null || _idx.Length < b.Count) _idx = new int[b.Count];
             int need = 0;
@@ -395,18 +396,24 @@ namespace VolumetricAsteroids.Core.Pqs
             {
                 double x = b.X[i], y = b.Y[i], z = b.Z[i];
                 double s = lo - Math.Sqrt(x * x + y * y + z * z);
-                if (s >= Deep) { if (s > b.D[i]) b.D[i] = s; }
+                if (s >= Deep) { if (Deep > b.D[i]) b.D[i] = Deep; }
                 else _idx[need++] = i;
             }
             if (need == 0) return;
-            if (need == b.Count) { _stack.Densities(b); return; }
+            if (need == b.Count) { Exact(b); return; }
             SampleBlock part = _part ?? new SampleBlock();
             _part = null; // taken while in use
             part.SetPoints(need, b.Center, b.Radius);
             for (int k = 0; k < need; k++) { int i = _idx[k]; part.X[k] = b.X[i]; part.Y[k] = b.Y[i]; part.Z[k] = b.Z[i]; part.D[k] = b.D[i]; }
-            _stack.Densities(part);
+            Exact(part);
             for (int k = 0; k < need; k++) b.D[_idx[k]] = part.D[k];
             _part = part;
+        }
+
+        private void Exact(SampleBlock b)
+        {
+            _stack.Densities(b);
+            for (int i = 0; i < b.Count; i++) if (b.D[i] > Deep) b.D[i] = Deep;
         }
 
         public override Interval Bound(Interval incoming, Double3 c, double r)
@@ -419,6 +426,7 @@ namespace VolumetricAsteroids.Core.Pqs
                 Interval h = _stack.Bound(new PqsCone(c * (1 / l), Math.Asin(Math.Min(1, r / l))));
                 s = new Interval(h.Lo - (l + r), h.Hi - (l - r));
             }
+            s = new Interval(Math.Min(s.Lo, Deep), Math.Min(s.Hi, Deep));
             return Combine.Apply(CombineMode.Union, incoming, s, 0);
         }
     }

@@ -74,7 +74,7 @@ writing each key on its own line inside the `OP` node, as `Shapes/DresGiants.cfg
 | `caves` | hollow | Winding caves where noise is high. `wavelength`, `threshold` (0.4; higher means fewer), noise keys |
 | `tunnels` | hollow | From one place on the surface to another. `count`, `radius`, `segments` (6), `bend` (0.2) |
 | `voids` | hollow | Closed chambers under the surface. `count`, `radius`, `depth` (0.1, rock above them) |
-| `shell` | hollow | A hollow layer under the surface made so far, between a ceiling `top` and a floor `bottom` (depths below that surface along each direction). Both are roughened by noise with their own seeds: `amplitude` (0), `floorAmplitude` (as `amplitude`), `wavelength`, `kind`, `octaves`, `lacunarity`, `gain`. The ceiling stays at least `crust` under the surface (1 km, or half of `top` if less); where the floor would rise above the ceiling they meet as rock. On a planet its depths follow the height stage's ground |
+| `shell` | hollow | A hollow layer under the surface made so far, between a ceiling `top` and a floor `bottom` (depths below that surface along each direction). Both are roughened by noise with their own seeds: `amplitude` (0), `floorAmplitude` (as `amplitude`), `wavelength`, `kind`, `octaves`, `lacunarity`, `gain`. The ceiling stays at least `crust` under the surface (1 km, or half of `top` if less); where the floor would rise above the ceiling they meet as rock. On a planet its depths follow the height stage's ground. Absolute mode: `ceilingAltitude` and `floorAltitude` (altitudes over the body's radius, given together, instead of `top`/`bottom`) place the shell at fixed altitudes; the ceiling's bumps (`amplitude`) only go down from `ceilingAltitude`, so the thinnest crust is exactly the lowest ground minus `ceilingAltitude`, and `crust` is not used |
 
 The first operation must be a source that adds rock. Hollows subtract unless `combine` says otherwise. `count` is at most
 1000 for tunnels and voids, 10000 for craters. A mistake in a recipe is written to the log with the recipe's name and the
@@ -184,8 +184,10 @@ VOLUMETRIC_PLANET_SHAPE             // floods the Mun's lowlands
 ### Subsurface ocean
 
 A `shell` with an `OCEAN` whose sea level lies inside it makes a hidden ocean under an ice or rock crust. The sea level is
-one altitude for the whole body while the shell follows the ground, so the water is inside the shell only where the ground is
-at the right height (elsewhere it is buried in rock, or floods low ground). Tunnels make shafts down to it.
+one altitude for the whole body while a depth-mode shell follows the ground, so the water is inside the shell only where the
+ground is at the right height (elsewhere it is buried in rock, or floods low ground). Tunnels make shafts down to it.
+Rock under the body's lowest ground (shell walls, deep caves) gets no sunlight more than about 1 km from the camera, where
+the sun's shadows no longer reach; nearer, its own shadows keep it dark and craft lamps light it.
 
 ```
 VOLUMETRIC_PLANET_SHAPE
@@ -196,6 +198,22 @@ VOLUMETRIC_PLANET_SHAPE
     OP { type = tunnels  count = 12  radius = 60-90m }
     OP { type = shell  top = 1km  bottom = 4km  amplitude = 200m  floorAmplitude = 400m  wavelength = 3km  octaves = 3  crust = 300m }
     OCEAN { altitude = 1000  material = Kerbin }
+}
+```
+
+For a full ocean under a crust of known thickness, use the absolute mode and put sea level at `ceilingAltitude`: the ceiling
+never rises above it, so the shell is full of water everywhere and no water shows on the surface. Vall's lowest ground is
+at -1078 m, so this crust is 1 km at its thinnest:
+
+```
+VOLUMETRIC_PLANET_SHAPE
+{
+    name = vall-full-ocean
+    bodies = Vall
+    OP { type = pqs }
+    OP { type = tunnels  count = 12  radius = 60-90m }
+    OP { type = shell  ceilingAltitude = -2078m  floorAltitude = -5000m  amplitude = 200m  floorAmplitude = 400m  wavelength = 3km  octaves = 3 }
+    OCEAN { altitude = -2078  material = Kerbin }
 }
 ```
 

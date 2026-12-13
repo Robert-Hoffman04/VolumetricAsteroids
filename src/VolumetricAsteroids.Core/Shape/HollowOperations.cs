@@ -460,7 +460,8 @@ namespace VolumetricAsteroids.Core
     public sealed class ShellOperation : SourceOperation
     {
         private const int Lat = 16, Lon = 32;
-        private readonly double _top, _bottom, _crust, _ceilAmp, _floorAmp, _noiseAt;
+        private readonly double _top, _bottom, _crust, _ceilAmp, _floorAmp, _noiseAt, _ceilAlt, _floorAlt, _bodyRadius;
+        private readonly bool _absolute;
         private readonly NoiseLayers _ceil, _floor;
         private readonly Func<Double3, double> _height;
         private readonly double _min, _max;
@@ -468,14 +469,28 @@ namespace VolumetricAsteroids.Core
 
         public ShellOperation(OperationArgs args) : base(args, CombineMode.Subtract)
         {
-            _top = args.Length("top", null);
-            _bottom = args.Length("bottom", null);
-            if (!(_top >= 0)) throw args.Error("top can't be negative");
-            if (!(_bottom > _top)) throw args.Error("bottom must be deeper than top");
+            // absolute mode: ceiling and floor at altitudes over the body's radius instead of depths under the ground
+            _ceilAlt = args.Length("ceilingAltitude", double.NaN);
+            _floorAlt = args.Length("floorAltitude", double.NaN);
+            _absolute = !double.IsNaN(_ceilAlt) || !double.IsNaN(_floorAlt);
+            if (_absolute)
+            {
+                if (double.IsNaN(_ceilAlt) || double.IsNaN(_floorAlt)) throw args.Error("ceilingAltitude and floorAltitude go together");
+                if (!(_floorAlt < _ceilAlt)) throw args.Error("floorAltitude must be under ceilingAltitude");
+                if (!(args.Radius + _floorAlt > 0)) throw args.Error("floorAltitude is under the centre");
+                _bodyRadius = args.Radius;
+            }
+            else
+            {
+                _top = args.Length("top", null);
+                _bottom = args.Length("bottom", null);
+                if (!(_top >= 0)) throw args.Error("top can't be negative");
+                if (!(_bottom > _top)) throw args.Error("bottom must be deeper than top");
+            }
             _ceilAmp = args.Length("amplitude", 0);
             _floorAmp = args.Length("floorAmplitude", _ceilAmp);
             if (!(_ceilAmp >= 0) || !(_floorAmp >= 0)) throw args.Error("amplitudes can't be negative");
-            _crust = args.Length("crust", Math.Min(1000, _top * 0.5)); // a shallow ceiling keeps room for its bumps
+            _crust = _absolute ? 0 : args.Length("crust", Math.Min(1000, _top * 0.5)); // a shallow ceiling keeps room for its bumps
             if (!(_crust >= 0)) throw args.Error("crust can't be negative");
             // one noise setting, two fields with their own random numbers: ceiling and floor never match
             _ceil = new NoiseLayers(args, "shell", 1, 2, out NoiseLayers[] all);
@@ -536,6 +551,14 @@ namespace VolumetricAsteroids.Core
         private void Exact(Double3 u, out double ceiling, out double floor)
         {
             Double3 q = u * _noiseAt;
+            if (_absolute)
+            {
+                // the ceiling's bumps only go down from ceilingAltitude, so the thinnest crust is exactly what it says
+                double v = Math.Max(-1, Math.Min(1, _ceil.Value(q)));
+                ceiling = _bodyRadius + _ceilAlt - _ceilAmp * (1 + v) * 0.5;
+                floor = Math.Min(_bodyRadius + _floorAlt + _floorAmp * _floor.Value(q), ceiling);
+                return;
+            }
             double s = _height(u);
             ceiling = Math.Min(s - _top + _ceilAmp * _ceil.Value(q), s - _crust);
             floor = Math.Min(s - _bottom + _floorAmp * _floor.Value(q), ceiling);
