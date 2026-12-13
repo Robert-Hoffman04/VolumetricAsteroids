@@ -91,24 +91,72 @@ namespace VolumetricAsteroidsDev
             Vector3 above = (Vector3)t.Collision.WorldPoint(At(o + east * 16, -20));
             bool hitMouth = Physics.Raycast(above, -wUp0, out RaycastHit mh, 80, 1 << 15);
             Check(hitMouth && mh.distance > 20 + 8, "cave: the mouth's colliders are open (ray down hits " + (hitMouth ? S(Math.Round(mh.distance - 20, 1)) + " m below the ground" : "nothing") + ")");
-            // push through the mouth: along the tunnel until well under its roof
-            float end = Time.realtimeSinceStartup + 150;
-            double under = 0;
-            while (Time.realtimeSinceStartup < end)
+            // wedged at rest? the craft's colliders against the terrain colliders it touches (penetration depth, 0 = resting on top)
             {
-                Double3 c = t.Collision.Local(v.CoM);
-                under = t.Heights.Height(c.Normalized) - c.Length;
-                double along = Double3.Dot(c - o, east);
-                if (along > 44) break;
-                // gently, along the ground, so it slides into the pit and down the tunnel without tumbling
-                foreach (Part p in v.parts) if (p.rb != null) p.rb.AddForce(wEast * 1.5f, ForceMode.Acceleration);
-                yield return new WaitForFixedUpdate();
+                float deepest = 0;
+                foreach (Part p in v.parts) foreach (Collider col in p.GetComponentsInChildren<Collider>())
+                    if (col.enabled && !col.isTrigger)
+                        foreach (Collider g in Physics.OverlapSphere(col.bounds.center, col.bounds.extents.magnitude + 0.5f, 1 << 15))
+                            if (Physics.ComputePenetration(col, col.transform.position, col.transform.rotation, g, g.transform.position, g.transform.rotation, out Vector3 _, out float d))
+                                deepest = Mathf.Max(deepest, d);
+                Trace("cave: deepest penetration into the ground at rest " + S(Math.Round(deepest, 3)) + " m");
             }
+            // into the tunnel: Kopernicus's Ground material (static friction 0.6, as stock terrain) rightly holds the craft against a
+            // gentle push, so place it in the tunnel 44 m east of the site, a third of the way down (its middle, under the roof), and
+            // let the righting below drop it onto the floor
+            double under = 0;
+            Vector3 floorUp = Vector3.up;
+            // move it the way stock teleports do (as PlanetDigTest's overhang step): pack the vessel, set position and rotation,
+            // unpack a few frames later. Moving the live rigidbodies split the craft's joints (runs 072349, 073021).
+            // stock's Collision Enhancer takes the jump for a punch through the ground (run 072655): bypass it around the move
+            CollisionEnhancer.bypass = true;
+            {
+                // the tunnel floor slopes unevenly: sample the floor along the tunnel and take the flattest spot (a tilted craft
+                // slid 1.6 m/s after 30 s on a slope: run 074843)
+                Vector3 dest = Vector3.zero, tUp = Vector3.up, mid = Vector3.zero;
+                float bestSlope = float.MaxValue; double bestE = 44;
+                for (double e = 30; e <= 60; e += 2)
+                {
+                    Double3 sL = At(o + east * e, 4 + 3.2 * (e * 30.0 / 44 / 9));
+                    t.Collision.Ensure(sL, t.Collision.NearRange);
+                    Vector3 sm = (Vector3)t.Collision.WorldPoint(sL);
+                    Vector3 su = (Vector3)((Vector3d)sm - k.position).normalized;
+                    if (!Physics.Raycast(sm, -su, out RaycastHit sh0, 30, 1 << 15)) continue;
+                    // the normal must hold around the spot too, not only under its middle
+                    float slope = Vector3.Angle(sh0.normal, su);
+                    foreach (Vector3 dx in new[] { wEast, -wEast, Vector3.Cross(su, wEast).normalized, -Vector3.Cross(su, wEast).normalized })
+                        if (Physics.Raycast(sm + dx * 1.2f, -su, out RaycastHit sh1, 30, 1 << 15)) slope = Mathf.Max(slope, Vector3.Angle(sh1.normal, su));
+                        else slope = float.MaxValue;
+                    if (slope < bestSlope) { bestSlope = slope; bestE = e; mid = sm; tUp = sh0.normal; floorUp = tUp; dest = sh0.point + sh0.normal * 1f; }
+                }
+                Trace("cave: flattest floor " + S(Math.Round(bestSlope, 1)) + " deg, " + S(bestE) + " m east of the site");
+                if (bestSlope >= 10) Trace("cave: WARNING no floor spot under 10 deg");
+                Trace("cave: teleport target " + S(Math.Round(Vector3.Distance(dest, mid), 1)) + " m below the tunnel middle");
+                // keep it Landed: a packed landed vessel is held at its latitude/longitude/altitude, so set those to the target
+                // (Landed = false plus SetWorldVelocity put it on an orbit and it flew off at 1837 m/s: run 073410)
+                // hold the unpack: in load range stock unpacks a packed vessel on the next update (run 074034: packed and
+                // unpacked 2 ms apart, before the move)
+                OrbitPhysicsManager.HoldVesselUnpack(10);
+                v.GoOnRails();
+                yield return new WaitForFixedUpdate();
+                v.SetRotation(Quaternion.FromToRotation(v.rootPart.transform.up, tUp) * v.rootPart.transform.rotation);
+                v.SetPosition(dest);
+                v.latitude = k.GetLatitude(dest); v.longitude = k.GetLongitude(dest); v.altitude = k.GetAltitude(dest);
+                v.srfRelRotation = Quaternion.Inverse(k.bodyTransform.rotation) * v.transform.rotation;
+                for (int i = 0; i < 3; i++) yield return new WaitForFixedUpdate();
+                CollisionEnhancer.bypass = true;
+                v.GoOffRails();
+                foreach (Part p in v.parts)
+                    if (p.rb != null) { p.rb.velocity = Vector3.zero; p.rb.angularVelocity = Vector3.zero; }
+            }
+            for (int i = 0; i < 5; i++) yield return new WaitForFixedUpdate();
+            CollisionEnhancer.bypass = false;
+            { Double3 c = t.Collision.Local(v.CoM); under = t.Heights.Height(c.Normalized) - c.Length; }
             Trace("cave: pushed, CoM " + S(Math.Round(under, 1)) + " m below the height-stage ground, " + S(Math.Round(Double3.Dot(t.Collision.Local(v.CoM) - o, east), 1)) + " m east of the site");
             // the push tumbles the round probe (it rolled on its rim down the sloping floor, drill pointing at the wall: run M6 shot).
             // Stand it back up on the floor, drill down, as a player would land or right a rover, then let the floor hold it.
             {
-                Vector3 u0 = (Vector3)(v.CoM - k.position).normalized;
+                Vector3 u0 = floorUp; // the floor normal at the flattest spot
                 v.SetRotation(Quaternion.FromToRotation(v.rootPart.transform.up, u0) * v.rootPart.transform.rotation);
                 yield return new WaitForFixedUpdate();
                 if (Physics.Raycast(v.CoM + u0 * 3, -u0, out RaycastHit fh, 40, 1 << 15))
@@ -127,15 +175,20 @@ namespace VolumetricAsteroidsDev
                         }
                     if (low < float.MaxValue) v.SetPosition(v.transform.position + u0 * (0.3f - low));
                 }
-                for (int i = 0; i < 25; i++)
+                // hold it upright on the spot for ~2 s of physics frames while the floor contacts settle
+                Quaternion hold = v.transform.rotation; Vector3 holdPos = v.transform.position;
+                int holdFrames = Mathf.CeilToInt(2f / Time.fixedDeltaTime);
+                for (int i = 0; i < holdFrames; i++)
                 {
+                    v.SetRotation(hold);
+                    if (i < holdFrames / 2) v.SetPosition(holdPos);
                     foreach (Part p in v.parts) if (p.rb != null) { p.rb.velocity = Vector3.zero; p.rb.angularVelocity = Vector3.zero; }
                     yield return new WaitForFixedUpdate();
                 }
                 Trace("cave: righted the craft on the floor");
             }
             // the tunnel floor slopes: wait (bounded) until the craft has actually stopped, not a fixed time
-            end = Time.realtimeSinceStartup + 30;
+            float end = Time.realtimeSinceStartup + 30;
             float still = 0;
             while (Time.realtimeSinceStartup < end && still < 2)
             {
@@ -162,7 +215,7 @@ namespace VolumetricAsteroidsDev
             CheatOptions.InfiniteElectricity = true;
             drill.StartCutting();
             end = Time.realtimeSinceStartup + 35;
-            while (Time.realtimeSinceStartup < end && drill.Digs < 50) yield return null;
+            { float tr = 0; while (Time.realtimeSinceStartup < end && drill.Digs < 50) { if (Time.realtimeSinceStartup > tr) { tr = Time.realtimeSinceStartup + 5; Trace("cave: digging, status '" + drill.status + "', tilt " + S(Math.Round(Vector3.Angle(v.rootPart.transform.up, (Vector3)(v.CoM - k.position).normalized), 1)) + " deg, head tilt " + S(Math.Round(Vector3.Angle(-head.transform.up, -(Vector3)(v.CoM - k.position).normalized), 1)) + " deg"); } yield return null; } }
             drill.StopCutting();
             // the surface takes queued digs into the field on its own worker: wait (bounded) for them to land
             end = Time.realtimeSinceStartup + 15;
