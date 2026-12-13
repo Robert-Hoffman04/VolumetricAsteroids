@@ -192,6 +192,12 @@ namespace VolumetricAsteroids.Core.Pqs
         /// <summary>Surface distance from the centre along a direction (need not be unit).</summary>
         public double Height(Double3 d)
         {
+            long t0 = Profile.Now();
+            try { return HeightUntimed(d); } finally { Profile.Add(Profile.Height, t0); }
+        }
+
+        private double HeightUntimed(Double3 d)
+        {
             PqsVertex v = Vertex();
             int n = StockGridCells;
             if (n > 0) return StockGridHeight(GetStockCache(n), v, d.X, d.Y, d.Z, n);
@@ -204,6 +210,12 @@ namespace VolumetricAsteroids.Core.Pqs
         /// <summary>For a block of points: rock density height - distance, kept where it is above what the block has. One vertex
         /// for all of them (the thread-static lookup is not free under Mono).</summary>
         public void Densities(SampleBlock b)
+        {
+            long t0 = Profile.Now();
+            try { DensitiesUntimed(b); } finally { Profile.Add(Profile.Densities, t0, b.Count); }
+        }
+
+        private void DensitiesUntimed(SampleBlock b)
         {
             PqsVertex v = Vertex();
             int n = StockGridCells;

@@ -157,3 +157,22 @@ there. Texture is soft and the walls look scaly.
 - The shared dug material costs one 27 ms frame per session.
 - Dug rims look pale under strong light.
 - On fast approaches to huge rocks detail lags by up to 3 s.
+
+## Profiling and the shell's projection cost (2026-12-13)
+
+The "surface profile" log line times each step of building pieces (worker ms and calls, summed over threads), plus the work
+inside them (terrain heights, 3D densities, cave chunks, point evaluations), and counts why vertices were projected through
+the 3D field. On Vall with a subsurface shell, more than half the meshed vertices around a surface camera lie on the shell's
+ceiling and floor, and each goes through the field. Of that, most time was `PointCaveState`, a per-point bound of the whole
+shape that depends only on the point's chunk: it is now cached per thread, and coarse batches without digs skip the box
+tests whose answer every point's own chunk gives anyway. Output is unchanged (mesh hash of 3,290 pieces equal to before).
+
+| planetshell, Vall | Before | After |
+|---|---|---|
+| Retooled, full detail | 28.5 s | 13.3 s |
+| Retooled, camera moves | 5.7-7.7 s | 3.3-3.6 s |
+| Stock, full detail | 32.7 s | 15.3 s |
+| Stock, camera moves | 6.4-8.6 s | 3.2-4.0 s |
+
+Runs 20261213-121453-retooled (before), 20261213-130945-retooled and 20261213-131231-stock (after), against
+20261213-112457-stock.

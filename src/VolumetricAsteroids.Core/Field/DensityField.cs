@@ -431,6 +431,7 @@ namespace VolumetricAsteroids.Core
         public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result, RadialGrid grid, RadialGrid ground)
         {
             scratch.SetGrid(ox, oy, oz, n, VoxelSize * (1 << level));
+            long tp = Profile.Now();
             double[] undug = null;
             if (grid != null && Height != null) grid.Densities(Height, GridStep(level), scratch);
             else if (grid == null && CoarseGround(level, ground))
@@ -476,6 +477,7 @@ namespace VolumetricAsteroids.Core
                 Shape.Evaluate(scratch, Undug, undug);
             }
             else Shape.Evaluate(scratch);
+            Profile.Add(Profile.SEval, tp); tp = Profile.Now();
             EditTree tree = _edits;
             EditNode last = null;
             ChunkCoord at = default;
@@ -491,6 +493,7 @@ namespace VolumetricAsteroids.Core
                 // level-0 chunk there would: the shape's rounded value, so neighbouring levels agree
                 for (int i = 0, m = n * n * n; i < m; i++) if (plain[i] == 3) plain[i] = 2;
             }
+            Profile.Add(Profile.SPlain, tp); tp = Profile.Now();
             for (int z = 0, p = 0; z < n; z++)
                 for (int y = 0; y < n; y++)
                     for (int x = 0; x < n; x++, p++)
@@ -507,6 +510,7 @@ namespace VolumetricAsteroids.Core
                         }
                         result[p] = d;
                     }
+            Profile.Add(Profile.SLoop, tp);
         }
 
         private readonly ThreadLocal<byte[]> _gridMask = new ThreadLocal<byte[]>(() => new byte[0]);
@@ -655,6 +659,12 @@ namespace VolumetricAsteroids.Core
         {
             if (Volume == null) return false;
             if (_caveChunks.TryGetValue(c, out bool known)) return known;
+            long t0 = Profile.Now();
+            try { return VolumeChunkUntimed(c); } finally { Profile.Add(Profile.VolumeChunk, t0); }
+        }
+
+        private bool VolumeChunkUntimed(ChunkCoord c)
+        {
             double size = ChunkSize, half = size * 0.5;
             bool dug = false;
             var center = new Double3(c.X * size + half, c.Y * size + half, c.Z * size + half);
@@ -768,6 +778,12 @@ namespace VolumetricAsteroids.Core
 
         private void EvaluatePoints(SampleBlock b, bool edits, SampleBlock corner, sbyte[] eight, bool coarse)
         {
+            long t0 = Profile.Now();
+            try { EvaluatePointsUntimed(b, edits, corner, eight, coarse); } finally { Profile.Add(Profile.Points, t0, b.Count); }
+        }
+
+        private void EvaluatePointsUntimed(SampleBlock b, bool edits, SampleBlock corner, sbyte[] eight, bool coarse)
+        {
             Shape.Evaluate(b);
             if (!edits) return;
             EditTree tree = _edits;
@@ -784,6 +800,9 @@ namespace VolumetricAsteroids.Core
         private void PointsIn(SampleBlock b, EditTree tree, int[] idx, int from, int to, SampleBlock corner, sbyte[] eight, bool coarse)
         {
             if (from >= to) return;
+            // coarse with no digs: each point's own chunk decides (cached), and a box test can only agree with every point's, so
+            // the boxes are skipped
+            if (coarse && tree.IsEmpty) { PointsEach(b, tree, idx, from, to, corner, eight, coarse); return; }
             double x0 = double.MaxValue, y0 = x0, z0 = x0, x1 = -x0, y1 = x1, z1 = x1;
             for (int k = from; k < to; k++)
             {
@@ -811,6 +830,12 @@ namespace VolumetricAsteroids.Core
                 for (int o = 0; o < 8; o++) PointsIn(b, tree, idx, start[o], start[o + 1], corner, eight, coarse);
                 return;
             }
+            PointsEach(b, tree, idx, from, to, corner, eight, coarse);
+        }
+
+        private void PointsEach(SampleBlock b, EditTree tree, int[] idx, int from, int to, SampleBlock corner, sbyte[] eight, bool coarse)
+        {
+            StateCache states = coarse && tree.IsEmpty ? States() : null;
             for (int k = from; k < to; k++)
             {
                 int i = idx[k];
@@ -819,7 +844,7 @@ namespace VolumetricAsteroids.Core
                 // saturated undug rock keeps the shape's own value above level 0, as that level's samples do; decided by the
                 // point's own chunk (a box fixed by its position), never by the batch it came in, so every node that moves a
                 // shared border vertex moves it alike
-                if (coarse && tree.IsEmpty && PointCaveState(x, y, z) != 0) continue;
+                if (coarse && tree.IsEmpty && PointCaveState(x, y, z, states) != 0) continue;
                 bool near = false;
                 if (!tree.IsEmpty)
                     for (int c = 0; c < 8 && !near; c++)
@@ -836,12 +861,42 @@ namespace VolumetricAsteroids.Core
             }
         }
 
-        private int PointCaveState(int x, int y, int z)
+        // the thread's cache of chunk states, emptied if the shape's volume stage was replaced
+        private StateCache States()
+        {
+            StateCache cache = _states.Value;
+            if (cache.Volume != Volume || cache.Keeps != Keeps || cache.Undug != Undug)
+            {
+                Array.Clear(cache.Full, 0, StateCache.Slots);
+                cache.Volume = Volume; cache.Keeps = Keeps; cache.Undug = Undug;
+            }
+            return cache;
+        }
+
+        private int PointCaveState(int x, int y, int z, StateCache cache)
         {
             ChunkCoord c = ChunkCoord.FromCell(x, y, z);
+            // a pure function of the chunk and the shape (never of edits): a vertex's stencil points and passes keep asking the
+            // same few chunks, and each answer costs several bounds of the whole shape
+            int slot = (int)(((uint)c.X * 73856093u ^ (uint)c.Y * 19349663u ^ (uint)c.Z * 83492791u) & (StateCache.Slots - 1));
+            if (cache.Full[slot] && cache.Key[slot].Equals(c)) return cache.State[slot];
             double cs = ChunkSize;
-            return CaveState(new Double3(c.X * cs, c.Y * cs, c.Z * cs), new Double3((c.X + 1) * cs, (c.Y + 1) * cs, (c.Z + 1) * cs));
+            int state = CaveState(new Double3(c.X * cs, c.Y * cs, c.Z * cs), new Double3((c.X + 1) * cs, (c.Y + 1) * cs, (c.Z + 1) * cs));
+            cache.Key[slot] = c; cache.State[slot] = state; cache.Full[slot] = true;
+            return state;
         }
+
+        private sealed class StateCache
+        {
+            public const int Slots = 1024;
+            public Func<Double3, double, bool> Volume;
+            public Func<Double3, double, double, bool> Keeps;
+            public Shape Undug;
+            public readonly bool[] Full = new bool[Slots];
+            public readonly ChunkCoord[] Key = new ChunkCoord[Slots];
+            public readonly int[] State = new int[Slots];
+        }
+        private readonly ThreadLocal<StateCache> _states = new ThreadLocal<StateCache>(() => new StateCache());
 
         private static int Octant(SampleBlock b, int i, double mx, double my, double mz) => (b.X[i] > mx ? 1 : 0) | (b.Y[i] > my ? 2 : 0) | (b.Z[i] > mz ? 4 : 0);
 

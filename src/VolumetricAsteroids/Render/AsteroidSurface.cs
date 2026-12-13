@@ -55,6 +55,7 @@ namespace VolumetricAsteroids
             public volatile bool Listed;
             public int Missing;
             public int Taken;
+            public long[] ProfileAtStart = Profile.Snapshot();
             public readonly ConcurrentQueue<Made> Done = new ConcurrentQueue<Made>();
             public volatile Exception Error;
             public volatile bool Cancelled;
@@ -724,8 +725,11 @@ namespace VolumetricAsteroids
                 if (_mesher == null) _mesher = new LodMesher();
                 long t0 = Stopwatch.GetTimestamp();
                 _mesher.Patch = patch;
-                Made made = Convert(_mesher.Build(surface, k), cut, paint, planet, tint);
+                LodMesh built = _mesher.Build(surface, k);
+                long tc = Profile.Now();
+                Made made = Convert(built, cut, paint, planet, tint);
                 if (made != null && buried > 0) Bury(made, buried);
+                Profile.Add(Profile.Convert, tc);
                 long dt = Stopwatch.GetTimestamp() - t0;
                 System.Threading.Interlocked.Add(ref r.MakeTicks, dt);
                 if (k.Level < r.LevelTicks.Length) { System.Threading.Interlocked.Add(ref r.LevelTicks[k.Level], dt); System.Threading.Interlocked.Increment(ref r.LevelMade[k.Level]); }
@@ -1024,6 +1028,8 @@ namespace VolumetricAsteroids
                     + string.Join(" ", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(levels, x => x.Key + ":" + x.Value + (x.Key < r.LevelMade.Length ? "/" + r.LevelMade[x.Key] + "/" + (r.LevelTicks[x.Key] * 1000.0 / Stopwatch.Frequency).ToString("F0") : ""))))
                     + "; all pieces so far " + LodMesher.Pieces + ": rejected before sampling " + LodMesher.Rejected + " (by the grid " + LodMesher.GridRejected + "), one-sided after sampling " + LodMesher.OneSided + ", no triangles " + LodMesher.Empty
                     + "; height evaluations " + RadialGrid.Evaluations + " (" + (LodMesher.Pieces - LodMesher.Rejected > 0 ? (RadialGrid.Evaluations / (double)(LodMesher.Pieces - LodMesher.Rejected)).ToString("F0") : "0") + " per sampled piece), vertices on height(dir) " + LodMesher.Radial + ", moved by the field " + LodMesher.Moved + ", projections reused " + LodMesher.Reused);
+                Debug.Log("[VolumetricAsteroids] surface profile " + LastBuildMs.ToString("F0") + " ms build, " + r.Missing + " made: " + Profile.Since(r.ProfileAtStart)
+                    + "; to the field so far: by volume per level " + string.Join(" ", LodMesher.TouchedVolume) + ", by edits " + LodMesher.TouchedEdits + ", box too large " + LodMesher.TouchedLarge);
             }
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
             if (r.Digs.Length > 0) { Digs += r.Digs.Length; LastDigMs = LastBuildMs; WorstDigSwapMs = Math.Max(WorstDigSwapMs, LastSwapMs); }

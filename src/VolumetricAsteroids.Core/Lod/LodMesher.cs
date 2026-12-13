@@ -73,6 +73,9 @@ namespace VolumetricAsteroids.Core
         /// <summary>Vertices whose projection came from the <see cref="ProjectionCache"/>.</summary>
         public static long Reused;
         private ProjectionCache _projections;
+        /// <summary>Profiling: vertices sent to the field by the volume stage, per level; by nearby edits; by the box being too large.</summary>
+        public static readonly long[] TouchedVolume = new long[16];
+        public static long TouchedEdits, TouchedLarge;
         /// <summary>For tests: also keep each mesh's positions in doubles.</summary>
         public static bool KeepExact;
         /// <summary>Height evaluations of the last piece built (grid directions plus vertices).</summary>
@@ -97,15 +100,22 @@ namespace VolumetricAsteroids.Core
             Patch = null;
             // a planet: the direction grid's nodes decide (kept for the samples); elsewhere, or across faces, the bounds
             _sampleGrid = _field.HasVolumeNear(key.Level, c) || border && _field.HasVolumeNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1)) ? null : _grid;
+            long t0 = Profile.Now();
             int side = edits ? 2 : _field.GridSide(key.Level, c, _grid);
-            if (side == 2 && !edits && !Possible(key) || side == 1 || side == -1) { System.Threading.Interlocked.Increment(ref Rejected); if (side != 2) System.Threading.Interlocked.Increment(ref GridRejected); return null; }
+            if (side == 2 && !edits && !Possible(key) || side == 1 || side == -1) { Profile.Add(Profile.Reject, t0); System.Threading.Interlocked.Increment(ref Rejected); if (side != 2) System.Threading.Interlocked.Increment(ref GridRejected); return null; }
+            Profile.Add(Profile.Reject, t0);
+            t0 = Profile.Now();
             _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d, _sampleGrid, _grid);
+            Profile.Add(Profile.Sample, t0);
+            t0 = Profile.Now();
             if (border && _field.Height != null) CoarseSamples(edits);
             // all on one side: no surface (blends of samples on one side stay on it)
             bool any = false, all = true;
             for (int i = 0, n = _s * _s * _s; i < n && (all || !any); i++) { bool r = Rock(_d[i]); any |= r; all &= r; }
-            if (!any || all) { System.Threading.Interlocked.Increment(ref OneSided); return null; }
+            if (!any || all) { Profile.Add(Profile.Coarse, t0); System.Threading.Interlocked.Increment(ref OneSided); return null; }
             if (key.Coarser != 0) AsCoarse();
+            Profile.Add(Profile.Coarse, t0);
+            t0 = Profile.Now();
             int top = border ? N : N - 1;
             for (int z = 0; z <= top; z++)
                 for (int y = 0; y <= top; y++)
@@ -116,9 +126,13 @@ namespace VolumetricAsteroids.Core
                         if (y < N && rock != Rock(x, y + 1, z)) Edge(x, y, z, 1, rock);
                         if (z < N && rock != Rock(x, y, z + 1)) Edge(x, y, z, 2, rock);
                     }
+            Profile.Add(Profile.Cells, t0);
             if (_tris.Count == 0) { System.Threading.Interlocked.Increment(ref Empty); return null; }
             Project(edits);
-            return Finish(surface, edits);
+            t0 = Profile.Now();
+            LodMesh made = Finish(surface, edits);
+            Profile.Add(Profile.Finish, t0);
+            return made;
         }
 
         // Bounds of small parts are much tighter than the whole node's, and far cheaper than sampling it.
@@ -348,6 +362,8 @@ namespace VolumetricAsteroids.Core
         private void Project(bool edits, List<int> list)
         {
             if (list.Count == 0) { LastEvaluations = _grid.Count; return; }
+            long t0 = Profile.Now();
+            int all = list.Count;
             if (_field.Height != null)
             {
                 // the exact surface along each vertex's own direction: one height each, where no edit can change it
@@ -369,9 +385,16 @@ namespace VolumetricAsteroids.Core
                 System.Threading.Interlocked.Add(ref RadialGrid.Evaluations, list.Count);
                 System.Threading.Interlocked.Add(ref Moved, rest.Count);
                 list = rest;
+                Profile.Add(Profile.ProjectRadial, t0, all);
+                t0 = Profile.Now();
                 if (list.Count == 0) return;
             }
             else LastEvaluations = _grid.Count;
+            try { ProjectField(edits, list); } finally { Profile.Add(Profile.ProjectField, t0, list.Count); }
+        }
+
+        private void ProjectField(bool edits, List<int> list)
+        {
             double h = _field.VoxelSize * 0.5;
             var start = new double[list.Count * 3];
             for (int k = 0; k < list.Count; k++) for (int j = 0; j < 3; j++) start[3 * k + j] = _pos[3 * list[k] + j];
@@ -406,16 +429,21 @@ namespace VolumetricAsteroids.Core
             if (_field.Volume != null)
             {
                 Double3 mid = (a + b) * 0.5;
-                if (_field.Volume(mid, (a - b).Length * 0.5 + 2 * cs * 1.7320508075688772)) return true;
+                double r = (a - b).Length * 0.5 + 2 * cs * 1.7320508075688772;
+                if (_field.Volume(mid, r))
+                {
+                    System.Threading.Interlocked.Increment(ref TouchedVolume[Math.Min(_key.Level, 15)]);
+                    return true;
+                }
             }
             int x0 = (int)Math.Floor(Math.Min(a.X, b.X) / cs) - 1, x1 = (int)Math.Floor(Math.Max(a.X, b.X) / cs) + 1;
             int y0 = (int)Math.Floor(Math.Min(a.Y, b.Y) / cs) - 1, y1 = (int)Math.Floor(Math.Max(a.Y, b.Y) / cs) + 1;
             int z0 = (int)Math.Floor(Math.Min(a.Z, b.Z) / cs) - 1, z1 = (int)Math.Floor(Math.Max(a.Z, b.Z) / cs) + 1;
-            if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 4096) return true;
+            if ((long)(x1 - x0 + 1) * (y1 - y0 + 1) * (z1 - z0 + 1) > 4096) { System.Threading.Interlocked.Increment(ref TouchedLarge); return true; }
             for (int z = z0; z <= z1; z++)
                 for (int y = y0; y <= y1; y++)
                     for (int x = x0; x <= x1; x++)
-                        if (tree.Find(0, new ChunkCoord(x, y, z)) != null) return true;
+                        if (tree.Find(0, new ChunkCoord(x, y, z)) != null) { System.Threading.Interlocked.Increment(ref TouchedEdits); return true; }
             return false;
         }
 
