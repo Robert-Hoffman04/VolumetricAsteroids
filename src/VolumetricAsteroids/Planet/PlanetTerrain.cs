@@ -195,7 +195,7 @@ namespace VolumetricAsteroids
             Surface.FirstRadius = Settings.PlanetFirstRadius;
             float built = Time.realtimeSinceStartup;
             Surface.First = () => Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " surface first shown " + (Time.realtimeSinceStartup - built).ToString("F1") + " s after it was started");
-            StartOcean(pqs);
+            if (recipe?.Ocean != null) StartRecipeOcean(b, recipe.Ocean); else StartOcean(pqs);
             Collision = PlanetCollision.Create(b, Field, Shape.MaxHeight + 4 * Planets.Voxel);
             Collision.Failed = e => Debug.LogException(e);
             // full-detail pieces next to a coarser level connect to it; their colliders take the same neighbour mask
@@ -213,6 +213,40 @@ namespace VolumetricAsteroids
                 + Heights.Max.ToString("F0") + " m from the centre, material " + (pqs.surfaceMaterial != null ? pqs.surfaceMaterial.shader.name : "none") + ", " + _cities.Count + " sites, collider material "
                 + (Collision.Material != null ? Collision.Material.name : "none"));
             return true;
+        }
+
+        /// <summary>A recipe's OCEAN: the body's Radius (KSP's sea level) and ocean fields were already moved by RecipeSeaLevels. The sphere is drawn by the ocean path below: flat at that radius, painted and textured like the
+        /// material body's ocean.</summary>
+        private void StartRecipeOcean(CelestialBody b, PlanetOcean o)
+        {
+            CelestialBody m = FlightGlobals.Bodies.FirstOrDefault(c => c.bodyName == o.Material);
+            PQS src = m != null && m.pqsController != null ? m.pqsController.GetComponentsInChildren<PQS>(true).FirstOrDefault(c => c != m.pqsController && c.transform.parent != null && c.transform.parent.GetComponentInParent<PQS>() == m.pqsController) : null;
+            if (src == null || src.surfaceMaterial == null) { Debug.LogWarning("[VolumetricAsteroids] planet " + b.bodyName + " ocean: body " + o.Material + " has no ocean, none made"); return; }
+            PqsStack paint = PlanetSphere.OceanStack(src, out string why);
+            if (paint == null) { Debug.LogWarning("[VolumetricAsteroids] planet " + b.bodyName + " ocean: " + why); return; }
+            double r = b.Radius; // sea level: set once at the main menu by RecipeSeaLevels, before any vessel exists
+            PQS own = b.pqsController.GetComponentsInChildren<PQS>(true).FirstOrDefault(c => c != b.pqsController && c.transform.parent != null && c.transform.parent.GetComponentInParent<PQS>() == b.pqsController);
+            if (own != null) PlanetSphere.Shut(own);
+            var flat = new PqsStack(new PqsSphere { Radius = r, RadiusMin = r, RadiusMax = r }, new PqsMod[0]);
+            var field = new DensityField(PlanetShape.Of(flat), Planets.Voxel) { Height = flat.Height, HeightRadius = r };
+            var lod = new LodSurface { Field = field, LowestRadius = r - 1, HighestRadius = r + 1, OriginStep = 1000 };
+            Material mat = m == b ? src.surfaceMaterial : new Material(src.surfaceMaterial);
+            Ocean = AsteroidSurface.CreatePlanet(b.pqsController.transform, lod, r + 4 * Planets.Voxel, 15, mat, new PlanetPaint(src, paint));
+            Ocean.Failed = e => Debug.LogException(e);
+            Ocean.FirstFloor = Settings.PlanetFirstFloor;
+            Ocean.FirstRadius = Settings.PlanetFirstRadius;
+            Ocean.MinFloor = OceanFloor;
+            if (m == b) { OceanSphere = src; _oceanFx = src.GetComponentsInChildren<PQSMod_OceanFX>(true).FirstOrDefault(x => x.sphere == src && x.modEnabled); }
+            else
+            {
+                // A copy of another body's ocean material gets none of the per-frame updates its own body's live sphere gives it (the
+                // altitude fades of its PQSMod_CelestialBodyTransform, PQSMod_OceanFX): drive the material body's machinery for our
+                // viewer and mirror the result onto the copy each frame (MirrorOcean).
+                _oceanSrc = src; _oceanCopy = mat;
+                _oceanLink = m.pqsController.GetComponentsInChildren<PQSMod_CelestialBodyTransform>(true).FirstOrDefault(x => x.sphere == m.pqsController);
+                _oceanSrcFx = src.GetComponentsInChildren<PQSMod_OceanFX>(true).FirstOrDefault(x => x.sphere == src && x.modEnabled);
+            }
+            Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " ocean: sea level " + o.Altitude.ToString("F0") + " m (radius " + r.ToString("F0") + " m), material " + o.Material + " " + src.surfaceMaterial.shader.name);
         }
 
         private void StartOcean(PQS pqs)
@@ -277,6 +311,7 @@ namespace VolumetricAsteroids
             ParallaxLook();
             if (_cities.Count > 0) UpdateSites();
             if (_oceanFx != null && OceanSphere != null) UpdateOceanFx();
+            if (_oceanCopy != null) MirrorOcean();
             if (Scatter != null && FlightGlobals.ActiveVessel != null) try { Scatter.Update(FlightGlobals.ActiveVessel.transform.position); } catch (Exception e) { Debug.LogException(e); Scatter = null; }
         }
 
@@ -445,6 +480,58 @@ namespace VolumetricAsteroids
             catch (Exception e) { Debug.LogException(e); _oceanFx = null; }
         }
 
+        private PQS _oceanSrc;
+        private Material _oceanCopy;
+        private PQSMod_CelestialBodyTransform _oceanLink;
+        private PQSMod_OceanFX _oceanSrcFx;
+
+        /// <summary>The ocean material copied from another body (m != b): run that body's ocean fades and OceanFX at our viewer's altitude
+        /// over our sea level (they write the source material), then copy every property onto our copy.</summary>
+        private void MirrorOcean()
+        {
+            try
+            {
+                Camera cam = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
+                double alt = cam != null ? (cam.transform.position - Body.transform.position).magnitude - Body.Radius : 0;
+                if (_oceanLink != null)
+                {
+                    if (_oceanLink.overrideFade) alt = 0;
+                    foreach (PQSMod_CelestialBodyTransform.AltitudeFade f in _oceanLink.secondaryFades) f.DoFade(alt);
+                }
+                if (_oceanSrcFx != null && _oceanSrcFx.waterMat != null)
+                {
+                    if (cam != null)
+                    {
+                        _oceanSrc.secondaryTarget = cam.transform;
+                        _oceanSrc.relativeSecondaryTargetPosition = Body.pqsController.transform.InverseTransformPoint(cam.transform.position);
+                    }
+                    _oceanSrcFx.OnUpdateFinished();
+                }
+                _oceanCopy.CopyPropertiesFromMaterial(_oceanSrc.surfaceMaterial);
+            }
+            catch (Exception e) { Debug.LogException(e); _oceanCopy = null; }
+        }
+
+        /// <summary>Every float/colour/vector property of the drawn ocean material, for the ocean test's diff.</summary>
+        public string OceanProps()
+        {
+            Renderer rr = Ocean != null ? Ocean.GetComponentsInChildren<Renderer>(true).FirstOrDefault() : null;
+            Material mt = rr != null ? rr.sharedMaterial : null;
+            if (mt == null) return "none";
+            var sb = new System.Text.StringBuilder(mt.shader.name);
+            for (int i = 0; i < mt.shader.GetPropertyCount(); i++)
+            {
+                string n = mt.shader.GetPropertyName(i);
+                var t = mt.shader.GetPropertyType(i);
+                string v = t == UnityEngine.Rendering.ShaderPropertyType.Texture ? (mt.GetTexture(n) != null ? mt.GetTexture(n).name : "null")
+                    : t == UnityEngine.Rendering.ShaderPropertyType.Color ? mt.GetColor(n).ToString("F3")
+                    : t == UnityEngine.Rendering.ShaderPropertyType.Vector ? mt.GetVector(n).ToString("F3") : mt.GetFloat(n).ToString("F3");
+                sb.Append(' ').Append(n).Append('=').Append(v);
+            }
+            sb.Append(" kw=").Append(string.Join(",", mt.shaderKeywords));
+            return sb.ToString();
+        }
+
         public void Clear()
         {
             foreach (PQSSurfaceObject c in _cities) if (c != null) try { ((PQSMod)c).OnSphereInactive(); } catch (Exception e) { Debug.LogException(e); }
@@ -457,7 +544,7 @@ namespace VolumetricAsteroids
                 if (Body.pqsController != null) Body.pqsController.isActive = false;
             }
             if (_link != null) try { _link.FadeOutSphere(); } catch (Exception e) { Debug.LogException(e); }
-            _link = null; _oceanFx = null;
+            _link = null; _oceanFx = null; _oceanCopy = null; _oceanSrc = null; _oceanLink = null; _oceanSrcFx = null;
             if (Surface != null) { Surface.Stop(); Destroy(Surface.gameObject); }
             if (Ocean != null) { Ocean.Stop(); Destroy(Ocean.gameObject); }
             Ocean = null; OceanSphere = null;
