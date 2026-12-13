@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Burst-compiled kernels. KSP loads this only when KSPBurst is installed; without it everything runs managed. -->
+  <PropertyGroup>
+    <Version>0.0.5</Version>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <KspBurst>$(LauncherData)/mod/KSPBurst-Lite/v1.7.4.15/content/GameData/000_KSPBurst/Plugins</KspBurst>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Unity.Burst"><HintPath>$(KspBurst)/Unity.Burst.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Unity.Mathematics"><HintPath>$(KspBurst)/Unity.Mathematics.dll</HintPath><Private>false</Private></Reference>
+    <ProjectReference Include="../VolumetricAsteroids.Core/VolumetricAsteroids.Core.csproj"><Private>false</Private></ProjectReference>
+  </ItemGroup>
+</Project>

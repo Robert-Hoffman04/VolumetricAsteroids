@@ -1,7 +1,7 @@
 <Project>
   <!-- KSP references and net472 apply only to the plugin and the dev driver; Core and its tests set their own frameworks. -->
   <PropertyGroup>
-    <IsKspPlugin Condition="'$(MSBuildProjectName)' == 'VolumetricAsteroids' Or '$(MSBuildProjectName)' == 'VolumetricAsteroidsDev' Or '$(MSBuildProjectName)' == 'VABurstSpike'">true</IsKspPlugin>
+    <IsKspPlugin Condition="'$(MSBuildProjectName)' == 'VolumetricAsteroids' Or '$(MSBuildProjectName)' == 'VolumetricAsteroidsDev' Or '$(MSBuildProjectName)' == 'VABurstSpike' Or '$(MSBuildProjectName)' == 'VolumetricAsteroids.Burst'">true</IsKspPlugin>
     <LangVersion>9.0</LangVersion>
     <Nullable>disable</Nullable>
     <DebugType>portable</DebugType>

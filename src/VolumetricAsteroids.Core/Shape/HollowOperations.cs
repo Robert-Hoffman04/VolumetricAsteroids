@@ -579,6 +579,13 @@ namespace VolumetricAsteroids.Core
             return ceiling;
         }
 
+        protected override void EvaluateBlock(SampleBlock b, Double3 center, double radius, double[] result)
+        {
+            IShellKernel k = Kernels.Shell;
+            if (k != null && b.Count >= Kernels.MinBlock) k.Evaluate(Map, Place, -_min, b.X, b.Y, b.Z, b.Count, result);
+            else base.EvaluateBlock(b, center, radius, result);
+        }
+
         protected override double Evaluate(Double3 p)
         {
             double r = p.Length;
