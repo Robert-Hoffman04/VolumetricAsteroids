@@ -160,6 +160,68 @@ namespace VolumetricAsteroids.Core
 
         protected override Interval EvaluateBound(Double3 c, double r) =>
             _all.Length == 0 ? new Interval(Empty, Empty) : Interval.Around(Evaluate(c), r);
+
+        [ThreadStatic] private static int[] _idx, _tmp;
+
+        /// <summary>
+        /// As the base, but a part of the block that no capsule reaches deep enough to cut under its incoming densities (one tree
+        /// query for its bounding ball) keeps them without per-sample work: a coarse level's node is kilometres across, almost all
+        /// of it far from any tunnel. Values are exactly the base's (an unblended subtraction keeps d where d is under -s).
+        /// </summary>
+        public override void Apply(SampleBlock b)
+        {
+            if (Mode != CombineMode.Subtract || BlendWidth != 0 || b.Count < 512 || _nodes.Length == 0) { base.Apply(b); return; }
+            if (_stack == null) _stack = new int[128];
+            if (_idx == null || _idx.Length < b.Count) { _idx = new int[b.Count]; _tmp = new int[b.Count]; }
+            for (int i = 0; i < b.Count; i++) _idx[i] = i;
+            Cull(b, _idx, _tmp, 0, b.Count);
+        }
+
+        private void Cull(SampleBlock b, int[] idx, int[] tmp, int from, int to)
+        {
+            if (from >= to) return;
+            double x0 = double.MaxValue, y0 = x0, z0 = x0, x1 = -x0, y1 = x1, z1 = x1, most = double.MinValue;
+            for (int k = from; k < to; k++)
+            {
+                int i = idx[k];
+                x0 = Math.Min(x0, b.X[i]); x1 = Math.Max(x1, b.X[i]); y0 = Math.Min(y0, b.Y[i]); y1 = Math.Max(y1, b.Y[i]); z0 = Math.Min(z0, b.Z[i]); z1 = Math.Max(z1, b.Z[i]);
+                most = Math.Max(most, b.D[i]);
+            }
+            var c = new Double3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+            double r = new Double3(x1 - x0, y1 - y0, z1 - z0).Length * 0.5 * 1.000001;
+            Double3 lc = ToLocal(c);
+            double lr = r / Scale, best = Evaluate(lc);
+            // the most any capsule gives in the ball, with slack for rounding in Distance and the placement
+            double hi = best + lr + (Math.Abs(lc.X) + Math.Abs(lc.Y) + Math.Abs(lc.Z) + lr + Math.Abs(best) + 1) * 1e-8;
+            if (-(hi * Scale) > most) return; // Min(d, -s) is d for every sample
+            if (to - from <= 256 || r == 0)
+            {
+                // as EvaluateBlock: the capsules that can give the most anywhere in the ball
+                if (_near == null || _near.Length < _all.Length) _near = new int[_all.Length];
+                int[] near = _near;
+                double least = best - 2 * lr * 1.00001 - Math.Abs(best) * 1e-9;
+                int n = Near(lc, least, near);
+                for (int k = from; k < to; k++)
+                {
+                    int i = idx[k];
+                    Double3 p = ToLocal(new Double3(b.X[i], b.Y[i], b.Z[i]));
+                    double v = Empty;
+                    for (int j = 0; j < n; j++) v = Math.Max(v, Distance(_all[near[j]], p));
+                    b.D[i] = Combine.Apply(Mode, b.D[i], v * Scale, 0);
+                }
+                return;
+            }
+            // split at the box's middle into octants (in place)
+            int[] start = new int[9], put = new int[8];
+            for (int k = from; k < to; k++) put[Octant(b, idx[k], c)]++;
+            start[0] = from;
+            for (int o = 0; o < 8; o++) { start[o + 1] = start[o] + put[o]; put[o] = start[o]; }
+            for (int k = from; k < to; k++) { int i = idx[k]; tmp[put[Octant(b, i, c)]++] = i; }
+            Array.Copy(tmp, from, idx, from, to - from);
+            for (int o = 0; o < 8; o++) Cull(b, idx, tmp, start[o], start[o + 1]);
+        }
+
+        private static int Octant(SampleBlock b, int i, Double3 m) => (b.X[i] > m.X ? 1 : 0) | (b.Y[i] > m.Y ? 2 : 0) | (b.Z[i] > m.Z ? 4 : 0);
     }
 
     /// <summary>Tunnels through the shape made so far, each from one place on its surface to another.</summary>

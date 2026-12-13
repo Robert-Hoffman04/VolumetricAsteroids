@@ -87,4 +87,41 @@ public class CaveNodeProfile
         sw.Restart(); int calls = 0; for (int i = 0; i < 5832; i++) { b.VolumeNear(eye + new Double3(i % 18, 0, 0), 1); calls++; } sw.Stop();
         _out.WriteLine("VolumeNear x5832 " + sw.Elapsed.TotalMilliseconds.ToString("F1") + " ms");
     }
+
+    [Fact]
+    public void CoarseNodesTimed()
+    {
+        var stack = new PqsStack(new PqsSphere { Radius = R, RadiusMin = R - 400, RadiusMax = R + 400, RadiusDelta = 800, MapCoords = true },
+            new List<PqsMod> { new PqsSimplexHeight(new PqsSimplex(Perm(1), 30, 0.5, 4), 300, true) });
+        var recipe = new ShapeNode(PlanetRecipe.NodeName).Add("name", "mun-caves").Add("bodies", "Mun")
+            .Add(new ShapeNode("OP").Add("type", "pqs"))
+            .Add(new ShapeNode("OP").Add("type", "tunnels").Add("count", "100").Add("radius", "20-40m"));
+        PlanetBuild b = PlanetRecipe.Parse(recipe).Build(stack, "Mun");
+        Func<DensityField> make = () => new DensityField(b.Shape, 1) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Keeps = b.VolumeKeeps, Undug = b.HeightShape };
+        var f = make();
+        Double3 dir = new Double3(0.3, 0.8, 0.5).Normalized; Double3 eye = dir * (stack.Height(dir) + 2);
+        var tree = new LodTree(f, stack.Max + 2, 2.5, new[] { eye });
+        var surface = new LodSurface { Field = f, LowestRadius = stack.Min - 100, HighestRadius = stack.Max, OriginStep = 0 };
+        var m = new LodMesher();
+        var keys = tree.Select().Where(k => k.Level >= 7).ToList();
+        foreach (var k in keys.Take(3)) m.Build(surface, k);
+        int lev = Environment.GetEnvironmentVariable("CAVELEVEL") is string s ? int.Parse(s) : -1;
+        // the tunnels over a coarse node's block (split in parts, each with its own capsules) give exactly what each point alone gives
+        var blk = new SampleBlock(); var one = new SampleBlock();
+        foreach (var k in keys.Where(k => k.Level >= 9).Take(6))
+        {
+            blk.SetGrid(k.Coord.X * 16 - 1, k.Coord.Y * 16 - 1, k.Coord.Z * 16 - 1, 18, 1 << k.Level); b.Shape.EvaluateCuts(blk);
+            for (int i = 0; i < blk.Count; i += 7) { one.SetPoint(new Double3(blk.X[i], blk.Y[i], blk.Z[i])); b.Shape.EvaluateCuts(one); Assert.Equal(one.D[0], blk.D[i]); }
+        }
+        var all = Stopwatch.StartNew();
+        foreach (var g in keys.GroupBy(k => k.Level).OrderBy(g => g.Key))
+        {
+            if (lev >= 0 && g.Key != lev) continue;
+            f = make(); surface.Field = f;
+            var w = Stopwatch.StartNew(); int built = 0;
+            foreach (var k in g) if (m.Build(surface, k) != null) built++;
+            _out.WriteLine("level " + g.Key + ": " + g.Count() + " nodes, " + built + " meshed, " + w.Elapsed.TotalMilliseconds.ToString("F0") + " ms");
+        }
+        _out.WriteLine("all " + all.Elapsed.TotalMilliseconds.ToString("F0") + " ms");
+    }
 }
