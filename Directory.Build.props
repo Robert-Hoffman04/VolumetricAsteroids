@@ -13,7 +13,7 @@
     <KspTarget Condition="'$(KspTarget)' == ''">stock</KspTarget>
     <LauncherData Condition="'$(LauncherData)' == ''">$(MSBuildThisFileDirectory)../KSPLauncher/graphical-launcher-test-v2/data</LauncherData>
     <KSPDIR Condition="'$(KSPDIR)' == '' And '$(KspTarget)' == 'stock'">$(LauncherData)/base</KSPDIR>
-    <KSPDIR Condition="'$(KSPDIR)' == '' And '$(KspTarget)' == 'retooled'">$(LauncherData)/instances/retooled-user/game</KSPDIR>
+    <KSPDIR Condition="'$(KSPDIR)' == '' And '$(KspTarget)' == 'retooled'">$(LauncherData)/instances/retooled-user/base</KSPDIR>
     <KSPManaged>$(KSPDIR)/KSP_x64_Data/Managed</KSPManaged>
     <TargetFramework>net472</TargetFramework>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
