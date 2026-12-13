@@ -184,9 +184,13 @@ namespace VolumetricAsteroids.Core
         /// one's at the same points. Where a coarser neighbour touches, its own samples (every second one here) are taken as it
         /// takes them, so both sides blend the same values.
         /// </summary>
+        private int[] _cx = new int[0], _cy = new int[0], _cz = new int[0], _ci = new int[0];
+        private double[] _cd = new double[0];
+
         private void CoarseSamples(bool edits)
         {
-            int end = _first + _s;
+            int end = _first + _s, n = 0, most = (_s / 2 + 1) * (_s / 2 + 1) * (_s / 2 + 1);
+            if (_cx.Length < most) { _cx = new int[most]; _cy = new int[most]; _cz = new int[most]; _ci = new int[most]; _cd = new double[most]; }
             ChunkCoord c = _key.Coord;
             for (int z = _first; z < end; z += 2)
                 for (int y = _first; y < end; y += 2)
@@ -195,8 +199,11 @@ namespace VolumetricAsteroids.Core
                         if (!TouchesCoarser(x, y, z)) continue;
                         // global index at this level is even (node origin and _first are), so half of it is the coarser level's
                         int gx = c.X * N + x, gy = c.Y * N + y, gz = c.Z * N + z;
-                        _d[((z - _first) * _s + y - _first) * _s + x - _first] = _field.SampleAt(_key.Level + 1, gx >> 1, gy >> 1, gz >> 1, edits, _sampleGrid, _one, _grid);
+                        _cx[n] = gx >> 1; _cy[n] = gy >> 1; _cz[n] = gz >> 1; _ci[n] = ((z - _first) * _s + y - _first) * _s + x - _first; n++;
                     }
+            // one evaluation of them all, each as SampleAt gives it
+            _field.SampleAtMany(_key.Level + 1, n, _cx, _cy, _cz, edits, _sampleGrid, _one, _grid, _cd);
+            for (int i = 0; i < n; i++) _d[_ci[i]] = _cd[i];
         }
 
         // Any of the eight cells around the sample is in a coarser neighbour.

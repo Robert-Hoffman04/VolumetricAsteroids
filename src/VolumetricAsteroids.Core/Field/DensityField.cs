@@ -513,6 +513,7 @@ namespace VolumetricAsteroids.Core
             Profile.Add(Profile.SLoop, tp);
         }
 
+        private readonly ThreadLocal<int[]> _manyIdx = new ThreadLocal<int[]>(() => new int[0]), _manyTmp = new ThreadLocal<int[]>(() => new int[0]);
         private readonly ThreadLocal<byte[]> _gridMask = new ThreadLocal<byte[]>(() => new byte[0]);
         private readonly ThreadLocal<SampleBlock> _exactGround = new ThreadLocal<SampleBlock>(() => new SampleBlock());
 
@@ -619,6 +620,120 @@ namespace VolumetricAsteroids.Core
         }
 
         /// <summary>
+        /// <see cref="SampleAt(int, int, int, int, bool, RadialGrid, SampleBlock, RadialGrid)"/> of many samples of one level, each
+        /// exactly as that gives it, the shape evaluated once for all of them (operations read only each sample's position) and the
+        /// ground boxes of <see cref="GroundBoxes"/> asked once per aligned box that holds any of them.
+        /// </summary>
+        public void SampleAtMany(int level, int count, int[] ix, int[] iy, int[] iz, bool edits, RadialGrid grid, SampleBlock scratch, RadialGrid ground, double[] result)
+        {
+            if (count == 0) return;
+            double step = VoxelSize * (1 << level);
+            double[] undug = null;
+            if (grid != null && Height != null)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    double x = ix[i] * step, y = iy[i] * step, z = iz[i] * step;
+                    result[i] = grid.Interpolated(Height, GridStep(level), x, y, z) - Math.Sqrt(x * x + y * y + z * z);
+                }
+            }
+            else
+            {
+                double x0 = double.MaxValue, y0 = x0, z0 = x0, x1 = -x0, y1 = x1, z1 = x1;
+                for (int i = 0; i < count; i++)
+                {
+                    double x = ix[i] * step, y = iy[i] * step, z = iz[i] * step;
+                    x0 = Math.Min(x0, x); x1 = Math.Max(x1, x); y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); z0 = Math.Min(z0, z); z1 = Math.Max(z1, z);
+                }
+                var center = new Double3((x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5);
+                double radius = new Double3(x1 - x0, y1 - y0, z1 - z0).Length * 0.5 * 1.000001;
+                scratch.SetPoints(count, center, radius);
+                for (int i = 0; i < count; i++) { scratch.X[i] = ix[i] * step; scratch.Y[i] = iy[i] * step; scratch.Z[i] = iz[i] * step; }
+                if (CoarseGround(level, ground))
+                {
+                    byte[] mask = _gridMask.Value;
+                    if (mask.Length < count) _gridMask.Value = mask = new byte[count];
+                    Array.Clear(mask, 0, count);
+                    int[] idx = _manyIdx.Value, tmp = _manyTmp.Value;
+                    if (idx.Length < count) { _manyIdx.Value = idx = new int[count]; _manyTmp.Value = tmp = new int[count]; }
+                    for (int i = 0; i < count; i++) idx[i] = i;
+                    const int B = ChunkCoord.Size;
+                    // the aligned top boxes holding any sample, each with its samples
+                    Array.Sort(idx, 0, count, System.Collections.Generic.Comparer<int>.Create((a, b) =>
+                    {
+                        int c = Floor(iz[a], B).CompareTo(Floor(iz[b], B)); if (c != 0) return c;
+                        c = Floor(iy[a], B).CompareTo(Floor(iy[b], B)); if (c != 0) return c;
+                        c = Floor(ix[a], B).CompareTo(Floor(ix[b], B)); return c != 0 ? c : a.CompareTo(b);
+                    }));
+                    for (int from = 0; from < count;)
+                    {
+                        int bx = Floor(ix[idx[from]], B), by = Floor(iy[idx[from]], B), bz = Floor(iz[idx[from]], B), to = from + 1;
+                        while (to < count && Floor(ix[idx[to]], B) == bx && Floor(iy[idx[to]], B) == by && Floor(iz[idx[to]], B) == bz) to++;
+                        GroundBoxOf(level, ix, iy, iz, idx, tmp, from, to, bx * B, by * B, bz * B, B, mask);
+                        from = to;
+                    }
+                    int exact = 0;
+                    for (int i = 0; i < count; i++) if (mask[i] == 0) exact++;
+                    SampleBlock sub = exact > 0 ? _exactGround.Value : null;
+                    if (sub != null) sub.SetPoints(exact, center, radius);
+                    for (int i = 0, k = 0; i < count; i++)
+                    {
+                        double x = scratch.X[i], y = scratch.Y[i], z = scratch.Z[i];
+                        if (mask[i] != 0) scratch.D[i] = ground.Interpolated(Height, GridStep(level), x, y, z) - Math.Sqrt(x * x + y * y + z * z);
+                        else { sub.X[k] = x; sub.Y[k] = y; sub.Z[k] = z; k++; }
+                    }
+                    if (sub != null)
+                    {
+                        Undug.Evaluate(sub);
+                        for (int i = 0, k = 0; i < count; i++) if (mask[i] == 0) scratch.D[i] = sub.D[k++];
+                    }
+                    undug = _undugMany.Value;
+                    if (undug.Length < count) _undugMany.Value = undug = new double[count];
+                    Array.Copy(scratch.D, undug, count);
+                    Shape.EvaluateAfterStart(scratch);
+                }
+                else Shape.Evaluate(scratch);
+                Array.Copy(scratch.D, result, count);
+            }
+            if (!edits) return;
+            for (int i = 0; i < count; i++)
+            {
+                int sx = ix[i] << level, sy = iy[i] << level, sz = iz[i] << level;
+                ChunkCoord c = ChunkCoord.FromCell(sx, sy, sz);
+                EditNode e = _edits.Find(0, c);
+                if (e != null) result[i] = WithEdits(result[i], e.At(sx & 15, sy & 15, sz & 15));
+                else if (VolumeChunk(c)) result[i] = CaveSample(result[i], sx * VoxelSize, sy * VoxelSize, sz * VoxelSize, undug != null ? undug[i] : double.NaN);
+            }
+        }
+
+        // As GroundBox for the samples idx[from..to), all in the aligned box at (x0, y0, z0) of side m: the same boxes asked, those
+        // holding none of the samples left out (a sample's mark depends only on the boxes holding it)
+        private void GroundBoxOf(int level, int[] ix, int[] iy, int[] iz, int[] idx, int[] tmp, int from, int to, int x0, int y0, int z0, int m, byte[] mask)
+        {
+            if (from >= to) return;
+            double st = VoxelSize * (1 << level), h = (m - 1) * 0.5;
+            var c = new Double3((x0 + h) * st, (y0 + h) * st, (z0 + h) * st);
+            if (Keeps(c, h * st * 1.7320508075688772 * 1.000001, 127 / PerVoxel * VoxelSize))
+            {
+                for (int k = from; k < to; k++) mask[idx[k]] = 1;
+                return;
+            }
+            if (m <= 2) return;
+            int half = m / 2;
+            int[] start = new int[9], put = new int[8];
+            for (int k = from; k < to; k++) put[Child(ix, iy, iz, idx[k], x0, y0, z0, half)]++;
+            start[0] = from;
+            for (int o = 0; o < 8; o++) { start[o + 1] = start[o] + put[o]; put[o] = start[o]; }
+            for (int k = from; k < to; k++) { int i = idx[k]; tmp[put[Child(ix, iy, iz, i, x0, y0, z0, half)]++] = i; }
+            Array.Copy(tmp, from, idx, from, to - from);
+            for (int o = 0; o < 8; o++)
+                GroundBoxOf(level, ix, iy, iz, idx, tmp, start[o], start[o + 1], x0 + (o & 1) * half, y0 + (o >> 1 & 1) * half, z0 + (o >> 2) * half, half, mask);
+        }
+
+        private static int Child(int[] ix, int[] iy, int[] iz, int i, int x0, int y0, int z0, int half) =>
+            (ix[i] >= x0 + half ? 1 : 0) | (iy[i] >= y0 + half ? 2 : 0) | (iz[i] >= z0 + half ? 4 : 0);
+
+        /// <summary>
         /// Whether the volume stage lowers a sample of a level-0 chunk below the ground (<see cref="Undug"/>), as a dig that stores the
         /// chunk would. Such a chunk's samples read exactly as a dug one's: see <see cref="CaveSample"/>.
         /// </summary>
@@ -653,6 +768,24 @@ namespace VolumetricAsteroids.Core
             // the ground's surface is in the box: the volume stage's own bound (a shell's ceiling hundreds of metres down) decides it
             if (ub.Lo < full) return sb.Lo >= full || Keeps != null && Keeps(c, r, full) ? 1 : 0;
             return sb.Lo >= full ? 1 : sb.Hi < under ? 2 : 3;
+        }
+
+        /// <summary>
+        /// Whether <see cref="CaveState"/> of the box is not 0, asking only the bounds that decide that: under the ground's saturated
+        /// band (deep rock) every state but 0 follows from the ground's bound alone, without the volume stage's two bounds.
+        /// </summary>
+        private bool CaveStateNonZero(Double3 lo, Double3 hi)
+        {
+            if (Volume == null) return true;
+            Double3 c = (lo + hi) * 0.5;
+            double r = (hi - lo).Length * 0.5 + (ChunkSize + 2 * VoxelSize) * 1.7320508075688772 * 1.000001;
+            double full = 127 / PerVoxel * VoxelSize;
+            if (Undug == null) return !Volume(c, r);
+            Interval ub = Undug.Bound(c, r);
+            if (ub.Hi <= -full || ub.Lo >= full) return true; // 1 there, or 1, 2 or 3 in deep rock
+            if (!Volume(c, r)) return true;
+            Interval sb = Shape.Bound(c, r);
+            return sb.Lo >= full || Keeps != null && Keeps(c, r, full);
         }
 
         private bool VolumeChunk(ChunkCoord c)
@@ -844,7 +977,7 @@ namespace VolumetricAsteroids.Core
                 // saturated undug rock keeps the shape's own value above level 0, as that level's samples do; decided by the
                 // point's own chunk (a box fixed by its position), never by the batch it came in, so every node that moves a
                 // shared border vertex moves it alike
-                if (coarse && tree.IsEmpty && PointCaveState(x, y, z, states) != 0) continue;
+                if (coarse && tree.IsEmpty && PointKeepsShape(x, y, z, states)) continue;
                 bool near = false;
                 if (!tree.IsEmpty)
                     for (int c = 0; c < 8 && !near; c++)
@@ -873,7 +1006,7 @@ namespace VolumetricAsteroids.Core
             return cache;
         }
 
-        private int PointCaveState(int x, int y, int z, StateCache cache)
+        private bool PointKeepsShape(int x, int y, int z, StateCache cache)
         {
             ChunkCoord c = ChunkCoord.FromCell(x, y, z);
             // a pure function of the chunk and the shape (never of edits): a vertex's stencil points and passes keep asking the
@@ -881,20 +1014,20 @@ namespace VolumetricAsteroids.Core
             int slot = (int)(((uint)c.X * 73856093u ^ (uint)c.Y * 19349663u ^ (uint)c.Z * 83492791u) & (StateCache.Slots - 1));
             if (cache.Full[slot] && cache.Key[slot].Equals(c)) return cache.State[slot];
             double cs = ChunkSize;
-            int state = CaveState(new Double3(c.X * cs, c.Y * cs, c.Z * cs), new Double3((c.X + 1) * cs, (c.Y + 1) * cs, (c.Z + 1) * cs));
+            bool state = CaveStateNonZero(new Double3(c.X * cs, c.Y * cs, c.Z * cs), new Double3((c.X + 1) * cs, (c.Y + 1) * cs, (c.Z + 1) * cs));
             cache.Key[slot] = c; cache.State[slot] = state; cache.Full[slot] = true;
             return state;
         }
 
         private sealed class StateCache
         {
-            public const int Slots = 1024;
+            public const int Slots = 4096;
             public Func<Double3, double, bool> Volume;
             public Func<Double3, double, double, bool> Keeps;
             public Shape Undug;
             public readonly bool[] Full = new bool[Slots];
             public readonly ChunkCoord[] Key = new ChunkCoord[Slots];
-            public readonly int[] State = new int[Slots];
+            public readonly bool[] State = new bool[Slots];
         }
         private readonly ThreadLocal<StateCache> _states = new ThreadLocal<StateCache>(() => new StateCache());
 
