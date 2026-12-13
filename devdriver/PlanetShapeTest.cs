@@ -48,6 +48,8 @@ namespace VolumetricAsteroidsDev
             yield return new WaitForSecondsRealtime(3);
             float quiet = Time.realtimeSinceStartup + 30;
             while (PlanetTerrain.Instance.Surface.Busy && Time.realtimeSinceStartup < quiet) yield return null;
+            Vessel av = FlightGlobals.ActiveVessel;
+            if (av != null) Trace(name + ": camera " + S(Math.Round((cam.transform.position - av.transform.position).magnitude, 1)) + " m from the craft, parts active " + av.parts.Count(p => p.gameObject.activeInHierarchy) + "/" + av.parts.Count + ", camera altitude " + S(Math.Round(av.mainBody.GetAltitude(cam.transform.position) - av.mainBody.GetAltitude(av.transform.position), 1)) + " m over the craft");
             ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-" + name + ".png");
             yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
             GameEvents.onShowUI.Fire();
@@ -194,7 +196,7 @@ namespace VolumetricAsteroidsDev
             t = PlanetTerrain.Instance;
             Trace("shape: reload " + PlanetDigs.LastLoad);
             Check(!t.Field.Edits.IsEmpty, "shape: same recipe, the digs came back");
-            yield return Shot("shape-hole", 0.6f, 0.5f, 14);
+            yield return Shot("shape-hole", 1.3f, 0.5f, 22);
             // a changed recipe: one more faint noise, so another hash; its digs must go
             ShapeNode changed = new ShapeNode(PlanetRecipe.NodeName).Add("name", "changed").Add("bodies", "Mun");
             foreach (UrlDir.UrlConfig c in GameDatabase.Instance.GetConfigs(PlanetRecipe.NodeName))
