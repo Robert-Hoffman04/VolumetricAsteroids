@@ -46,6 +46,11 @@ fi
 if [ -n "${FULLMODS:-}${ODPT:-}" ]; then
   printf '\n[[mappings]]\nsource = "%s"\ntarget = "GameData/OnDemandPartTextures"\nreadonly = true\n' "$PROJECTS/KSPOnDemandTextures/deploy/GameData/OnDemandPartTextures" >>"$I/instance.toml"
 fi
+# BURST=1: KSPBurst for this run, the plugins (KSPBurst-Lite) with the compiler archive (KSPBurst) mapped into the same folder
+if [ -n "${BURST:-}" ]; then
+  printf '\n[[mappings]]\nsource = "${MOD}/KSPBurst-Lite/v1.7.4.15/content/GameData/000_KSPBurst"\ntarget = "GameData/000_KSPBurst"\nreadonly = true\n' >>"$I/instance.toml"
+  printf '\n[[mappings]]\nsource = "${MOD}/KSPBurst/v1.7.4.11/content/GameData/000_KSPBurst/com.unity.burst@1.7.4.zip"\ntarget = "GameData/000_KSPBurst/com.unity.burst@1.7.4.zip"\nreadonly = true\n' >>"$I/instance.toml"
+fi
 # EXTRA="Deferred Scatterer": also map those mods from the launcher's mod store, read-only, for this run only
 STORE="$PROJECTS/KSPLauncher/graphical-launcher-test-v2/data/mod"
 # each from with-mod's lock when it has the mod (its own mapping paths), else from the store's content/ folder

@@ -132,6 +132,9 @@ namespace VolumetricAsteroids.Core
             return w.ElapsedMilliseconds;
         }
 
+        /// <summary>The operations in order (read only).</summary>
+        public System.Collections.Generic.IReadOnlyList<DensityOperation> Operations => _ops;
+
         public void Evaluate(SampleBlock block) => Run(_ops, block);
 
         /// <summary>Whether this shape is 'start' (one operation) followed by more operations, all evaluated in order, so that

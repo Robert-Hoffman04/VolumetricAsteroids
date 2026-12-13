@@ -24,6 +24,11 @@ namespace VolumetricAsteroids.Core
             IsIdentity = Scale == 1 && Offset.LengthSquared == 0 && e.LengthSquared == 0;
         }
 
+        /// <summary>Rows of the inverse rotation, as <see cref="ToLocal"/> applies them.</summary>
+        public Double3 RowX => _rx;
+        public Double3 RowY => _ry;
+        public Double3 RowZ => _rz;
+
         public Double3 ToLocal(Double3 p)
         {
             p = (p - Offset) * (1 / Scale);

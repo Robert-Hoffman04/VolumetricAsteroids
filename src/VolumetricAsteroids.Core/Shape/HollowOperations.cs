@@ -296,6 +296,10 @@ namespace VolumetricAsteroids.Core
         /// <summary>Milliseconds the last bake took (wall clock).</summary>
         public static long LastBakeMs;
         public long Bytes { get; }
+        /// <summary>The stored values per face, (N + 1)^2 each, row j then column i, less <see cref="Offset"/> (read only).</summary>
+        public float[][] FacesA => _a;
+        public float[][] FacesB => _b;
+        public double Offset => _offset;
 
         /// <summary>fill(direction, out a, out b) for unit directions; n vertices-per-side minus one, a power of two at least 8.</summary>
         public DirectionMap(int n, double offset, Func<Double3, (double, double)> fill)
@@ -544,6 +548,9 @@ namespace VolumetricAsteroids.Core
             new Double3(-Math.Cos(lat) * Math.Cos(lon), Math.Sin(lat), -Math.Cos(lat) * Math.Sin(lon));
 
         public override bool CanBeFirst => false;
+
+        /// <summary>Value at the centre, where no direction is defined.</summary>
+        public double CentreValue => -_min;
 
         /// <summary>The baked map of ceiling and floor radii (built on first use; ask early to bake it ahead of meshing).</summary>
         public DirectionMap Map => _map.Value;

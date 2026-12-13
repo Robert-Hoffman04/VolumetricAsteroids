@@ -17,4 +17,9 @@ cp -r "$REPO/GameData/VolumetricAsteroids" "$G/"
 cp "$REPO/devdriver/DevRecipes.cfg" "$G/VolumetricAsteroidsDev/"
 find "$G" -name .gitkeep -delete
 cp "$REPO/devdriver/bin/stock/Release/VolumetricAsteroidsDev.dll" "$G/VolumetricAsteroidsDev/Plugins/"
+# BURSTSPIKE=1: also the Burst spike (needs KSPBurst in the run: EXTRA="KSPBurst-Lite KSPBurst")
+if [ -n "${BURSTSPIKE:-}" ]; then
+  dotnet build "$REPO/burstspike/VABurstSpike.csproj" -c Release -nologo -v quiet -p:KspTarget=stock
+  cp "$REPO/burstspike/bin/stock/Release/VABurstSpike.dll" "$G/VolumetricAsteroidsDev/Plugins/"
+fi
 echo "Deployed to $G"

@@ -28,6 +28,8 @@ namespace VolumetricAsteroids.Core
         protected abstract Interval EvaluateBound(Double3 center, double radius);
 
         protected Double3 ToLocal(Double3 p) => _place.ToLocal(p);
+        /// <summary>The operation's own scale, rotation and offset.</summary>
+        public Placement Place => _place;
         protected double Blend => _blend;
         internal double BlendWidth => _blend;
         protected double Scale => _scale;
