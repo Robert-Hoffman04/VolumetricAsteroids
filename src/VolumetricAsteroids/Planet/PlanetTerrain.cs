@@ -157,10 +157,51 @@ namespace VolumetricAsteroids
             Build(FlightGlobals.ActiveVessel.mainBody);
             if (Collision != null) Collision.EnsureAll();
             // vessels stay packed, and the loading picture up, until the ground is there
-            while (Holding()) { OrbitPhysicsManager.HoldVesselUnpack(2); if (Collision != null) Collision.EnsureAll(); yield return null; }
+            while (Holding()) { OrbitPhysicsManager.HoldVesselUnpack(2); if (Collision != null) Collision.EnsureAll(); PinHeld(); yield return null; }
+            // the pins hold until each craft unpacks (a few frames after the release)
+            float until = Time.realtimeSinceStartup + 10;
+            while (_pins.Count > 0 && Time.realtimeSinceStartup < until) { PinHeld(); yield return null; }
+            _pins.Clear();
             ShownAt = Time.realtimeSinceStartup - _start;
             PlanetSphere.ReleaseMask();
             Debug.Log("[VolumetricAsteroids] planet ground ready " + ShownAt.ToString("F1") + " s after scene start");
+        }
+
+        // Craft held packed in or by a dug hole, pinned to the spot they were loaded at (lat, lon, alt).
+        private readonly Dictionary<Vessel, Vector3d> _pins = new Dictionary<Vessel, Vector3d>();
+        private float _pinLog;
+
+        /// <summary>
+        /// While the scene is held a packed craft that is not LANDED rides its orbit. One saved resting in a dug hole (FLYING to
+        /// stock, which measures from the 2D ground) would fall through the ground and be killed before the colliders exist. Keep
+        /// a slow craft in or by a dug hole at its loaded spot, LANDED, until it unpacks. Fast craft (real falls) are left alone.
+        /// </summary>
+        private void PinHeld()
+        {
+            if (Body == null || Field == null || Field.Edits.IsEmpty || Collision == null) return;
+            bool log = Time.realtimeSinceStartup >= _pinLog;
+            if (log) _pinLog = Time.realtimeSinceStartup + 1;
+            for (int i = 0; i < FlightGlobals.VesselsLoaded.Count; i++)
+            {
+                Vessel v = FlightGlobals.VesselsLoaded[i];
+                if (v == null || v.mainBody != Body) continue;
+                if (!v.packed) { if (_pins.Remove(v)) Debug.Log("[VolumetricAsteroids] " + v.vesselName + " unpacked at altitude " + v.altitude.ToString("F2")); continue; }
+                if (!_pins.TryGetValue(v, out Vector3d at))
+                {
+                    if (v.Splashed || (!v.Landed && v.srfSpeed > 1.0) || !PlanetQueries.InDugAir(this, v.vesselTransform.position)) continue;
+                    at = new Vector3d(v.latitude, v.longitude, v.altitude);
+                    _pins[v] = at;
+                    Debug.Log("[VolumetricAsteroids] " + v.vesselName + " held packed in a dug hole (" + v.situation + ", srf speed " + v.srfSpeed.ToString("F2") + ", altitude " + v.altitude.ToString("F1") + "): pinned there, LANDED");
+                }
+                if (!v.Landed) { v.Landed = true; v.situation = Vessel.Situations.LANDED; }
+                v.latitude = at.x; v.longitude = at.y; v.altitude = at.z;
+                // its orbit too: stock puts an unpacking craft where its orbit says, so make that the spot, at rest on the ground
+                Vector3d w = Body.GetWorldSurfacePosition(at.x, at.y, at.z);
+                v.SetPosition(w);
+                if (v.orbitDriver != null && v.orbitDriver.orbit != null)
+                    v.orbitDriver.orbit.UpdateFromStateVectors((w - Body.position).xzy, Body.getRFrmVel(w).xzy, Body, Planetarium.GetUniversalTime());
+                if (log) Debug.Log("[VolumetricAsteroids] held " + v.vesselName + ": altitude " + Body.GetAltitude(v.vesselTransform.position).ToString("F2") + " (pinned " + at.z.ToString("F2") + ")");
+            }
         }
 
         private void OnBody(GameEvents.FromToAction<CelestialBody, CelestialBody> a) => Build(a.to);

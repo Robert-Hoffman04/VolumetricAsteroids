@@ -206,20 +206,52 @@ namespace VolumetricAsteroids
                 // Packed craft too: PlanetTerrain holds vessels packed until the ground is built (minutes on a recipe body), and stock
                 // kills a packed craft below the 2D ground. Landed/splashed too: underground (a recipe cave, or water in a subsurface
                 // ocean) the 2D ground stock compares against is the rock overhead. The field exists before the colliders are ready.
-                Double3 p = t.Collision.Local(__instance.vesselTransform.position);
-                double l = p.Length;
-                if (!(l > 0)) return true;
-                Double3 u = p * (1.0 / l);
                 // Open air in our volumetric field (inside a dug shaft, cave, or tunnel, including touching its floor): never a "crashed through terrain" kill
-                if (t.Field.Evaluate(p) <= 0 || t.Field.Evaluate(p + u * 1.5) <= 0) return false;
-                // Down a dug hole the craft's origin can sit a little into the floor (it unpacks onto the saved spot before its
-                // colliders settle): any dug air in the column up to the 2D ground means it is in its hole, not through the ground.
-                if (t.Heights != null && !t.Field.Edits.IsEmpty)
-                {
-                    double top = Math.Min(t.Heights.Height(u), l + 30);
-                    for (double d = l - 1; d <= top; d += 0.5) if (t.Field.Evaluate(u * d) <= 0) return false;
-                }
+                if (InDugAir(t, __instance.vesselTransform.position)) return false;
+                if (__instance.altitude < __instance.terrainAltitude && Logged.Add(__instance.id))
+                    Debug.Log("[VolumetricAsteroids] " + __instance.vesselName + " below the ground and not in dug air: stock may kill it (packed " + __instance.packed + ", " + __instance.situation
+                        + ", altitude " + __instance.altitude.ToString("F1") + ", terrain " + __instance.terrainAltitude.ToString("F1") + ", srf speed " + __instance.srfSpeed.ToString("F2") + ")");
                 return true;
+            }
+            private static readonly HashSet<Guid> Logged = new HashSet<Guid>();
+        }
+
+        /// <summary>True if <paramref name="world"/> is in open dug air, or down a dug column: the craft's origin can sit a little
+        /// into its hole's floor, so any dug air in the column above it, up to the 2D ground (at most 30 m), counts.</summary>
+        public static bool InDugAir(PlanetTerrain t, Vector3 world)
+        {
+            if (t == null || t.Field == null || t.Collision == null) return false;
+            Double3 p = t.Collision.Local(world);
+            double l = p.Length;
+            if (!(l > 0)) return false;
+            Double3 u = p * (1.0 / l);
+            if (t.Field.Evaluate(p) <= 0 || t.Field.Evaluate(p + u * 1.5) <= 0) return true;
+            if (t.Heights == null || t.Field.Edits.IsEmpty) return false;
+            double top = Math.Min(t.Heights.Height(u), l + 30);
+            for (double d = l - 1; d <= top; d += 0.5) if (t.Field.Evaluate(u * d) <= 0) return true;
+            return false;
+        }
+
+        /// <summary>
+        /// A craft resting on a dug floor below the 2D ground can be FLYING or SUB_ORBITAL to stock (it measures from that ground). Saved so it
+        /// comes back on rails and falls along its orbit through the ground while the scene is held. Save a slow craft that touches
+        /// the ground in a dug column LANDED, at its spot.
+        /// </summary>
+        [HarmonyPatch(typeof(ProtoVessel), MethodType.Constructor, new[] { typeof(Vessel), typeof(bool) })]
+        public static class DugLandedSavePatch
+        {
+            public static void Postfix(ProtoVessel __instance, Vessel VesselRef)
+            {
+                Vessel v = VesselRef;
+                if (v == null || !v.loaded || v.packed || v.LandedOrSplashed || (__instance.situation != Vessel.Situations.FLYING && __instance.situation != Vessel.Situations.SUB_ORBITAL) || v.srfSpeed > 0.5) return;
+                PlanetTerrain t = PlanetTerrain.Instance;
+                if (t == null || t.Body != v.mainBody || t.Field == null || t.Field.Edits.IsEmpty) return;
+                bool touching = false;
+                for (int j = 0; j < v.parts.Count; j++) if (v.parts[j].GroundContact) { touching = true; break; }
+                if (!touching || !InDugAir(t, v.vesselTransform.position)) return;
+                __instance.situation = Vessel.Situations.LANDED;
+                __instance.landed = true;
+                Debug.Log("[VolumetricAsteroids] " + v.vesselName + " rests in a dug hole (srf speed " + v.srfSpeed.ToString("F2") + ", altitude " + v.altitude.ToString("F1") + "): saved LANDED");
             }
         }
 
