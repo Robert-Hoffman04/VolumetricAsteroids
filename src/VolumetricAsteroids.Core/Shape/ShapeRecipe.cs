@@ -134,6 +134,38 @@ namespace VolumetricAsteroids.Core
 
         public void Evaluate(SampleBlock block) => Run(_ops, block);
 
+        /// <summary>Whether this shape is 'start' (one operation) followed by more operations, all evaluated in order, so that
+        /// <see cref="Evaluate(SampleBlock, Shape, double[])"/> can give both from one evaluation of 'start' (a planet's ground and
+        /// ground-with-caves).</summary>
+        public bool StartsWith(Shape start) => start != null && start._ops.Length == 1 && _ops.Length > 0 && ReferenceEquals(_ops[0], start._ops[0]) && Start(_ops) == 0;
+
+        /// <summary>As <see cref="Evaluate(SampleBlock)"/>, also writing to 'start' the values of 'start' (see <see cref="StartsWith"/>)
+        /// at the same positions: the very values its own evaluation gives, as operations read only their position.</summary>
+        public void Evaluate(SampleBlock block, Shape start, double[] values)
+        {
+            if (!StartsWith(start)) throw new ArgumentException("the shape doesn't start with that one");
+            _ops[0].Apply(block);
+            Array.Copy(block.D, values, block.Count);
+            for (int i = 1; i < _ops.Length; i++) _ops[i].Apply(block);
+        }
+
+        /// <summary>Whether this shape is 'start' followed only by unblended subtractions (tunnels, voids, caves): then its value is
+        /// exactly the least of the start's and <see cref="EvaluateCuts"/>'s.</summary>
+        public bool CutsOnly(Shape start)
+        {
+            if (!StartsWith(start)) return false;
+            for (int i = 1; i < _ops.Length; i++)
+                if (!(_ops[i] is SourceOperation s) || s.Mode != CombineMode.Subtract || s.BlendWidth != 0) return false;
+            return true;
+        }
+
+        /// <summary>The operations after the first alone, on solid rock (see <see cref="CutsOnly"/>): the least of the cuts.</summary>
+        public void EvaluateCuts(SampleBlock block)
+        {
+            for (int i = 0; i < block.Count; i++) block.D[i] = double.PositiveInfinity;
+            for (int i = 1; i < _ops.Length; i++) _ops[i].Apply(block);
+        }
+
         internal static void Run(DensityOperation[] ops, SampleBlock block)
         {
             for (int i = Start(ops); i < ops.Length; i++) ops[i].Apply(block);

@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using VolumetricAsteroids;
@@ -11,7 +12,7 @@ namespace VolumetricAsteroidsDev
     /// Planet recipe volume stage in game: needs the test-only Mun recipe (pqs + tunnels) in the dev GameData. Lands a drill probe
     /// in daylight, then adds at its site a sloping tunnel with an open mouth just east of the craft and a rock arch over a trench to
     /// the north (off-centre subtracted spheres), reloads, pushes the craft through the mouth into the tunnel, checks it rests on the
-    /// cave floor under rock, digs there. Shots: volasteroids-cave-mouth/-arch/-inside/-inside2.png. Word: planetcave.
+    /// cave floor under rock, digs there. Shots: volasteroids-cave-mouth/-arch/-inside/-inside-dug.png. Word: planetcave.
     /// </summary>
     public class PlanetCaveTest : PlanetShapeTest
     {
@@ -104,6 +105,35 @@ namespace VolumetricAsteroidsDev
                 yield return new WaitForFixedUpdate();
             }
             Trace("cave: pushed, CoM " + S(Math.Round(under, 1)) + " m below the height-stage ground, " + S(Math.Round(Double3.Dot(t.Collision.Local(v.CoM) - o, east), 1)) + " m east of the site");
+            // the push tumbles the round probe (it rolled on its rim down the sloping floor, drill pointing at the wall: run M6 shot).
+            // Stand it back up on the floor, drill down, as a player would land or right a rover, then let the floor hold it.
+            {
+                Vector3 u0 = (Vector3)(v.CoM - k.position).normalized;
+                v.SetRotation(Quaternion.FromToRotation(v.rootPart.transform.up, u0) * v.rootPart.transform.rotation);
+                yield return new WaitForFixedUpdate();
+                if (Physics.Raycast(v.CoM + u0 * 3, -u0, out RaycastHit fh, 40, 1 << 15))
+                {
+                    float low = float.MaxValue;
+                    foreach (Part p in v.parts) foreach (Collider col in p.GetComponentsInChildren<Collider>())
+                        if (col.enabled && !col.isTrigger)
+                        {
+                            // bounding-box corners: ClosestPoint is unreliable on mesh colliders; this errs high, so the craft drops a little
+                            Bounds bb = col.bounds;
+                            for (int c = 0; c < 8; c++)
+                            {
+                                Vector3 q = bb.center + Vector3.Scale(bb.extents, new Vector3((c & 1) == 0 ? -1 : 1, (c & 2) == 0 ? -1 : 1, (c & 4) == 0 ? -1 : 1));
+                                low = Mathf.Min(low, Vector3.Dot(q - fh.point, u0));
+                            }
+                        }
+                    if (low < float.MaxValue) v.SetPosition(v.transform.position + u0 * (0.3f - low));
+                }
+                for (int i = 0; i < 25; i++)
+                {
+                    foreach (Part p in v.parts) if (p.rb != null) { p.rb.velocity = Vector3.zero; p.rb.angularVelocity = Vector3.zero; }
+                    yield return new WaitForFixedUpdate();
+                }
+                Trace("cave: righted the craft on the floor");
+            }
             // the tunnel floor slopes: wait (bounded) until the craft has actually stopped, not a fixed time
             end = Time.realtimeSinceStartup + 30;
             float still = 0;
@@ -131,12 +161,46 @@ namespace VolumetricAsteroidsDev
             var drill = head.FindModuleImplementing<ModuleAsteroidDigger>();
             CheatOptions.InfiniteElectricity = true;
             drill.StartCutting();
-            end = Time.realtimeSinceStartup + 20;
-            while (Time.realtimeSinceStartup < end && drill.Digs < 20) yield return null;
+            end = Time.realtimeSinceStartup + 35;
+            while (Time.realtimeSinceStartup < end && drill.Digs < 50) yield return null;
             drill.StopCutting();
-            yield return new WaitForSecondsRealtime(3);
+            // the surface takes queued digs into the field on its own worker: wait (bounded) for them to land
+            end = Time.realtimeSinceStartup + 15;
+            while (Time.realtimeSinceStartup < end && (t.Field.Edits.IsEmpty || t.Surface.Busy)) yield return null;
+            Trace("cave: drill status '" + drill.status + "', cuts " + drill.Digs + ", ground digs " + PlanetDigs.Digs + ", surface digs " + t.Surface.Digs + ", busy " + t.Surface.Busy + ", edits empty " + t.Field.Edits.IsEmpty + ", same terrain " + (t == PlanetTerrain.Instance));
             Check(drill.Digs > 5 && !t.Field.Edits.IsEmpty, "cave: the drill dug the cave floor (" + drill.Digs + " cuts)");
             Check(!InRock(t, v), "cave: still not in rock after the dig");
+            {
+                // the dug spot from above the floor, in the tunnel's open air: the craft sat on it, so its parts are hidden for the
+                // shot. FlightCamera's orbit frame turns over in the tunnel, so the camera is placed by hand (FlightCamera paused),
+                // a few metres up and back along the tunnel, looking down at the floor under the drill head.
+                Vector3 up2 = (Vector3)(v.CoM - k.position).normalized;
+                bool roof2 = Physics.Raycast(v.CoM, up2, out RaycastHit rh, 60, 1 << 15);
+                Vector3 hp = head.transform.position;
+                Vector3 spot = Physics.Raycast(hp + up2 * 0.5f, -up2, out RaycastHit sh, 10, 1 << 15) ? sh.point : hp - up2;
+                float lift = Mathf.Clamp((roof2 ? Vector3.Dot(rh.point - spot, up2) : 8) - 1.5f, 2, 3);
+                Vector3 back = Vector3.ProjectOnPlane(-wEast, up2).normalized;
+                Vector3 side = Vector3.Cross(up2, back).normalized;
+                Vector3 eye = spot + up2 * lift + back * 7f; // a low view that takes in the whole hole and its rim
+                bool clear = !Physics.Linecast(eye, spot + up2 * 0.3f, 1 << 15);
+                // a low light from the side: the near wall of the hole in shadow, the far wall lit
+                lightGo.transform.position = spot + up2 * 1.2f + side * 6f - back * 2f;
+                light.intensity = 5; light.range = 25; light.shadows = LightShadows.Hard;
+                var hidden = new List<Renderer>();
+                foreach (Part p in v.parts) foreach (Renderer r in p.GetComponentsInChildren<Renderer>()) if (r.enabled) { r.enabled = false; hidden.Add(r); }
+                FlightCamera fc = FlightCamera.fetch;
+                fc.enabled = false;
+                fc.transform.position = eye;
+                fc.transform.rotation = Quaternion.LookRotation(spot - eye, up2);
+                Trace("cave: dug-spot shot, roof " + (roof2 ? S(Math.Round(rh.distance, 2)) : "none") + " m above the craft, camera " + S(Math.Round(lift, 2)) + " m above the floor, line of sight clear " + clear);
+                GameEvents.onHideUI.Fire();
+                yield return new WaitForSecondsRealtime(2);
+                ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-cave-inside-dug.png");
+                yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
+                GameEvents.onShowUI.Fire();
+                fc.enabled = true;
+                foreach (Renderer r in hidden) if (r != null) r.enabled = true;
+            }
             UnityEngine.Object.Destroy(lightGo);
             PlanetRecipes.Reload();
         }

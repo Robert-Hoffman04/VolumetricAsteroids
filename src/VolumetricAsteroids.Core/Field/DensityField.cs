@@ -426,7 +426,16 @@ namespace VolumetricAsteroids.Core
         public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result, RadialGrid grid)
         {
             scratch.SetGrid(ox, oy, oz, n, VoxelSize * (1 << level));
+            double[] undug = null;
             if (grid != null && Height != null) grid.Densities(Height, GridStep(level), scratch);
+            else if (edits && Volume != null && Undug != null && Shape.StartsWith(Undug))
+            {
+                // the ground comes out of the same evaluation, for the samples in chunks the volume stage lowers (CaveSample):
+                // one ground evaluation per sample instead of two, the second a one-point block per sample
+                undug = _undugMany.Value;
+                if (undug.Length < n * n * n) _undugMany.Value = undug = new double[n * n * n];
+                Shape.Evaluate(scratch, Undug, undug);
+            }
             else Shape.Evaluate(scratch);
             EditTree tree = _edits;
             EditNode last = null;
@@ -455,12 +464,13 @@ namespace VolumetricAsteroids.Core
                             ChunkCoord c = ChunkCoord.FromCell(sx, sy, sz);
                             if (!found || !c.Equals(at)) { last = tree.Find(0, c); at = c; found = true; cave = last == null && VolumeChunk(c); }
                             if (last != null) d = WithEdits(d, last.At(sx & 15, sy & 15, sz & 15));
-                            else if (cave) d = CaveSample(d, sx * VoxelSize, sy * VoxelSize, sz * VoxelSize); // as a dug chunk's
+                            else if (cave) d = CaveSample(d, sx * VoxelSize, sy * VoxelSize, sz * VoxelSize, undug != null ? undug[p] : double.NaN); // as a dug chunk's
                         }
                         result[p] = d;
                     }
         }
 
+        private readonly ThreadLocal<double[]> _undugMany = new ThreadLocal<double[]>(() => new double[0]);
         private readonly ThreadLocal<byte[]> _plain = new ThreadLocal<byte[]>(() => new byte[0]);
 
         // Marks the samples of a box of a level's n^3 grid (corner x, y, z, side m) whose chunks the volume stage can't lower, by one
@@ -571,8 +581,41 @@ namespace VolumetricAsteroids.Core
                 {
                     var a = new SampleBlock();
                     a.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize);
-                    Shape.Evaluate(a);
+                    if (Undug != null && Shape.CutsOnly(Undug))
                     {
+                        // the shape is the least of the ground and the cuts, so a sample is lowered only where the cuts round under
+                        // saturation and under the ground: the ground is asked only there (most chunks beside a tunnel: nowhere)
+                        Shape.EvaluateCuts(a);
+                        int m = 0;
+                        int[] at = new int[a.Count];
+                        for (int i = 0; i < a.Count; i++) if (Quantise(a.D[i], VoxelSize) < 127) at[m++] = i;
+                        // in batches, deepest cut first: inside a tunnel the first batch decides it
+                        if (m > 0)
+                        {
+                            double[] depth = new double[m];
+                            for (int k = 0; k < m; k++) depth[k] = a.D[at[k]];
+                            Array.Sort(depth, at, 0, m);
+                            var g = new SampleBlock();
+                            for (int from = 0; from < m && !dug; from += 64)
+                            {
+                                int count = Math.Min(64, m - from);
+                                g.SetPoints(count, a.Center, a.Radius);
+                                for (int k = 0; k < count; k++) { int i = at[from + k]; g.X[k] = a.X[i]; g.Y[k] = a.Y[i]; g.Z[k] = a.Z[i]; }
+                                Undug.Evaluate(g);
+                                for (int k = 0; k < count && !dug; k++) dug = Quantise(a.D[at[from + k]], VoxelSize) < Quantise(g.D[k], VoxelSize);
+                            }
+                        }
+                    }
+                    else if (Undug != null && Shape.StartsWith(Undug))
+                    {
+                        // both from one ground evaluation (exactly the values of two)
+                        var g = new double[a.Count];
+                        Shape.Evaluate(a, Undug, g);
+                        for (int i = 0; i < a.Count && !dug; i++) dug = Quantise(a.D[i], VoxelSize) < Quantise(g[i], VoxelSize);
+                    }
+                    else
+                    {
+                        Shape.Evaluate(a);
                         var b = new SampleBlock();
                         b.SetGrid(c.X * 16, c.Y * 16, c.Z * 16, 16, VoxelSize);
                         (Undug ?? Shape).Evaluate(b);
@@ -588,15 +631,19 @@ namespace VolumetricAsteroids.Core
         private readonly ThreadLocal<SampleBlock> _undugOne = new ThreadLocal<SampleBlock>(() => new SampleBlock());
 
         /// <summary>A sample in a chunk the volume stage lowers: the ground with the volume stage's rounded value as its dug value.</summary>
-        private double CaveSample(double shape, double x, double y, double z)
+        private double CaveSample(double shape, double x, double y, double z, double undug = double.NaN)
         {
             int q = Quantise(shape, VoxelSize);
             if (Undug == null) return WithEdits(shape, (sbyte)q);
-            SampleBlock b = _undugOne.Value;
-            b.SetGrid(0, 0, 0, 1, 1); b.X[0] = x; b.Y[0] = y; b.Z[0] = z;
-            Undug.Evaluate(b);
-            int g = Quantise(b.D[0], VoxelSize);
-            return WithEdits(b.D[0], q < g ? (sbyte)q : (sbyte)127); // a dig stores only the samples it lowers
+            if (double.IsNaN(undug))
+            {
+                SampleBlock b = _undugOne.Value;
+                b.SetGrid(0, 0, 0, 1, 1); b.X[0] = x; b.Y[0] = y; b.Z[0] = z;
+                Undug.Evaluate(b);
+                undug = b.D[0];
+            }
+            int g = Quantise(undug, VoxelSize);
+            return WithEdits(undug, q < g ? (sbyte)q : (sbyte)127); // a dig stores only the samples it lowers
         }
 
         private double WithEdits(double d, sbyte low)

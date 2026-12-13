@@ -136,7 +136,7 @@ namespace VolumetricAsteroids
             Vector3 cam = eye != null ? transform.InverseTransformPoint(eye.transform.position) : Vector3.zero;
             double inRock = eye != null ? _surface.Field.Evaluate(new Double3(cam.x, cam.y, cam.z)) : double.NaN;
             lines.Add("surface: full detail " + _full + ", extent " + _extent.ToString("F1") + " m, voxel " + _surface.Field.VoxelSize + ", shown keys " + _shown.Count
-                + ", pieces " + Pieces + ", busy " + Busy + ", swaps " + Swaps + ", pool " + _pool.Count + ", enabled " + enabled
+                + ", pieces " + Pieces + ", busy " + Busy + ", swaps " + Swaps + ", digs jumped " + DigsJumped + ", pool " + _pool.Count + ", enabled " + enabled
                 + "; transform scale " + transform.lossyScale.ToString("F3") + ", layer " + gameObject.layer
                 + "; camera " + (eye != null ? eye.name + " at " + cam.magnitude.ToString("F1") + " m from the centre, rock field there " + inRock.ToString("F2")
                     + (inRock > 0 ? " (INSIDE ROCK)" : " (open)") + ", near " + eye.nearClipPlane + ", far " + eye.farClipPlane + ", culling mask has layer " + ((eye.cullingMask >> gameObject.layer & 1) == 1) : "none"));
@@ -496,6 +496,9 @@ namespace VolumetricAsteroids
 
         private void Step()
         {
+            // A dig waits for no view rebuild: a new viewpoint (a craft moved into a cave) can take a minute to mesh, and a
+            // drill's cuts would sit unseen behind it. A request without digs changed nothing in the field, so drop it.
+            if (_request != null && _digs.Count > 0 && Ready && !HoldSwap) Abandon(_request);
             if (_request == null)
             {
                 Double3[] eyes = Eyes();
@@ -511,6 +514,18 @@ namespace VolumetricAsteroids
             SwapPending = r.Taken == r.Missing && (r.Batch == null || r.Batch.Ready);
             if (SwapPending && !HoldSwap) using (MainClock.Use("surface swap", true)) Swap(r);
         }
+
+        private void Abandon(Request r)
+        {
+            if (r.Digs.Length > 0 || r.Swapping || r.Coarse || r.Batch != null) return;
+            lock (r) r.Cancelled = true;
+            foreach (Piece p in r.New.Values) if (p != null) Destroy(p.Mesh);
+            _request = null; SwapPending = false;
+            DigsJumped++;
+        }
+
+        /// <summary>View rebuilds dropped so that queued digs could start.</summary>
+        public int DigsJumped { get; private set; }
 
         /// <summary>Where detail is wanted, in world space, instead of the flight camera and craft (a copy of the rock shown on a
         /// part with no vessel, see <see cref="ModuleVolumetricAsteroid.ShowOn"/>).</summary>
@@ -575,8 +590,15 @@ namespace VolumetricAsteroids
         /// <summary>The finest level ever built (a flat ocean needs no small cells: a 64 m chord of a planet sags under a millimetre).</summary>
         public int MinFloor;
 
+        // The viewpoints the shown set was selected for (null: none yet, or the coarse first set).
+        private Double3[] _shownEyes;
+
         private void Begin(Double3[] eyes)
         {
+            // A dig re-meshes only what it changed and swaps those pieces onto the shown set: selected for the shown set's
+            // viewpoints, the wanted set is the shown one, so nothing else is missing (a view rebuild it jumped, see Step, would
+            // otherwise be redone whole first). The view catches up after it, as the eyes then count as moved.
+            if (_digs.Count > 0 && Ready && !Coarse && _shownEyes != null) eyes = _shownEyes;
             bool coarse = !Ready && FirstFloor > MinFloor;
             int floor = MinFloor, coarseFloor = coarse ? FirstFloor : -1;
             double radius = FirstRadius;
@@ -841,6 +863,7 @@ namespace VolumetricAsteroids
             Pieces = pieces; Triangles = triangles; if (changed) Swaps++;
             if (first) { Ready = true; First?.Invoke(); }
             Coarse = r.Coarse;
+            _shownEyes = r.Coarse ? null : r.Eyes;
             if (r.Coarse) _eyes = null; // the full detail next
             else if (DetailAt < 0) DetailAt = Time.realtimeSinceStartup;
             if (changed && _part != null)

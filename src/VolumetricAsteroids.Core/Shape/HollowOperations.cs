@@ -27,17 +27,57 @@ namespace VolumetricAsteroids.Core
         }
     }
 
-    /// <summary>Many spheres or capsules as one source: the distance to the nearest. Those that can't be it are left out per block.</summary>
+    /// <summary>Many spheres or capsules as one source: the distance to the nearest. A bounding-box tree of the capsules lets a point
+    /// or block visit only those that can be the nearest; the values are exactly those of visiting all of them.</summary>
     public abstract class CapsulesOperation : SourceOperation
     {
         protected struct Capsule { public Double3 A, Ab; public double R; }
         private Capsule[] _all = new Capsule[0];
+        // tree nodes: box of the segments (radii left out), largest radius, and either two children or a run of _order
+        private struct Node { public Double3 Lo, Hi; public double R; public int Left, Right, From, To; }
+        private Node[] _nodes = new Node[0];
+        private int[] _order = new int[0];
+        private const int Leaf = 4;
         [ThreadStatic] private static int[] _near;
-        [ThreadStatic] private static double[] _values;
+        [ThreadStatic] private static int[] _stack;
 
         protected CapsulesOperation(OperationArgs args) : base(args, CombineMode.Subtract) { }
 
-        protected void Set(Capsule[] all) { _all = all; }
+        protected void Set(Capsule[] all)
+        {
+            _all = all;
+            _order = new int[all.Length];
+            for (int i = 0; i < all.Length; i++) _order[i] = i;
+            var nodes = new System.Collections.Generic.List<Node>();
+            if (all.Length > 0) Build(nodes, 0, all.Length);
+            _nodes = nodes.ToArray();
+        }
+
+        private int Build(System.Collections.Generic.List<Node> nodes, int from, int to)
+        {
+            var n = new Node { Lo = new Double3(double.MaxValue, double.MaxValue, double.MaxValue), Hi = new Double3(double.MinValue, double.MinValue, double.MinValue), Left = -1, Right = -1, From = from, To = to };
+            for (int k = from; k < to; k++)
+            {
+                Capsule c = _all[_order[k]];
+                Double3 b = c.A + c.Ab;
+                n.Lo = new Double3(Math.Min(n.Lo.X, Math.Min(c.A.X, b.X)), Math.Min(n.Lo.Y, Math.Min(c.A.Y, b.Y)), Math.Min(n.Lo.Z, Math.Min(c.A.Z, b.Z)));
+                n.Hi = new Double3(Math.Max(n.Hi.X, Math.Max(c.A.X, b.X)), Math.Max(n.Hi.Y, Math.Max(c.A.Y, b.Y)), Math.Max(n.Hi.Z, Math.Max(c.A.Z, b.Z)));
+                n.R = Math.Max(n.R, c.R);
+            }
+            int at = nodes.Count;
+            nodes.Add(n);
+            if (to - from <= Leaf) return at;
+            // split at the median of the segments' midpoints along the box's longest side
+            Double3 size = n.Hi - n.Lo;
+            int axis = size.X >= size.Y && size.X >= size.Z ? 0 : size.Y >= size.Z ? 1 : 2;
+            double Mid(int i) { Capsule c = _all[i]; Double3 m = c.A + c.Ab * 0.5; return axis == 0 ? m.X : axis == 1 ? m.Y : m.Z; }
+            Array.Sort(_order, from, to - from, System.Collections.Generic.Comparer<int>.Create((x, y) => { int r = Mid(x).CompareTo(Mid(y)); return r != 0 ? r : x.CompareTo(y); }));
+            int half = (from + to) / 2;
+            n.Left = Build(nodes, from, half);
+            n.Right = Build(nodes, half, to);
+            nodes[at] = n;
+            return at;
+        }
 
         private static double Distance(in Capsule c, Double3 p)
         {
@@ -51,25 +91,64 @@ namespace VolumetricAsteroids.Core
             return c.R - ap.Length;
         }
 
+        // The most any capsule of a node can give at p, with slack for rounding in Distance (it never prunes one that matters).
+        private static double Most(in Node n, Double3 p)
+        {
+            double dx = Math.Max(0, Math.Max(n.Lo.X - p.X, p.X - n.Hi.X)), dy = Math.Max(0, Math.Max(n.Lo.Y - p.Y, p.Y - n.Hi.Y)), dz = Math.Max(0, Math.Max(n.Lo.Z - p.Z, p.Z - n.Hi.Z));
+            double d = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+            double scale = Math.Abs(p.X) + Math.Abs(p.Y) + Math.Abs(p.Z) + Math.Abs(n.Lo.X) + Math.Abs(n.Lo.Y) + Math.Abs(n.Lo.Z) + Math.Abs(n.Hi.X) + Math.Abs(n.Hi.Y) + Math.Abs(n.Hi.Z) + n.R + 1;
+            return n.R - d + scale * 1e-9;
+        }
+
         public override bool CanBeFirst => _all.Length > 0 && base.CanBeFirst;
 
         protected override double Evaluate(Double3 p)
         {
             double best = Empty;
-            for (int i = 0; i < _all.Length; i++) best = Math.Max(best, Distance(_all[i], p));
+            if (_nodes.Length == 0) return best;
+            if (_stack == null) _stack = new int[128];
+            int[] stack = _stack;
+            int top = 0;
+            stack[top++] = 0;
+            while (top > 0)
+            {
+                Node n = _nodes[stack[--top]];
+                if (Most(n, p) < best) continue;
+                if (n.Left < 0) { for (int k = n.From; k < n.To; k++) best = Math.Max(best, Distance(_all[_order[k]], p)); continue; }
+                // nearer child last, so it is visited first
+                Node l = _nodes[n.Left], r = _nodes[n.Right];
+                if (Most(l, p) >= Most(r, p)) { stack[top++] = n.Right; stack[top++] = n.Left; }
+                else { stack[top++] = n.Left; stack[top++] = n.Right; }
+            }
             return best;
+        }
+
+        // the capsules whose value at p is at least 'least', in index order
+        private int Near(Double3 p, double least, int[] near)
+        {
+            int count = 0, top = 0;
+            if (_nodes.Length == 0) return 0;
+            int[] stack = _stack;
+            stack[top++] = 0;
+            while (top > 0)
+            {
+                Node n = _nodes[stack[--top]];
+                if (Most(n, p) < least) continue;
+                if (n.Left < 0) { for (int k = n.From; k < n.To; k++) if (Distance(_all[_order[k]], p) >= least) near[count++] = _order[k]; continue; }
+                stack[top++] = n.Left; stack[top++] = n.Right;
+            }
+            Array.Sort(near, 0, count);
+            return count;
         }
 
         protected override void EvaluateBlock(SampleBlock b, Double3 center, double radius, double[] result)
         {
-            if (_near == null || _near.Length < _all.Length) { _near = new int[_all.Length]; _values = new double[_all.Length]; }
+            if (_near == null || _near.Length < _all.Length) _near = new int[_all.Length];
+            if (_stack == null) _stack = new int[128];
             int[] near = _near;
-            double[] values = _values;
-            double best = Empty;
-            for (int i = 0; i < _all.Length; i++) best = Math.Max(best, values[i] = Distance(_all[i], center));
-            int n = 0;
+            double best = Evaluate(center);
             double least = best - 2 * radius * 1.00001 - Math.Abs(best) * 1e-9;
-            for (int i = 0; i < _all.Length; i++) if (values[i] >= least) near[n++] = i;
+            int n = Near(center, least, near);
             for (int i = 0; i < b.Count; i++)
             {
                 Double3 p = ToLocal(new Double3(b.X[i], b.Y[i], b.Z[i]));

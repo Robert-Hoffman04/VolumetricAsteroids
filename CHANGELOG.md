@@ -6,6 +6,7 @@
 - Recipe oceans: an `OCEAN` block in a planet shape recipe sets a new sea level (body radius) and draws a flat ocean there, painted with another body's ocean material (e.g. a Kerbin ocean on the Mun); craft splash down and float on it.
 - `shell` operation: a hollow layer under the surface with a rough ceiling and floor (own seeds, ceiling kept under a crust) for subsurface oceans; works on planets and asteroids.
 - Fix: on a body whose recipe ocean moves sea level, the terrain altitude KSP reports now counts from sea level like every other altitude (craft placed on the ground no longer hang above it waiting for ground contact).
+- Cave digging works and shows fast: a drill's cuts in a recipe cave appear in seconds instead of waiting behind a view rebuild, and recipe caves build faster (cave shapes are looked up through a bounding tree and the ground is only sampled where the caves leave rock).
 
 ## 0.0.5-alpha (2026-12-10)
 

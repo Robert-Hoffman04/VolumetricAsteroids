@@ -29,6 +29,7 @@ namespace VolumetricAsteroids.Core
 
         protected Double3 ToLocal(Double3 p) => _place.ToLocal(p);
         protected double Blend => _blend;
+        internal double BlendWidth => _blend;
         protected double Scale => _scale;
 
         /// <summary>
