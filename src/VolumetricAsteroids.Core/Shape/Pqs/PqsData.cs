@@ -163,6 +163,12 @@ namespace VolumetricAsteroids.Core.Pqs
             if (maxY == Height) maxY = 0;
         }
 
+        internal PqsOpPlan Plan(PqsOpPlan op)
+        {
+            op.Map = _px; op.MapWidth = Width; op.MapHeight = Height; op.MapChannels = Channels; op.MapKopernicus = Mode == CoordMode.Kopernicus;
+            return op;
+        }
+
         /// <summary>MapSO.GetPixelFloat(double, double) (and GetPixelColor per channel: the same bilinear blend).</summary>
         public float Sample(double u, double v, int channel = 0)
         {

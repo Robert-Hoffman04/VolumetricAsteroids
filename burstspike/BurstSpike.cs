@@ -218,6 +218,48 @@ namespace VolumetricAsteroidsDev
                         + (det != 0 ? "the managed arithmetic-atan port " + Differ(portDet, outD) : "the shape's code " + Differ(managed, outD)));
                 }
             }
+            // terrain heights: every body's ported stack, Burst kernel against the managed mods
+            float wait = UnityEngine.Time.realtimeSinceStartup + 30;
+            while (Kernels.Pqs == null && UnityEngine.Time.realtimeSinceStartup < wait) yield return null;
+            IPqsKernelCompiler comp = Kernels.Pqs;
+            Check(comp != null, "the terrain height kernel is installed");
+            if (comp != null)
+                foreach (CelestialBody body in FlightGlobals.Bodies)
+                {
+                    if (body.pqsController == null) continue;
+                    string why;
+                    PqsStack st = VolumetricAsteroids.PlanetPort.Port(body.pqsController, out why);
+                    if (st == null) { Trace("NOTE " + body.bodyName + ": not ported (" + why + ")"); continue; }
+                    PqsStackPlan plan = st.Plan();
+                    if (plan == null) { Trace("NOTE " + body.bodyName + ": stays managed, mods " + string.Join(", ", st.HeightMods.Select(x => x.Name).ToArray())); continue; }
+                    IPqsHeightKernel k = comp.Compile(plan);
+                    const int Dirs = 100000;
+                    var rr = new System.Random(11);
+                    var dirs = new Double3[Dirs];
+                    // clusters of nearby directions, as a node's samples are
+                    for (int i = 0; i < Dirs; i += 100)
+                    {
+                        var c0 = new Double3(rr.NextDouble() * 2 - 1, rr.NextDouble() * 2 - 1, rr.NextDouble() * 2 - 1).Normalized;
+                        for (int j = 0; j < 100; j++) dirs[i + j] = (c0 + new Double3(rr.NextDouble() - 0.5, rr.NextDouble() - 0.5, rr.NextDouble() - 0.5) * 1e-3).Normalized * body.Radius;
+                    }
+                    var hm = new double[Dirs]; var hb = new double[Dirs];
+                    var w = Stopwatch.StartNew();
+                    for (int i = 0; i < Dirs; i++) hm[i] = st.RawHeight(dirs[i]);
+                    double ms = w.Elapsed.TotalMilliseconds;
+                    w.Restart();
+                    for (int i = 0; i < Dirs; i++) hb[i] = k.Height(dirs[i]);
+                    double bs = w.Elapsed.TotalMilliseconds;
+                    int bits = 0, far = 0, mm = 0; double most = 0;
+                    for (int i = 0; i < Dirs; i++)
+                    {
+                        if (BitConverter.DoubleToInt64Bits(hm[i]) != BitConverter.DoubleToInt64Bits(hb[i])) bits++;
+                        double dd = Math.Abs(hm[i] - hb[i]); most = Math.Max(most, dd); if (!(dd <= 1e-6)) far++; if (!(dd <= 1e-3)) mm++;
+                    }
+                    Trace("NOTE " + body.bodyName + ": managed " + (ms * 1000 / Dirs).ToString("F2") + " us, Burst " + (bs * 1000 / Dirs).ToString("F2") + " us per height ("
+                        + (ms / bs).ToString("F1") + "x); " + bits + " of " + Dirs + " differ in any bit, " + far + " by over 1e-6 m, most " + most.ToString("G3") + " m");
+                    Check(mm == 0, body.bodyName + ": Burst heights within 1 mm of managed (" + mm + " further)");
+                    yield return null;
+                }
             _done = true;
         }
 

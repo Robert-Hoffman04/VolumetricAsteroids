@@ -10,6 +10,8 @@ namespace VolumetricAsteroids.Core.Pqs
     {
         public abstract double Value(double x, double y, double z);
         public double Value(Double3 p) => Value(p.X, p.Y, p.Z);
+        /// <summary>This generator's constants for <see cref="Kernels.Pqs"/>, or null when it has none.</summary>
+        internal virtual PqsNoisePlan Plan() => null;
         /// <summary>Upper bound of how fast the value changes per unit distance.</summary>
         public abstract double Slope { get; }
         public abstract double Lowest { get; }
@@ -46,6 +48,7 @@ namespace VolumetricAsteroids.Core.Pqs
             _slope = max > 0 ? 4 * KernelSlope * s / max : 0;
         }
 
+        internal override PqsNoisePlan Plan() => new PqsNoisePlan { Kind = PqsNoiseKind.Simplex, Perm = _perm, Octaves = Octaves, Persistence = Persistence, Frequency = Frequency };
         public override double Slope => _slope;
         public override double Lowest => -ValueMax;
         public override double Highest => ValueMax;
@@ -250,6 +253,9 @@ namespace VolumetricAsteroids.Core.Pqs
         /// <summary>Most a single octave's value can be: 2.12 times the longest table vector times the cell diagonal.</summary>
         protected readonly double OctaveMax, OctaveSlope;
 
+        protected PqsNoisePlan GradientPlan(PqsNoiseKind kind) =>
+            new PqsNoisePlan { Kind = kind, Vectors = Vectors, Quality = Quality == PqsNoiseQuality.Low ? 0 : Quality == PqsNoiseQuality.Standard ? 1 : 2 };
+
         protected PqsGradientNoise(double[] vectors, PqsNoiseQuality quality)
         {
             if (vectors == null || vectors.Length < 1024) throw new ArgumentException("random vectors");
@@ -392,6 +398,12 @@ namespace VolumetricAsteroids.Core.Pqs
     {
         private readonly double _frequency, _lacunarity, _persistence; private readonly int _octaves, _seed;
         private readonly double _slope, _max;
+        internal override PqsNoisePlan Plan()
+        {
+            PqsNoisePlan p = GradientPlan(PqsNoiseKind.Perlin);
+            p.Frequency = _frequency; p.Lacunarity = _lacunarity; p.Persistence = _persistence; p.OctaveCount = _octaves; p.Seed = _seed;
+            return p;
+        }
         public PqsPerlin(double[] vectors, double frequency, double lacunarity, double persistence, int octaves, int seed, PqsNoiseQuality q) : base(vectors, q)
         {
             _frequency = frequency; _lacunarity = lacunarity; _persistence = persistence; _octaves = octaves; _seed = seed;
@@ -434,6 +446,12 @@ namespace VolumetricAsteroids.Core.Pqs
     {
         private readonly double _frequency, _lacunarity, _persistence; private readonly int _octaves, _seed;
         private readonly double _slope, _max;
+        internal override PqsNoisePlan Plan()
+        {
+            PqsNoisePlan p = GradientPlan(PqsNoiseKind.Billow);
+            p.Frequency = _frequency; p.Lacunarity = _lacunarity; p.Persistence = _persistence; p.OctaveCount = _octaves; p.Seed = _seed;
+            return p;
+        }
         public PqsBillow(double[] vectors, double frequency, double lacunarity, double persistence, int octaves, int seed, PqsNoiseQuality q) : base(vectors, q)
         {
             _frequency = frequency; _lacunarity = lacunarity; _persistence = persistence; _octaves = octaves; _seed = seed;
@@ -483,6 +501,12 @@ namespace VolumetricAsteroids.Core.Pqs
         private readonly double[] _weights;
         private readonly double _slope, _lo, _hi;
         /// <param name="weights">The live object's spectral weights (KSP computes them with Math.Pow).</param>
+        internal override PqsNoisePlan Plan()
+        {
+            PqsNoisePlan p = GradientPlan(PqsNoiseKind.Ridged);
+            p.Frequency = _frequency; p.Lacunarity = _lacunarity; p.OctaveCount = _octaves; p.Seed = _seed; p.Weights = _weights;
+            return p;
+        }
         public PqsRidged(double[] vectors, double frequency, double lacunarity, int octaves, int seed, PqsNoiseQuality q, double[] weights) : base(vectors, q)
         {
             _frequency = frequency; _lacunarity = lacunarity; _octaves = octaves; _seed = seed;

@@ -131,10 +131,16 @@ namespace VolumetricAsteroids.Core.Pqs
                 case 4: dir = new Double3(cu, cv, 1.0); break;
                 default: dir = new Double3(cu, cv, -1.0); break;
             }
-            Start(v, dir);
-            PqsMod[] mods = _heightOnly;
-            for (int i = 0; i < mods.Length; i++) mods[i].HeightOnly(v);
-            double h = v.Height;
+            double h;
+            IPqsHeightKernel fast = Fast();
+            if (fast != null) h = fast.Height(dir);
+            else
+            {
+                Start(v, dir);
+                PqsMod[] mods = _heightOnly;
+                for (int i = 0; i < mods.Length; i++) mods[i].HeightOnly(v);
+                h = v.Height;
+            }
             cache.Keys[slot] = key;
             cache.Vals[slot] = h;
             return h;
@@ -201,6 +207,8 @@ namespace VolumetricAsteroids.Core.Pqs
             PqsVertex v = Vertex();
             int n = StockGridCells;
             if (n > 0) return StockGridHeight(GetStockCache(n), v, d.X, d.Y, d.Z, n);
+            IPqsHeightKernel k = Fast();
+            if (k != null) return k.Height(d);
             Start(v, d);
             // mods that only paint (or keep what they found for painting) cannot change a later mod's height
             for (int i = 0; i < _heightOnly.Length; i++) _heightOnly[i].HeightOnly(v);
@@ -231,6 +239,17 @@ namespace VolumetricAsteroids.Core.Pqs
                 return;
             }
             PqsMod[] mods = _heightOnly;
+            IPqsHeightKernel fast = Fast();
+            if (fast != null)
+            {
+                for (int i = 0; i < b.Count; i++)
+                {
+                    double x = b.X[i], y = b.Y[i], z = b.Z[i];
+                    double s = fast.Height(new Double3(x, y, z)) - Math.Sqrt(x * x + y * y + z * z);
+                    if (s > b.D[i]) b.D[i] = s;
+                }
+                return;
+            }
             for (int i = 0; i < b.Count; i++)
             {
                 double x = b.X[i], y = b.Y[i], z = b.Z[i];
@@ -238,6 +257,36 @@ namespace VolumetricAsteroids.Core.Pqs
                 for (int k = 0; k < mods.Length; k++) mods[k].HeightOnly(v);
                 double s = v.Height - Math.Sqrt(x * x + y * y + z * z);
                 if (s > b.D[i]) b.D[i] = s;
+            }
+        }
+
+        /// <summary>The height pass as flat data (<see cref="PqsStackPlan"/>), or null when a height mod has none.</summary>
+        public PqsStackPlan Plan()
+        {
+            var ops = new PqsOpPlan[_heightOnly.Length];
+            for (int i = 0; i < ops.Length; i++) if ((ops[i] = _heightOnly[i].Plan()) == null) return null;
+            return new PqsStackPlan { Radius = Sphere.Radius, MapCoords = Sphere.MapCoords, Ops = ops };
+        }
+
+        private readonly object _fastLock = new object();
+        private IPqsHeightKernel _fast;
+        private IPqsKernelCompiler _fastFrom;
+
+        /// <summary>The installed kernel for this stack, compiled on first use once one is installed; null means managed.</summary>
+        public IPqsHeightKernel Fast()
+        {
+            IPqsKernelCompiler c = Kernels.Pqs;
+            if (c == null) return null;
+            if (ReferenceEquals(c, _fastFrom)) return _fast;
+            lock (_fastLock)
+            {
+                if (!ReferenceEquals(c, _fastFrom))
+                {
+                    PqsStackPlan plan = Plan();
+                    _fast = plan != null ? c.Compile(plan) : null;
+                    _fastFrom = c;
+                }
+                return _fast;
             }
         }
 

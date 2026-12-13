@@ -14,6 +14,7 @@ namespace VolumetricAsteroids.Core
     public static class Kernels
     {
         public static IShellKernel Shell;
+        public static Pqs.IPqsKernelCompiler Pqs;
         /// <summary>Fewest samples worth a call (pinning and the call cost more than one managed sample).</summary>
         public const int MinBlock = 16;
     }

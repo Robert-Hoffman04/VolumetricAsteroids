@@ -61,6 +61,8 @@ namespace VolumetricAsteroids.Core.Pqs
         /// <summary>As <see cref="Height"/> when only the height is wanted (no colour pass follows): may skip what is kept for it.</summary>
         public virtual void HeightOnly(PqsVertex v) => Height(v);
         public virtual void Paint(PqsVertex v) { }
+        /// <summary>This mod as flat data for <see cref="Kernels.Pqs"/> (its height pass), or null when it has none.</summary>
+        internal virtual PqsOpPlan Plan() => null;
         /// <summary>Heights after this mod over a cone, given heights before it there.</summary>
         public virtual Interval Bound(PqsCone c, Interval h) => h;
 
@@ -97,6 +99,11 @@ namespace VolumetricAsteroids.Core.Pqs
         private readonly PqsSimplex _s; private readonly double _deformity; private readonly bool _absolute;
         public PqsSimplexHeight(PqsSimplex s, double deformity, bool absolute) { _s = s; _deformity = deformity; _absolute = absolute; Name = absolute ? "VertexSimplexHeightAbsolute" : "VertexSimplexHeight"; }
         public override bool ChangesHeight => true;
+        internal override PqsOpPlan Plan()
+        {
+            PqsNoisePlan n = _s.Plan();
+            return n == null ? null : new PqsOpPlan { Kind = PqsOpKind.SimplexHeight, Deformity = _deformity, Absolute = _absolute, Noise = n };
+        }
         public override void Height(PqsVertex v)
         {
             Double3 d = v.Dir;
@@ -118,6 +125,7 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsHeightMap(PqsMap map, double deformity, double offset) { _map = map; _deformity = deformity; _offset = offset; Name = "VertexHeightMap"; }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v) => v.Height += _offset + _deformity * (double)_map.Sample(v.U, v.V);
+        internal override PqsOpPlan Plan() => _map.Plan(new PqsOpPlan { Kind = PqsOpKind.HeightMap, Deformity = _deformity, Offset = _offset });
         public override Interval Bound(PqsCone c, Interval h)
         {
             c.MapBox(out double u0, out double u1, out double v0, out double v1);
@@ -163,6 +171,11 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsHeightNoise(PqsNoise n, float deformity) { _n = n; _deformity = deformity; Name = "VertexHeightNoise"; }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v) => v.Height += _n.Value(v.Dir) * (double)_deformity;
+        internal override PqsOpPlan Plan()
+        {
+            PqsNoisePlan n = _n.Plan();
+            return n == null ? null : new PqsOpPlan { Kind = PqsOpKind.HeightNoise, Deformity = _deformity, Noise = n };
+        }
         public override Interval Bound(PqsCone c, Interval h) => Add(h, Pad(Scale(_n.Near(c.Dir, c.Chord), _deformity)));
     }
 

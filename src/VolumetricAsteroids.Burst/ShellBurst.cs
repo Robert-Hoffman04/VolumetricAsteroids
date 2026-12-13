@@ -66,10 +66,10 @@ namespace VolumetricAsteroids.Burst
     /// <summary>The shell kernel behind <see cref="IShellKernel"/>: each map's faces copied once to unmanaged memory.</summary>
     public sealed unsafe class BurstShellKernel : IShellKernel
     {
-        private readonly FunctionPointer<ShellBurst.Eval> _fn;
+        private readonly ShellBurst.Eval _fn; // FunctionPointer.Invoke makes a new delegate on every read: kept once
         private readonly ConditionalWeakTable<DirectionMap, Faces> _faces = new ConditionalWeakTable<DirectionMap, Faces>();
 
-        public BurstShellKernel(FunctionPointer<ShellBurst.Eval> fn) { _fn = fn; }
+        public BurstShellKernel(FunctionPointer<ShellBurst.Eval> fn) { _fn = fn.Invoke; }
 
         private sealed class Faces
         {
@@ -98,7 +98,7 @@ namespace VolumetricAsteroids.Burst
                 Rzx = place.RowZ.X, Rzy = place.RowZ.Y, Rzz = place.RowZ.Z, Offset = map.Offset, Centre = centre, N = map.N,
             };
             fixed (double* px = x, py = y, pz = z, pr = result)
-                _fn.Invoke(px, py, pz, pr, count, (float*)faces.A, (float*)faces.B, &prm);
+                _fn(px, py, pz, pr, count, (float*)faces.A, (float*)faces.B, &prm);
             GC.KeepAlive(faces);
         }
     }
@@ -114,7 +114,8 @@ namespace VolumetricAsteroids.Burst
                 int probe = BurstCompiler.CompileFunctionPointer<ShellBurst.ProbeFn>(ShellBurst.Probe).Invoke();
                 if (probe != 1) { Debug.Log("[VolumetricAsteroids] Burst kernels not compiled; using managed code"); return; }
                 Kernels.Shell = new BurstShellKernel(BurstCompiler.CompileFunctionPointer<ShellBurst.Eval>(ShellBurst.Evaluate));
-                Debug.Log("[VolumetricAsteroids] Burst kernels on: shell");
+                Kernels.Pqs = new BurstPqsCompiler(BurstCompiler.CompileFunctionPointer<PqsBurst.HeightFn>(PqsBurst.Height));
+                Debug.Log("[VolumetricAsteroids] Burst kernels on: shell, terrain heights");
             }
             catch (Exception e) { Debug.Log("[VolumetricAsteroids] Burst kernels unavailable (" + e.GetType().Name + ": " + e.Message + "); using managed code"); }
         }
