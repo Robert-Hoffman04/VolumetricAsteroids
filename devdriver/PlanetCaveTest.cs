@@ -181,18 +181,22 @@ namespace VolumetricAsteroidsDev
                 float lift = Mathf.Clamp((roof2 ? Vector3.Dot(rh.point - spot, up2) : 8) - 1.5f, 2, 3);
                 Vector3 back = Vector3.ProjectOnPlane(-wEast, up2).normalized;
                 Vector3 side = Vector3.Cross(up2, back).normalized;
-                Vector3 eye = spot + up2 * lift + back * 7f; // a low view that takes in the whole hole and its rim
+                // stay in the tunnel: back along it from above the spot, stopping 1 m short of any wall, at most 3 m
+                Vector3 overSpot = spot + up2 * lift;
+                float backD = Physics.Raycast(overSpot, back, out RaycastHit bh, 4f, 1 << 15) ? Mathf.Clamp(bh.distance - 1f, 0.3f, 3f) : 3f;
+                Vector3 eye = overSpot + back * backD;
                 bool clear = !Physics.Linecast(eye, spot + up2 * 0.3f, 1 << 15);
                 // a low light from the side: the near wall of the hole in shadow, the far wall lit
-                lightGo.transform.position = spot + up2 * 1.2f + side * 6f - back * 2f;
-                light.intensity = 5; light.range = 25; light.shadows = LightShadows.Hard;
+                float sideD = Physics.Raycast(spot + up2 * 0.8f, side, out RaycastHit lh, 4f, 1 << 15) ? Mathf.Clamp(lh.distance - 0.5f, 0.5f, 3f) : 3f;
+                lightGo.transform.position = spot + up2 * 0.8f + side * sideD;
+                light.intensity = 4; light.range = 25; light.shadows = LightShadows.Hard;
                 var hidden = new List<Renderer>();
                 foreach (Part p in v.parts) foreach (Renderer r in p.GetComponentsInChildren<Renderer>()) if (r.enabled) { r.enabled = false; hidden.Add(r); }
                 FlightCamera fc = FlightCamera.fetch;
                 fc.enabled = false;
                 fc.transform.position = eye;
                 fc.transform.rotation = Quaternion.LookRotation(spot - eye, up2);
-                Trace("cave: dug-spot shot, roof " + (roof2 ? S(Math.Round(rh.distance, 2)) : "none") + " m above the craft, camera " + S(Math.Round(lift, 2)) + " m above the floor, line of sight clear " + clear);
+                Trace("cave: dug-spot shot, roof " + (roof2 ? S(Math.Round(rh.distance, 2)) : "none") + " m above the craft, camera " + S(Math.Round(lift, 2)) + " m above the floor, " + S(Math.Round(backD, 2)) + " m back, light " + S(Math.Round(sideD, 2)) + " m aside, line of sight clear " + clear);
                 GameEvents.onHideUI.Fire();
                 yield return new WaitForSecondsRealtime(2);
                 ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-cave-inside-dug.png");

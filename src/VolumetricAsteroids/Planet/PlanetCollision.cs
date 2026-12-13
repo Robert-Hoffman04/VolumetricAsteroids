@@ -209,6 +209,8 @@ namespace VolumetricAsteroids
                 Vessel vessel = FlightGlobals.VesselsLoaded[v];
                 Vector3 vel = vessel.rootPart != null && vessel.rootPart.rb != null && !vessel.packed ? vessel.rootPart.rb.velocity : Vector3.zero;
                 for (int i = 0; i < vessel.parts.Count; i++) act(vessel.parts[i].transform.position, vel);
+                // a vessel still being loaded (or held) may have no parts listed yet: stream around the vessel itself
+                if (vessel.parts.Count == 0) act(vessel.transform.position, vel);
             }
             foreach (physicalObject o in FlightGlobals.physicalObjects) if (o != null && o.rb != null) act(o.transform.position, o.rb.velocity);
         }
@@ -264,6 +266,7 @@ namespace VolumetricAsteroids
         {
             if (Body == null || Field == null) return;
             PlaceAll(true);
+            KeepWaking();
             for (int i = _orphans.Count - 1; i >= 0; i--) if (_orphans[i].Baked) { Destroy(_orphans[i].Mesh); _orphans.RemoveAt(i); }
             var now = new HashSet<ChunkCoord>();
             var ensured = new HashSet<ChunkCoord>();
@@ -460,10 +463,52 @@ namespace VolumetricAsteroids
                     foreach (ChunkCoord c in b.New.Keys)
                         if (Math.Abs(c.X - vc.X) <= 1 && Math.Abs(c.Y - vc.Y) <= 1 && Math.Abs(c.Z - vc.Z) <= 1) { near = true; break; }
                     if (!near) continue;
-                    if (v.Landed) { v.Landed = false; v.permanentGroundContact = false; }
+                    _waking[v] = Time.fixedTime + WakeSeconds;
+                    Wake(v);
+                }
+        }
+
+        // A dig can leave a craft hanging over a hole deeper than its drill reaches: once the drill finds no rock no more
+        // colliders swap, so a single wake let the LANDED rest lock put it back to sleep mid-air (Kerbin, 1.4 m into a 4.5 m hole).
+        // Keep waking it for a few seconds after each swap so it falls onto the new floor.
+        private const float WakeSeconds = 3f;
+        private readonly Dictionary<Vessel, float> _waking = new Dictionary<Vessel, float>();
+
+        private static void Wake(Vessel v)
+        {
+            if (v.Landed) { v.Landed = false; v.permanentGroundContact = false; }
+            for (int j = 0; j < v.parts.Count; j++)
+                if (v.parts[j].rb != null && !v.parts[j].rb.isKinematic) v.parts[j].rb.WakeUp();
+        }
+
+        private static bool Touching(Vessel v)
+        {
+            for (int j = 0; j < v.parts.Count; j++) if (v.parts[j].GroundContact) return true;
+            return false;
+        }
+
+        private void KeepWaking()
+        {
+            // A craft asleep with no part touching anything is hanging in mid-air (its floor was dug away after the last swap):
+            // the sleep, not anything solid, holds it. Wake it so gravity takes it down.
+            if (Field != null && !Field.Edits.IsEmpty)
+                for (int i = 0; i < FlightGlobals.VesselsLoaded.Count; i++)
+                {
+                    Vessel v = FlightGlobals.VesselsLoaded[i];
+                    if (v == null || v.packed || v.rootPart == null || v.rootPart.rb == null) continue;
+                    // A craft that came to rest on a dug floor below the 2D ground stays FLYING to stock (it measures from that
+                    // ground). Saved FLYING, it is put back on rails at load and falls through its hole while the scene is held.
+                    if (!v.Landed && !v.Splashed && !_waking.ContainsKey(v) && v.srf_velocity.sqrMagnitude < 0.09 && Touching(v)) v.Landed = true;
+                    if (!v.rootPart.rb.IsSleeping()) continue;
+                    if (Local(v.CoM).Length > Top + 1000) continue;
+                    if (Touching(v)) continue;
                     for (int j = 0; j < v.parts.Count; j++)
                         if (v.parts[j].rb != null && !v.parts[j].rb.isKinematic) v.parts[j].rb.WakeUp();
                 }
+            if (_waking.Count == 0) return;
+            foreach (Vessel v in new List<Vessel>(_waking.Keys))
+                if (v == null || v.packed || Time.fixedTime > _waking[v]) _waking.Remove(v);
+                else Wake(v);
         }
 
         public void Cancel(AsteroidCollision.Batch b) { foreach (object e in b.New.Values) Drop((Entry)e); }

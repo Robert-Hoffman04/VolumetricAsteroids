@@ -177,13 +177,14 @@ namespace VolumetricAsteroids
                 Double3 dir = p * (1.0 / r);
                 double roof = t.Heights.Height(dir);
                 if (r >= roof - 0.5) return true;
-                // Check whether solid rock exists overhead between the vessel and the original surface
-                bool overhang = false;
-                for (double d = r + 1.0; d <= roof - 0.25; d += 0.5)
-                    if (t.Field.Evaluate(dir * d) > 0) { overhang = true; break; }
-                if (!overhang) return true;
+                // Below the 2D ground in a dug column (an open hole or under an overhang): stock's sky-down ray would hit the
+                // rim or wall (or the 2D ground) and lift the craft out of its hole, so keep the saved position.
+                bool dug = false;
+                for (double d = r - 1.0; d <= roof - 0.25; d += 0.5)
+                    if (t.Field.Evaluate(dir * d) <= 0) { dug = true; break; }
+                if (!dug) return true;
                 t.Collision.Ensure(p, t.Collision.NearRange);
-                Debug.Log("[VolumetricAsteroids] " + __instance.vesselName + " is under a dug overhang (" + (roof - r).ToString("F1") + " m below surface): keeping underground position on unpack");
+                Debug.Log("[VolumetricAsteroids] " + __instance.vesselName + " is down a dug column (" + (roof - r).ToString("F1") + " m below surface): keeping underground position on unpack");
                 __result = true;
                 return false;
             }
@@ -211,6 +212,13 @@ namespace VolumetricAsteroids
                 Double3 u = p * (1.0 / l);
                 // Open air in our volumetric field (inside a dug shaft, cave, or tunnel, including touching its floor): never a "crashed through terrain" kill
                 if (t.Field.Evaluate(p) <= 0 || t.Field.Evaluate(p + u * 1.5) <= 0) return false;
+                // Down a dug hole the craft's origin can sit a little into the floor (it unpacks onto the saved spot before its
+                // colliders settle): any dug air in the column up to the 2D ground means it is in its hole, not through the ground.
+                if (t.Heights != null && !t.Field.Edits.IsEmpty)
+                {
+                    double top = Math.Min(t.Heights.Height(u), l + 30);
+                    for (double d = l - 1; d <= top; d += 0.5) if (t.Field.Evaluate(u * d) <= 0) return false;
+                }
                 return true;
             }
         }

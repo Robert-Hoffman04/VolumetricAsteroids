@@ -79,6 +79,27 @@ namespace VolumetricAsteroids
             if (HighLogic.LoadedSceneIsFlight && _head != null) _dust = DigDustVfx.Attach(_head);
         }
 
+        // How far the part's colliders reach ahead of the head transform. A drill whose head transform sits behind its colliders'
+        // front (VABoreHead: about 1.5 m) cut nothing once the transform was clear of rock, and hung on the floor of its own hole.
+        private float _tipAhead;
+        private bool _tipMeasured;
+        private static readonly System.Collections.Generic.HashSet<string> Logged = new System.Collections.Generic.HashSet<string>(); // once per part type
+
+        private float TipAhead(Vector3 ahead)
+        {
+            float most = 0;
+            // the colliders' world boxes along the axis (as the test measures them: the convex mesh's own vertices read 0 m in game)
+            Vector3 a = new Vector3(Mathf.Abs(ahead.x), Mathf.Abs(ahead.y), Mathf.Abs(ahead.z));
+            foreach (Collider c in part.GetComponentsInChildren<Collider>())
+            {
+                if (c == null || c.isTrigger || !c.enabled) continue;
+                Bounds b = c.bounds;
+                most = Mathf.Max(most, Vector3.Dot(b.center - _head.position, ahead) + Vector3.Dot(b.extents, a));
+            }
+            if (Logged.Add(part.partInfo?.name ?? "")) Debug.Log("[VolumetricAsteroids] " + part.partInfo?.name + ": colliders reach " + most.ToString("F2") + " m past the head transform; cutting from there");
+            return most > 0.05f ? most : 0;
+        }
+
         private void OnDestroy() { _dust?.Destroy(); _dust = null; }
 
         private void SetUpSpin()
@@ -163,7 +184,9 @@ namespace VolumetricAsteroids
             float dt = _owed;
             _owed = 0;
             Cutting = false;
-            Vector3 tip = _head.position, ahead = -part.transform.up;
+            Vector3 ahead = -part.transform.up;
+            if (!_tipMeasured) { _tipMeasured = true; _tipAhead = TipAhead(ahead); }
+            Vector3 tip = _head.position + ahead * _tipAhead;
             // what is dug: an asteroid's rock, else the ground of a replaced body; its field's frame and how to cut it
             object rock = null; float depth = 0;
             System.Func<Vector3, Double3> local = null; System.Func<Double3, Vector3> world = null; System.Func<Double3, Double3, double, bool> cut = null;
@@ -191,7 +214,23 @@ namespace VolumetricAsteroids
             _driven = true;
             // Everything within the drill's width up to depth + advance goes; on the axis the cut reaches a little further.
             float adv = digSpeed * dt, x = depth + adv + lag;
-            if (rock == _lastRock) x = Mathf.Max(x, Mathf.Min(Vector3.Dot(world(_lastReach) - tip, ahead) + adv, reach + lag + adv));
+            if (rock == _lastRock)
+            {
+                float prev = Vector3.Dot(world(_lastReach) - tip, ahead);
+                x = Mathf.Max(x, Mathf.Min(prev + adv, reach + lag + adv));
+                // While the rock found is still inside the last cut's reach, the front moves at most digSpeed. Without this a craft
+                // resting on the cut front (the tip at its colliders' front) sank as fast as each cut found rock again: 66 m in 40 s.
+                if (depth < prev) x = Mathf.Min(x, prev + adv);
+                // The tip is already past where the cuts were allowed to reach (a cut's ball rounds out to the rock's cells, and the
+                // craft drops into all of it): wait for the allowed front to catch up instead of cutting again from the new tip.
+                if (prev < 0)
+                {
+                    _lastReach = local(world(_lastReach) + ahead * adv);
+                    Cutting = true;
+                    status = Localizer.Format("#VolAst_Drill_cutting");
+                    return;
+                }
+            }
             Vector3 front = tip + ahead * (x - digRadius), back = front - ahead * adv;
             if (!cut(local(back), local(front), digRadius))
             { status = Localizer.Format("#VolAst_Drill_notReady"); return; }

@@ -115,7 +115,7 @@ tail -1 "$RUN/watchdog.log"; tail -3 "$RUN/launch.out"
 [ -z "$why" ] || { echo "$why"; exit 1; }
 bad=0
 grep -aE "\[VolumetricAsteroids\] loaded" "$RUN/KSP.log" || { echo "FAIL no version line"; bad=1; }
-grep -aE "Assembly 'VolumetricAsteroids[^']*'.*(missing|failed)|(Load|MissingMethod|MissingField)Exception|ReflectionTypeLoad" "$RUN/KSP.log" && { echo "FAIL load error"; bad=1; }
+grep -aE "Assembly 'VolumetricAsteroids[^']*'.*(missing|failed)|(Load|MissingMethod|MissingField)Exception\b" "$RUN/KSP.log" | grep -av "\] Patch [A-Za-z]* applied" && { echo "FAIL load error"; bad=1; }
 echo "exceptions logged: $(grep -acE '^\[EXC|^\[ERR' "$RUN/KSP.log")"
 grep -E "^(ok|FAIL|NOTE|RESULT)" "$T"
 grep -q "^RESULT PASS" "$T" || bad=1

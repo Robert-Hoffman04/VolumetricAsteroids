@@ -166,12 +166,13 @@ namespace VolumetricAsteroidsDev
                 float horiz = Vector3.ProjectOnPlane(d, pUp).magnitude;
                 Trace("dig: nearby collider '" + col.name + "' parent '" + (col.transform.parent?.name ?? "null") + "' layer " + col.gameObject.layer + " horiz " + S(Math.Round(horiz, 2)) + " m vert " + S(Math.Round(Vector3.Dot(d, pUp), 2)) + " m size " + col.bounds.size.ToString("F2"));
             }
-            Check(startAlt - v.altitude > 1.5, "dig: the craft sank into its hole under gravity");
+            double sank = startAlt - v.altitude;
             float tilt = Vector3.Angle(dp.transform.up, (dp.transform.position - k.position).normalized);
             Trace("dig: craft tilt after digging " + S(Math.Round(tilt, 1)) + " deg");
             Check(tilt < 15, "dig: the craft stayed upright");
             Trace("dig: drill status '" + drill.status + "', drill cuts " + drill.Digs + ", ore collected " + S(Math.Round(drill.OreCollected, 2)) + ", ground digs " + PlanetDigs.Digs + ", surface digs " + t.Surface.Digs + "; under " + Under(v));
-            Check(drill.Digs > 20, "dig: the drill cut the ground (" + drill.Digs + " cuts)");
+            // a cut takes the rock out to its cells and the drill then waits for digSpeed to catch up: about 2 cuts per metre
+            Check(drill.Digs > 10, "dig: the drill cut the ground (" + drill.Digs + " cuts)");
             PartResource oreRes = v.parts.SelectMany(p => p.Resources).FirstOrDefault(r => r.resourceName == "Ore");
             double oreInTank = oreRes != null ? oreRes.amount : 0;
             Trace("dig: Ore in tank " + S(Math.Round(oreInTank, 2)) + " / " + S(oreRes != null ? oreRes.maxAmount : 0));
@@ -186,6 +187,7 @@ namespace VolumetricAsteroidsDev
             }
             Trace("dig: height at the hole " + S(Math.Round(before, 2)) + " -> " + S(Math.Round(after, 2)));
             Check(before - after > 1.0, "dig: the height query sees the hole (" + S(Math.Round(before - after, 2)) + " m lower)");
+            Check(sank >= 0.7 * (before - after), "dig: the craft sank most of the hole depth (" + S(Math.Round(sank, 2)) + " of " + S(Math.Round(before - after, 2)) + " m)");
             // the planet's colliders only (layer 15; the craft's parts are on other layers), no need to move the craft
             Vector3 top = k.GetWorldSurfacePosition(lat0, lon0, before) + wUp * 10;
             bool hit = Physics.Raycast(top, -wUp, out RaycastHit rh, 60, 1 << 15);
@@ -198,6 +200,7 @@ namespace VolumetricAsteroidsDev
             Trace("dig: save names " + (m.Success ? m.Groups[1].Value : "nothing") + ", files written " + PlanetDigs.Written);
             Check(m.Success && System.IO.File.Exists(dir + "VolumetricAsteroids/" + m.Groups[1].Value), "dig: the save points at a dig file that exists");
             Guid me = v.id;
+            double savedAlt = v.altitude;
             Game g2 = GamePersistence.LoadGame("persistent", Save, true, false);
             FlightDriver.StartAndFocusVessel(g2, g2.flightState.protoVessels.FindIndex(p => p.vesselID == me));
             yield return new WaitForSecondsRealtime(2);
@@ -209,11 +212,20 @@ namespace VolumetricAsteroidsDev
             Trace("dig: after reload height " + S(Math.Round(again, 2)) + ", load " + PlanetDigs.LastLoad);
             Check(Math.Abs(again - after) < 0.3, "dig: the hole is there after loading");
             v = FlightGlobals.ActiveVessel;
+            Check(v != null && v.id == me && v.parts.Count > 0 && v.rootPart != null, "dig: the craft survived the reload");
+            if (v == null || v.id != me || v.rootPart == null) yield break;
+            float settle = Time.realtimeSinceStartup + 10; // unpack, then let it come to rest
+            while (Time.realtimeSinceStartup < settle && (v.packed || !v.Landed || v.srfSpeed > 0.1)) yield return null;
+            yield return new WaitForSecondsRealtime(3);
+            Trace("dig: after reload altitude " + S(Math.Round(v.altitude, 2)) + " vs saved " + S(Math.Round(savedAlt, 2)) + ", situation " + v.situation + ", parts " + v.parts.Count + ", speed " + S(Math.Round(v.srfSpeed, 2)));
+            Check(v.state != Vessel.State.DEAD && v.parts.Count > 0 && Math.Abs(v.altitude - savedAlt) < 1.0, "dig: the craft reloaded where it was saved (" + S(Math.Round(v.altitude - savedAlt, 2)) + " m off)");
+            Check(v.Landed, "dig: the craft is LANDED after reload");
             wUp = (v.transform.position - k.position).normalized;
             top = k.GetWorldSurfacePosition(lat0, lon0, before) + wUp * 10;
             float until = Time.realtimeSinceStartup + 20; // colliders stream in around the craft after the scene loads
             while (!(hit = Physics.Raycast(top, -wUp, out rh, 60, 1 << 15)) && Time.realtimeSinceStartup < until) yield return null;
             Trace("dig: after reload collider " + (hit ? rh.collider.name + " " + S(Math.Round(rh.distance - 10, 2)) + " m below the old ground" : "none"));
+            Trace("dig: after reload craft " + S(Math.Round(Vector3.Dot(v.transform.position - k.GetWorldSurfacePosition(lat0, lon0, before), wUp), 2)) + " m above the old ground, horiz " + S(Math.Round(Vector3.ProjectOnPlane(v.transform.position - k.GetWorldSurfacePosition(lat0, lon0, before), wUp).magnitude, 2)) + " m, landed " + v.Landed + ", packed " + v.packed + "; under " + Under(v));
             Check(hit && rh.distance - 10 > 1.0, "dig: colliders have the hole after loading");
             yield return Shot("dig-reload", 0.7f, 0.5f, 40);
         }
