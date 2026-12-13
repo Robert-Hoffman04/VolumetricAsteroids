@@ -23,7 +23,8 @@ and mined-out hollows that stay where you made them.
 ## Install
 
 1. Install ModuleManager (required; on CKAN or the KSP forum).
-2. Copy the `GameData/VolumetricAsteroids` folder from the release zip into your KSP `GameData` folder.
+2. Install KSPBurst (required; on CKAN as `KSPBurst`, the version with the compiler). Planet terrain is built with it.
+3. Copy the `GameData/VolumetricAsteroids` folder from the release zip into your KSP `GameData` folder.
 
 The mod is built for KSP 1.12. TweakScale is supported for the Rock Cutter but not required.
 
