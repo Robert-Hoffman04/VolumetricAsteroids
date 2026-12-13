@@ -8,6 +8,7 @@
 - Fix: reloading a save with a craft resting in a dug hole no longer sometimes destroys it ("crashed through terrain") during loading: such craft are saved LANDED and held at their saved spot until the ground is ready.
 - Fix: on a body whose recipe ocean moves sea level, the terrain altitude KSP reports now counts from sea level like every other altitude (craft placed on the ground no longer hang above it waiting for ground contact).
 - Cave digging works and shows fast: a drill's cuts in a recipe cave appear in seconds instead of waiting behind a view rebuild, and recipe caves build faster (cave shapes are looked up through a bounding tree and the ground is only sampled where the caves leave rock).
+- Recipe caves rebuild faster: distant terrain away from any cave reads the ground the way a plain planet does instead of the full terrain at every point.
 - Fix: drills cut from the front of their colliders, not their head transform (the RC-500 Bore Head's body reaches 2.4 m past it and hung on the floor of its own hole); a craft resting on a dug floor below the 2D ground is LANDED and kept awake while its floor is dug away; and a craft saved down a dug hole reloads where it was instead of being lifted out or killed as "crashed through terrain".
 
 ## 0.0.5-alpha (2026-12-10)

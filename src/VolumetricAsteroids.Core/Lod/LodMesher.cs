@@ -94,7 +94,7 @@ namespace VolumetricAsteroids.Core
             _sampleGrid = _field.HasVolumeNear(key.Level, c) || border && _field.HasVolumeNear(key.Level + 1, new ChunkCoord(c.X >> 1, c.Y >> 1, c.Z >> 1)) ? null : _grid;
             int side = edits ? 2 : _field.GridSide(key.Level, c, _grid);
             if (side == 2 && !edits && !Possible(key) || side == 1 || side == -1) { System.Threading.Interlocked.Increment(ref Rejected); if (side != 2) System.Threading.Interlocked.Increment(ref GridRejected); return null; }
-            _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d, _sampleGrid);
+            _field.SampleLevel(key.Level, c.X * N + _first, c.Y * N + _first, c.Z * N + _first, _s, edits, _block, _d, _sampleGrid, _grid);
             if (border && _field.Height != null) CoarseSamples(edits);
             // all on one side: no surface (blends of samples on one side stay on it)
             bool any = false, all = true;
@@ -176,7 +176,7 @@ namespace VolumetricAsteroids.Core
                         if (!TouchesCoarser(x, y, z)) continue;
                         // global index at this level is even (node origin and _first are), so half of it is the coarser level's
                         int gx = c.X * N + x, gy = c.Y * N + y, gz = c.Z * N + z;
-                        _d[((z - _first) * _s + y - _first) * _s + x - _first] = _field.SampleAt(_key.Level + 1, gx >> 1, gy >> 1, gz >> 1, edits, _sampleGrid, _one);
+                        _d[((z - _first) * _s + y - _first) * _s + x - _first] = _field.SampleAt(_key.Level + 1, gx >> 1, gy >> 1, gz >> 1, edits, _sampleGrid, _one, _grid);
                     }
         }
 

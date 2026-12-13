@@ -423,11 +423,50 @@ namespace VolumetricAsteroids.Core
             SampleLevel(level, ox, oy, oz, n, edits, scratch, result, null);
 
         /// <summary>As above; with a grid, a planet's levels above 0 sample the shape from its direction grid.</summary>
-        public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result, RadialGrid grid)
+        public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result, RadialGrid grid) =>
+            SampleLevel(level, ox, oy, oz, n, edits, scratch, result, grid, null);
+
+        /// <summary>As above; 'ground' (a direction grid) lets coarse samples of a planet with caves read the ground from it where no
+        /// cut can reach (see <see cref="CoarseGround"/>).</summary>
+        public void SampleLevel(int level, int ox, int oy, int oz, int n, bool edits, SampleBlock scratch, double[] result, RadialGrid grid, RadialGrid ground)
         {
             scratch.SetGrid(ox, oy, oz, n, VoxelSize * (1 << level));
             double[] undug = null;
             if (grid != null && Height != null) grid.Densities(Height, GridStep(level), scratch);
+            else if (grid == null && CoarseGround(level, ground))
+            {
+                byte[] mask = _gridMask.Value;
+                if (mask.Length < n * n * n) _gridMask.Value = mask = new byte[n * n * n];
+                Array.Clear(mask, 0, n * n * n);
+                GroundBoxes(level, ox, oy, oz, n, mask);
+                int exact = 0;
+                for (int i = 0, m = n * n * n; i < m; i++) if (mask[i] == 0) exact++;
+                if (exact == n * n * n) Undug.Evaluate(scratch);
+                else
+                {
+                    double step = GridStep(level);
+                    SampleBlock sub = exact > 0 ? _exactGround.Value : null;
+                    if (sub != null) sub.SetPoints(exact, scratch.Center, scratch.Radius);
+                    for (int i = 0, k = 0, m = n * n * n; i < m; i++)
+                    {
+                        double x = scratch.X[i], y = scratch.Y[i], z = scratch.Z[i];
+                        if (mask[i] != 0) scratch.D[i] = ground.Interpolated(Height, step, x, y, z) - Math.Sqrt(x * x + y * y + z * z);
+                        else { sub.X[k] = x; sub.Y[k] = y; sub.Z[k] = z; k++; }
+                    }
+                    if (sub != null)
+                    {
+                        Undug.Evaluate(sub);
+                        for (int i = 0, k = 0, m = n * n * n; i < m; i++) if (mask[i] == 0) scratch.D[i] = sub.D[k++];
+                    }
+                }
+                if (edits && Volume != null)
+                {
+                    undug = _undugMany.Value;
+                    if (undug.Length < n * n * n) _undugMany.Value = undug = new double[n * n * n];
+                    Array.Copy(scratch.D, undug, n * n * n);
+                }
+                Shape.EvaluateAfterStart(scratch);
+            }
             else if (edits && Volume != null && Undug != null && Shape.StartsWith(Undug))
             {
                 // the ground comes out of the same evaluation, for the samples in chunks the volume stage lowers (CaveSample):
@@ -470,6 +509,48 @@ namespace VolumetricAsteroids.Core
                     }
         }
 
+        private readonly ThreadLocal<byte[]> _gridMask = new ThreadLocal<byte[]>(() => new byte[0]);
+        private readonly ThreadLocal<SampleBlock> _exactGround = new ThreadLocal<SampleBlock>(() => new SampleBlock());
+
+        /// <summary>
+        /// Whether coarse samples of this level may read the planet's ground from a direction grid where the volume stage can't
+        /// reach (level 0 is always exact). Which samples do is decided per globally aligned box of the level (side one node,
+        /// split down to two samples) by <see cref="Keeps"/>, so it depends only on the position and level: neighbouring nodes
+        /// agree on shared samples, and a finer node's border samples, taken at the coarser level, follow that level's rule.
+        /// The cuts are then applied to that ground as to the exact one.
+        /// </summary>
+        private bool CoarseGround(int level, RadialGrid ground) =>
+            level > 0 && ground != null && Height != null && Undug != null && Keeps != null && Shape.StartsWith(Undug);
+
+        // Marks (1) the samples of a level's n^3 block at (ox, oy, oz) whose aligned box the volume stage can't lower.
+        private void GroundBoxes(int level, int ox, int oy, int oz, int n, byte[] mask)
+        {
+            const int B = ChunkCoord.Size;
+            for (int bz = Floor(oz, B); bz <= Floor(oz + n - 1, B); bz++)
+                for (int by = Floor(oy, B); by <= Floor(oy + n - 1, B); by++)
+                    for (int bx = Floor(ox, B); bx <= Floor(ox + n - 1, B); bx++)
+                        GroundBox(level, ox, oy, oz, n, bx * B, by * B, bz * B, B, mask);
+        }
+
+        private static int Floor(int a, int b) => a >= 0 ? a / b : -((-a + b - 1) / b);
+
+        private void GroundBox(int level, int ox, int oy, int oz, int n, int x0, int y0, int z0, int m, byte[] mask)
+        {
+            int ax = Math.Max(x0, ox), bx = Math.Min(x0 + m, ox + n), ay = Math.Max(y0, oy), by = Math.Min(y0 + m, oy + n);
+            int az = Math.Max(z0, oz), bz = Math.Min(z0 + m, oz + n);
+            if (ax >= bx || ay >= by || az >= bz) return;
+            double st = VoxelSize * (1 << level), h = (m - 1) * 0.5;
+            var c = new Double3((x0 + h) * st, (y0 + h) * st, (z0 + h) * st);
+            if (Keeps(c, h * st * 1.7320508075688772 * 1.000001, 127 / PerVoxel * VoxelSize))
+            {
+                for (int z = az; z < bz; z++) for (int y = ay; y < by; y++) for (int x = ax; x < bx; x++) mask[((z - oz) * n + y - oy) * n + x - ox] = 1;
+                return;
+            }
+            if (m <= 2) return;
+            int k = m / 2;
+            for (int o = 0; o < 8; o++) GroundBox(level, ox, oy, oz, n, x0 + (o & 1) * k, y0 + (o >> 1 & 1) * k, z0 + (o >> 2) * k, k, mask);
+        }
+
         private readonly ThreadLocal<double[]> _undugMany = new ThreadLocal<double[]>(() => new double[0]);
         private readonly ThreadLocal<byte[]> _plain = new ThreadLocal<byte[]>(() => new byte[0]);
 
@@ -495,10 +576,27 @@ namespace VolumetricAsteroids.Core
         }
 
         /// <summary>One sample of a level (index in that level's steps), as <see cref="SampleLevel(int, int, int, int, int, bool, SampleBlock, double[], RadialGrid)"/> gives it.</summary>
-        public double SampleAt(int level, int ix, int iy, int iz, bool edits, RadialGrid grid, SampleBlock scratch)
+        public double SampleAt(int level, int ix, int iy, int iz, bool edits, RadialGrid grid, SampleBlock scratch) =>
+            SampleAt(level, ix, iy, iz, edits, grid, scratch, null);
+
+        /// <summary>As above, with the coarse ground rule of <see cref="SampleLevel(int, int, int, int, int, bool, SampleBlock, double[], RadialGrid, RadialGrid)"/>.</summary>
+        public double SampleAt(int level, int ix, int iy, int iz, bool edits, RadialGrid grid, SampleBlock scratch, RadialGrid ground)
         {
-            double step = VoxelSize * (1 << level), x = ix * step, y = iy * step, z = iz * step, d;
+            double step = VoxelSize * (1 << level), x = ix * step, y = iy * step, z = iz * step, d, undug = double.NaN;
             if (grid != null && Height != null) d = grid.Interpolated(Height, GridStep(level), x, y, z) - Math.Sqrt(x * x + y * y + z * z);
+            else if (CoarseGround(level, ground))
+            {
+                byte[] mask = _gridMask.Value;
+                if (mask.Length < 1) _gridMask.Value = mask = new byte[1];
+                mask[0] = 0;
+                GroundBoxes(level, ix, iy, iz, 1, mask);
+                scratch.SetGrid(ix, iy, iz, 1, step);
+                if (mask[0] != 0) scratch.D[0] = ground.Interpolated(Height, GridStep(level), x, y, z) - Math.Sqrt(x * x + y * y + z * z);
+                else Undug.Evaluate(scratch);
+                undug = scratch.D[0];
+                Shape.EvaluateAfterStart(scratch);
+                d = scratch.D[0];
+            }
             else
             {
                 scratch.SetGrid(ix, iy, iz, 1, step);
@@ -511,7 +609,7 @@ namespace VolumetricAsteroids.Core
                 ChunkCoord c = ChunkCoord.FromCell(sx, sy, sz);
                 EditNode e = _edits.Find(0, c);
                 if (e != null) d = WithEdits(d, e.At(sx & 15, sy & 15, sz & 15));
-                else if (VolumeChunk(c)) d = CaveSample(d, sx * VoxelSize, sy * VoxelSize, sz * VoxelSize);
+                else if (VolumeChunk(c)) d = CaveSample(d, sx * VoxelSize, sy * VoxelSize, sz * VoxelSize, undug);
             }
             return d;
         }

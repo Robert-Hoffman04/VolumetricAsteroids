@@ -124,4 +124,50 @@ public class CaveNodeProfile
         }
         _out.WriteLine("all " + all.Elapsed.TotalMilliseconds.ToString("F0") + " ms");
     }
+
+    // saturated deep rock may read as dug deep rock in one node's plain boxes and not another's (as before): both full rock
+    private static void Same(double u, double v) { if (!(u >= 2 && v >= 2)) Assert.Equal(u, v); }
+
+    [Fact]
+    public void CoarseGroundSeamFree()
+    {
+        // coarse samples read the ground from the direction grid where no tunnel can reach: per aligned box, so a sample shared by
+        // two nodes of a level, or taken at the coarser level for a finer node's border, has one value
+        var stack = new PqsStack(new PqsSphere { Radius = R, RadiusMin = R - 400, RadiusMax = R + 400, RadiusDelta = 800, MapCoords = true },
+            new List<PqsMod> { new PqsSimplexHeight(new PqsSimplex(Perm(1), 30, 0.5, 4), 300, true) });
+        var recipe = new ShapeNode(PlanetRecipe.NodeName).Add("name", "mun-caves").Add("bodies", "Mun")
+            .Add(new ShapeNode("OP").Add("type", "pqs"))
+            .Add(new ShapeNode("OP").Add("type", "tunnels").Add("count", "100").Add("radius", "20-40m"));
+        PlanetBuild b = PlanetRecipe.Parse(recipe).Build(stack, "Mun");
+        var f = new DensityField(b.Shape, 1) { Height = stack.Height, HeightRadius = R, Volume = b.VolumeNear, Keeps = b.VolumeKeeps, Undug = b.HeightShape };
+        Double3 dir = new Double3(0.3, 0.8, 0.5).Normalized; Double3 eye = dir * (stack.Height(dir) + 2);
+        var keys = new LodTree(f, stack.Max + 2, 2.5, new[] { eye }).Select().Where(k => k.Level >= 1 && f.HasVolumeNear(k.Level, k.Coord)).Take(60).ToList();
+        Assert.NotEmpty(keys);
+        int checkedShared = 0, checkedCoarse = 0, gridded = 0;
+        var sc = new SampleBlock(); var one = new SampleBlock();
+        foreach (var k in keys)
+        {
+            int l = k.Level, ox = k.Coord.X * 16 - 2, oy = k.Coord.Y * 16 - 2, oz = k.Coord.Z * 16 - 2, n = 21;
+            var a = new double[n * n * n]; var exact = new double[n * n * n];
+            f.SampleLevel(l, ox, oy, oz, n, true, sc, a, null, new RadialGrid());
+            f.SampleLevel(l, ox, oy, oz, n, true, sc, exact, null, null);
+            for (int i = 0; i < a.Length; i++) if (a[i] != exact[i]) gridded++;
+            // the +x neighbour's block holds the shared face (and the overlap)
+            var bb = new double[n * n * n];
+            f.SampleLevel(l, ox + 16, oy, oz, n, true, sc, bb, null, new RadialGrid());
+            for (int z = 0; z < n; z++) for (int y = 0; y < n; y++) for (int x = 16; x < n; x++)
+            { Same(a[(z * n + y) * n + x], bb[(z * n + y) * n + x - 16]); checkedShared++; }
+            // the coarser level's samples, as a finer node's border takes them one at a time
+            int cx = k.Coord.X * 8 - 1, cy = k.Coord.Y * 8 - 1, cz = k.Coord.Z * 8 - 1, cn = 11;
+            var c = new double[cn * cn * cn];
+            f.SampleLevel(l + 1, cx, cy, cz, cn, true, sc, c, null, new RadialGrid());
+            for (int i = 0; i < c.Length; i += 5)
+            {
+                int x = i % cn, y = i / cn % cn, z = i / (cn * cn);
+                Same(c[i], f.SampleAt(l + 1, cx + x, cy + y, cz + z, true, null, one, new RadialGrid())); checkedCoarse++;
+            }
+        }
+        _out.WriteLine("nodes " + keys.Count + ", shared " + checkedShared + ", coarse " + checkedCoarse + ", grid-ground samples " + gridded);
+        Assert.True(gridded > 0);
+    }
 }

@@ -149,6 +149,13 @@ namespace VolumetricAsteroids.Core
             for (int i = 1; i < _ops.Length; i++) _ops[i].Apply(block);
         }
 
+        /// <summary>The operations after the start (see <see cref="StartsWith"/>) on a block whose densities hold the start's values,
+        /// wherever they came from.</summary>
+        public void EvaluateAfterStart(SampleBlock block)
+        {
+            for (int i = 1; i < _ops.Length; i++) _ops[i].Apply(block);
+        }
+
         /// <summary>Whether this shape is 'start' followed only by unblended subtractions (tunnels, voids, caves): then its value is
         /// exactly the least of the start's and <see cref="EvaluateCuts"/>'s.</summary>
         public bool CutsOnly(Shape start)
