@@ -917,15 +917,18 @@ namespace VolumetricAsteroids.Core
 
         private void EvaluatePointsUntimed(SampleBlock b, bool edits, SampleBlock corner, sbyte[] eight, bool coarse)
         {
+            long t0 = Profile.Now();
             Shape.Evaluate(b);
+            Profile.Add(Profile.PShape, t0, b.Count);
             if (!edits) return;
             EditTree tree = _edits;
             if (tree.IsEmpty && Volume == null) return;
+            t0 = Profile.Now();
             if (corner == null) corner = new SampleBlock();
             if (eight == null) eight = new sbyte[8];
             int[] idx = new int[b.Count];
             for (int i = 0; i < idx.Length; i++) idx[i] = i;
-            PointsIn(b, tree, idx, 0, idx.Length, corner, eight, coarse);
+            try { PointsIn(b, tree, idx, 0, idx.Length, corner, eight, coarse); } finally { Profile.Add(Profile.PEdits, t0, b.Count); }
         }
 
         // The points idx[from..to): a box of them the volume stage can't lower (by one bound) keeps the shape's values; a larger box is
@@ -1001,6 +1004,7 @@ namespace VolumetricAsteroids.Core
             if (cache.Volume != Volume || cache.Keeps != Keeps || cache.Undug != Undug)
             {
                 Array.Clear(cache.Full, 0, StateCache.Slots);
+                Array.Clear(cache.Box4.Full, 0, BoxCache.Slots); Array.Clear(cache.Box16.Full, 0, BoxCache.Slots);
                 cache.Volume = Volume; cache.Keeps = Keeps; cache.Undug = Undug;
             }
             return cache;
@@ -1014,14 +1018,49 @@ namespace VolumetricAsteroids.Core
             int slot = (int)(((uint)c.X * 73856093u ^ (uint)c.Y * 19349663u ^ (uint)c.Z * 83492791u) & (StateCache.Slots - 1));
             if (cache.Full[slot] && cache.Key[slot].Equals(c)) return cache.State[slot];
             double cs = ChunkSize;
-            bool state = CaveStateNonZero(new Double3(c.X * cs, c.Y * cs, c.Z * cs), new Double3((c.X + 1) * cs, (c.Y + 1) * cs, (c.Z + 1) * cs));
+            return Miss(c, cache, slot, cs);
+        }
+
+        private bool Miss(ChunkCoord c, StateCache cache, int slot, double cs)
+        {
+            // Deep rock or open sky over a box of 16 or 4 chunks a side is so over each chunk inside it (the chunk's ball lies in
+            // the box's), so one bound decides them all: each such box asked once, still a pure function of the chunk
+            bool state = Undug != null && Volume != null && (UndugSaturated(cache.Box16, c, 4) || UndugSaturated(cache.Box4, c, 2))
+                || CaveStateNonZero(new Double3(c.X * cs, c.Y * cs, c.Z * cs), new Double3((c.X + 1) * cs, (c.Y + 1) * cs, (c.Z + 1) * cs));
             cache.Key[slot] = c; cache.State[slot] = state; cache.Full[slot] = true;
             return state;
         }
 
-        private sealed class StateCache
+        /// <summary>Whether the undug shape is saturated (deep rock, or well above ground) all over the box of 2^shift chunks a
+        /// side holding a chunk, padded as <see cref="CaveStateNonZero"/> pads a chunk.</summary>
+        private bool UndugSaturated(BoxCache lc, ChunkCoord c, int shift)
+        {
+            int bx = c.X >> shift, by = c.Y >> shift, bz = c.Z >> shift;
+            int slot = (int)(((uint)bx * 73856093u ^ (uint)by * 19349663u ^ (uint)bz * 83492791u) & (BoxCache.Slots - 1));
+            if (lc.Full[slot] && lc.X[slot] == bx && lc.Y[slot] == by && lc.Z[slot] == bz) return lc.State[slot];
+            double size = ChunkSize * (1 << shift);
+            var lo = new Double3(bx * size, by * size, bz * size);
+            Double3 center = lo + new Double3(size * 0.5, size * 0.5, size * 0.5);
+            double r = size * 1.7320508075688772 * 0.5 + (ChunkSize + 2 * VoxelSize) * 1.7320508075688772 * 1.000001;
+            double full = 127 / PerVoxel * VoxelSize;
+            Interval ub = Undug.Bound(center, r);
+            bool state = ub.Hi <= -full || ub.Lo >= full;
+            lc.X[slot] = bx; lc.Y[slot] = by; lc.Z[slot] = bz; lc.State[slot] = state; lc.Full[slot] = true;
+            return state;
+        }
+
+        private sealed class BoxCache
         {
             public const int Slots = 4096;
+            public readonly bool[] Full = new bool[Slots], State = new bool[Slots];
+            public readonly int[] X = new int[Slots], Y = new int[Slots], Z = new int[Slots];
+        }
+
+        private sealed class StateCache
+        {
+            public readonly BoxCache Box4 = new BoxCache(), Box16 = new BoxCache();
+            // a piece's vertices ask a chunk each, pass after pass: room for several pieces' worth (4096 thrashed)
+            public const int Slots = 32768;
             public Func<Double3, double, bool> Volume;
             public Func<Double3, double, double, bool> Keeps;
             public Shape Undug;

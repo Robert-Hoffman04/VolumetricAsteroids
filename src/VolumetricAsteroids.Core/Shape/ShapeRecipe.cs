@@ -147,16 +147,16 @@ namespace VolumetricAsteroids.Core
         public void Evaluate(SampleBlock block, Shape start, double[] values)
         {
             if (!StartsWith(start)) throw new ArgumentException("the shape doesn't start with that one");
-            _ops[0].Apply(block);
+            Apply(_ops[0], block);
             Array.Copy(block.D, values, block.Count);
-            for (int i = 1; i < _ops.Length; i++) _ops[i].Apply(block);
+            for (int i = 1; i < _ops.Length; i++) Apply(_ops[i], block);
         }
 
         /// <summary>The operations after the start (see <see cref="StartsWith"/>) on a block whose densities hold the start's values,
         /// wherever they came from.</summary>
         public void EvaluateAfterStart(SampleBlock block)
         {
-            for (int i = 1; i < _ops.Length; i++) _ops[i].Apply(block);
+            for (int i = 1; i < _ops.Length; i++) Apply(_ops[i], block);
         }
 
         /// <summary>Whether this shape is 'start' followed only by unblended subtractions (tunnels, voids, caves): then its value is
@@ -173,12 +173,18 @@ namespace VolumetricAsteroids.Core
         public void EvaluateCuts(SampleBlock block)
         {
             for (int i = 0; i < block.Count; i++) block.D[i] = double.PositiveInfinity;
-            for (int i = 1; i < _ops.Length; i++) _ops[i].Apply(block);
+            for (int i = 1; i < _ops.Length; i++) Apply(_ops[i], block);
         }
 
         internal static void Run(DensityOperation[] ops, SampleBlock block)
         {
-            for (int i = Start(ops); i < ops.Length; i++) ops[i].Apply(block);
+            for (int i = Start(ops); i < ops.Length; i++) Apply(ops[i], block);
+        }
+
+        private static void Apply(DensityOperation op, SampleBlock block)
+        {
+            long t0 = Profile.Now();
+            try { op.Apply(block); } finally { Profile.Add(Profile.OpStep(op), t0, block.Count); }
         }
 
         internal static Interval Run(DensityOperation[] ops, Double3 center, double radius)

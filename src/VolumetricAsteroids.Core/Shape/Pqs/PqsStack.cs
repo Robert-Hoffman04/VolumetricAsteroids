@@ -449,6 +449,12 @@ namespace VolumetricAsteroids.Core.Pqs
         public override void Apply(SampleBlock b)
         {
             double l = b.Center.Length, r = b.Radius;
+            if (l + r <= _stack.Min - Deep)
+            {
+                // the whole block this deep under the lowest ground anywhere: every sample reads Deep, no bound needed
+                for (int i = 0; i < b.Count; i++) if (Deep > b.D[i]) b.D[i] = Deep;
+                return;
+            }
             if (b.Count < 8 || !(l - r > _stack.Min * 0.25) || !(l - r < _stack.Max - Deep)) { Exact(b); return; }
             double lo = _stack.Bound(new PqsCone(b.Center * (1 / l), Math.Asin(Math.Min(1, r / l)))).Lo;
             if (_idx == null || _idx.Length < b.Count) _idx = new int[b.Count];
@@ -481,7 +487,9 @@ namespace VolumetricAsteroids.Core.Pqs
         {
             double l = c.Length;
             Interval s;
-            if (!(l - r > _stack.Min * 0.25)) s = new Interval(_stack.Min - (l + r), _stack.Max - Math.Max(0, l - r));
+            // a ball this deep under the lowest ground anywhere reads Deep throughout: the cone bound would only be clamped to it
+            if (l + r <= _stack.Min - Deep) s = new Interval(Deep, Deep);
+            else if (!(l - r > _stack.Min * 0.25)) s = new Interval(_stack.Min - (l + r), _stack.Max - Math.Max(0, l - r));
             else
             {
                 Interval h = _stack.Bound(new PqsCone(c * (1 / l), Math.Asin(Math.Min(1, r / l))));
