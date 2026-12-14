@@ -478,6 +478,17 @@ namespace VolumetricAsteroids.Core.Pqs
             _color = color; _smoothHeight = smoothHeight; _smoothColor = smoothColor; _removeScatter = removeScatter; _sH1M = smoothH1M; _sHR = smoothHR; _sC1M = smoothC1M; _sCR = smoothCR;
             Name = tangent ? "MapDecalTangent" : "MapDecal";
         }
+        internal override PqsOpPlan Plan()
+        {
+            if (_height == null) return null;
+            PqsOpPlan op = _height.Plan(new PqsOpPlan { Kind = PqsOpKind.MapDecal, Deformity = _deformity });
+            double[] n = op.Num;
+            n[0] = _qx; n[1] = _qy; n[2] = _qz; n[3] = _qw; n[4] = _pos.X; n[5] = _pos.Y; n[6] = _pos.Z; n[7] = _inclusion; n[8] = _sphereRadius; n[9] = _radius;
+            n[10] = _absoluteOffset; n[11] = _smoothHeight; n[12] = _sH1M; n[13] = _sHR;
+            op.Flags = (_tangent ? 1 : 0) | (_cullBlack ? 2 : 0) | (_alphaSmoothing ? 4 : 0) | (_absolute ? 8 : 0);
+            return op;
+        }
+
         // u, v, active
         public override int SlotCount => 3;
         public override bool ChangesHeight => _height != null;
@@ -644,6 +655,19 @@ namespace VolumetricAsteroids.Core.Pqs
             return new Interval(lo - m, hi + m);
         }
 
+        internal override PqsOpPlan Plan()
+        {
+            PqsNoisePlan sharp = Sharpness.Plan();
+            if (sharp == null) return null;
+            var op = new PqsOpPlan { Kind = PqsOpKind.VertexPlanet, Deformity = Deformity, Noise = sharp, Flags = OceanSnap ? 1 : 0,
+                Noises = new[] { Continental.Plan(), Ruggedness.Plan(), Smoothing.Plan(), SharpnessMap.Plan() } };
+            double[] n = op.Num;
+            n[0] = ContinentalPersistance; n[1] = SmoothingPersistance; n[2] = SharpnessDeformity; n[3] = RidgeBalance; n[4] = RidgesMin; n[5] = RidgesMax;
+            n[6] = SharpnessMapDeformity; n[7] = OceanLevel; n[8] = OceanStep; n[9] = OceanDepth; n[10] = RuggednessPersistance; n[11] = ContinentalDeformity;
+            n[12] = RuggednessDeformity; n[13] = ShapeStart; n[14] = ShapeEnd;
+            return op;
+        }
+
         public override int SlotCount => 1;
         public override bool ChangesHeight => true;
         public override bool Paints => true;
@@ -777,6 +801,31 @@ namespace VolumetricAsteroids.Core.Pqs
             _latBlend = latitudeBlend; _lat = latitude; _lonBlend = longitudeBlend; _lon = longitude; _createColors = createColors; Name = "PQSLandControl";
             foreach (var c in lc) if (c.MinimumRealHeight != 0 || c.AlterRealHeight != 0) _altersHeight = true;
         }
+        /// <summary>Most classes a kernel takes.</summary>
+        public const int PlanClasses = 64;
+        /// <summary>Per class in Table: Alt, Lat, LatDouble, Lon (6 each), LatitudeDouble, CoverageBlend, MinimumRealHeight, AlterRealHeight.</summary>
+        public const int PlanStride = 28;
+
+        internal override PqsOpPlan Plan()
+        {
+            if (_lc.Length > PlanClasses) return null;
+            var op = new PqsOpPlan { Kind = PqsOpKind.LandControl, Noise = _alt.Plan(), Noise2 = _lat.Plan(), Noise3 = _lon.Plan(),
+                Flags = (_useHeightMap ? 1 : 0) | (_wrapLongitude ? 2 : 0), Noises = new PqsNoisePlan[_lc.Length], Table = new double[_lc.Length * PlanStride] };
+            if (_useHeightMap) _heightMap.Plan(op);
+            double[] n = op.Num;
+            n[0] = _sphere.Radius; n[1] = _vHeightMax; n[2] = _altBlend; n[3] = _latBlend; n[4] = _lonBlend; n[5] = _lc.Length;
+            for (int i = 0; i < _lc.Length; i++)
+            {
+                PqsLandClass lc = _lc[i]; int b = i * PlanStride;
+                op.Noises[i] = lc.Coverage.Plan();
+                Array.Copy(lc.Alt, 0, op.Table, b, 6); Array.Copy(lc.Lat, 0, op.Table, b + 6, 6);
+                if (lc.LatDouble != null) Array.Copy(lc.LatDouble, 0, op.Table, b + 12, 6);
+                Array.Copy(lc.Lon, 0, op.Table, b + 18, 6);
+                op.Table[b + 24] = lc.LatitudeDouble ? 1 : 0; op.Table[b + 25] = lc.CoverageBlend; op.Table[b + 26] = lc.MinimumRealHeight; op.Table[b + 27] = lc.AlterRealHeight;
+            }
+            return op;
+        }
+
         // per class: delta; then vHeight
         public override int SlotCount => _lc.Length + 1;
         public override bool ChangesHeight => _altersHeight;

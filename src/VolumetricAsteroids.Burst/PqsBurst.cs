@@ -25,7 +25,10 @@ namespace VolumetricAsteroids.Burst
         public float* Curve;
         public float* Curve2;
         public NoiseData Noise, Noise2, Noise3;
-        public fixed double Num[12];
+        public fixed double Num[16];
+        public int Flags;
+        public NoiseData* Noises;
+        public double* Table;
     }
 
     public unsafe struct StackData
@@ -151,6 +154,9 @@ namespace VolumetricAsteroids.Burst
                             h += ((double)hc + (double)((float)op->Num[1] * jtt * hc)) * op->Deformity;
                             break;
                         }
+                    case 13: h = MapDecal(op, h, dx, dy, dz); break;
+                    case 14: h += VertexPlanet(op, dx, dy, dz); break;
+                    case 15: h = LandControl(op, h, u, v, dx, dy, dz); break;
                 }
             }
             return h;
@@ -241,6 +247,220 @@ namespace VolumetricAsteroids.Burst
             else v = 0.0;
             int x2 = !(cx > 0.0) ? (int)cx - 1 : (int)cx, y2 = !(cy > 0.0) ? (int)cy - 1 : (int)cy, z2 = !(cz > 0.0) ? (int)cz - 1 : (int)cz;
             return v + nd->Displacement * ValueNoise(x2, y2, z2, 0);
+        }
+
+        // ---- PqsMapDecal (and Tangent) ----
+
+        private static float DecalSmooth(float u, float v, float edge, float oneMinus, float reciprocal)
+        {
+            float su = u < edge ? u * reciprocal : u > oneMinus ? (1f - u) * reciprocal : 1f;
+            float sv = v < edge ? v * reciprocal : v > oneMinus ? (1f - v) * reciprocal : 1f;
+            return math.min(su, sv);
+        }
+
+        private static double MapDecal(OpData* op, double h, double dx, double dy, double dz)
+        {
+            double cosA = dx * op->Num[4] + dy * op->Num[5] + dz * op->Num[6];
+            if (math.acos(cosA) > op->Num[7]) return h;
+            float qx = (float)op->Num[0], qy = (float)op->Num[1], qz = (float)op->Num[2], qw = (float)op->Num[3];
+            float px = (float)dx, py = (float)dy, pz = (float)dz;
+            float n1 = qx * 2f, n2 = qy * 2f, n3 = qz * 2f;
+            float n4 = qx * n1, n5 = qy * n2, n6 = qz * n3, n7 = qx * n2, n8 = qx * n3, n9 = qy * n3, n10 = qw * n1, n11 = qw * n2, n12 = qw * n3;
+            float rx = (1f - (n5 + n6)) * px + (n7 - n12) * py + (n8 + n11) * pz;
+            float rz = (n8 - n11) * px + (n9 + n10) * py + (1f - (n4 + n5)) * pz;
+            double sphereR = op->Num[8], radius = op->Num[9];
+            float u = (float)(((double)rx * sphereR / radius + 1.0) * 0.5);
+            float v = (float)(((double)rz * sphereR / radius + 1.0) * 0.5);
+            if (u < 0f || u > 1f || v < 0f || v > 1f) return h;
+            float ha = MapSampleF(op, u, v, 0), alpha = MapSampleF(op, u, v, 1);
+            float sf = DecalSmooth(u, v, (float)op->Num[11], (float)op->Num[12], (float)op->Num[13]);
+            int flags = op->Flags;
+            bool tangent = (flags & 1) != 0, cullBlack = (flags & 2) != 0, absolute = (flags & 8) != 0;
+            if ((flags & 4) != 0) sf *= alpha;
+            double num = 0;
+            if (tangent)
+            {
+                num = op->Deformity * (double)ha / cosA;
+                if (absolute) num += sphereR + op->Num[10];
+            }
+            if (!(sf > 0f)) return h;
+            if (cullBlack && !(ha > 0f)) return h;
+            double target = tangent ? num : absolute ? sphereR + op->Num[10] + op->Deformity * (double)ha : h + op->Deformity * (double)ha;
+            return target * (double)sf + h * (1.0 - (double)sf);
+        }
+
+        // ---- PqsVertexPlanet ----
+
+        private static double SimplexP(NoiseData* n, double x, double y, double z, double persistence)
+        {
+            double total = 0.0, amplitude = 1.0, f = n->Frequency, maxAmplitude = 0.0;
+            for (double itr = 0.0; itr < n->Octaves; itr += 1.0)
+            {
+                total += SimplexSingle(n->Perm, x * f, y * f, z * f) * amplitude;
+                f *= 2.0;
+                maxAmplitude += amplitude;
+                amplitude *= persistence;
+            }
+            return total / maxAmplitude;
+        }
+
+        private static double L(double v2, double v1, double dt) => v1 * dt + v2 * (1.0 - dt);
+
+        private static double VertexPlanet(OpData* op, double dx, double dy, double dz)
+        {
+            double* n = op->Num;
+            NoiseData* continental = op->Noises, ruggedness = op->Noises + 1, smoothing = op->Noises + 2, sharpnessMap = op->Noises + 3;
+            double cDef = 1.0;
+            double c2h = (Simplex(smoothing, dx, dy, dz) + 1.0) * 0.5;
+            double pers = n[0] - n[1] * c2h;
+            double ch = (SimplexP(continental, dx, dy, dz, pers) + 1.0) * 0.5;
+            double sv = (Noise(&op->Noise, dx, dy, dz) + 1.0) * 0.5;
+            sv *= L(n[2], n[2] * n[3], (c2h + sv) * 0.5);
+            double smv = (Simplex(sharpnessMap, dx, dy, dz) + 1.0) * 0.5;
+            smv = smv < n[4] ? n[4] : smv > n[5] ? n[5] : smv;
+            smv = (smv - n[4]) / (n[5] - n[4]) * n[6];
+            sv += L(0.0, sv, smv);
+            ch += sv;
+            cDef += n[2] * n[6];
+            ch /= cDef;
+            double oceanLevel = n[7];
+            double delta = (ch - oceanLevel) / (1.0 - oceanLevel);
+            double vh;
+            if (ch < oceanLevel) vh = (op->Flags & 1) != 0 ? 0.0 - n[8] : delta * n[9] - n[8];
+            else
+            {
+                double rp = n[10] * delta;
+                double rh = (SimplexP(ruggedness, dx, dy, dz, rp) + 1.0) * 0.5 * delta * delta;
+                ch = delta * n[11] + rh * n[12];
+                ch /= n[11] + n[12];
+                double t2 = ch * ch, t3 = t2 * ch;
+                ch = 0.0 * (2.0 * t3 - 3.0 * t2 + 1.0) + n[13] * (t3 - 2.0 * t2 + ch) + 1.0 * (-2.0 * t3 + 3.0 * t2) + n[14] * (t3 - t2);
+                vh = ch;
+            }
+            return Round5(vh) * op->Deformity;
+        }
+
+        // Math.Round(value, 5): scaled, rounded half to even, scaled back
+        private static double Round5(double value)
+        {
+            if (!(math.abs(value) < 1e16)) return value;
+            double x = value * 100000.0;
+            double r = math.floor(x), f = x - r;
+            if (f > 0.5 || (f == 0.5 && math.fmod(r, 2.0) != 0.0)) r += 1.0;
+            return r / 100000.0;
+        }
+
+        // ---- PqsLandControl ----
+
+        private static double LerpRange(double* r, double p)
+        {
+            if (!(p <= r[0]))
+            {
+                if (!(p >= r[3]))
+                {
+                    if (p < r[1]) return (p - r[0]) * r[4];
+                    if (p <= r[2]) return 1.0;
+                    if (p < r[3]) return 1.0 - (p - r[2]) * r[5];
+                    return 0.0;
+                }
+            }
+            return 0.0;
+        }
+
+        private const int Stride = 28;
+
+        private static double LandControl(OpData* op, double h, double u, double v, double dx, double dy, double dz)
+        {
+            double* n = op->Num;
+            double sphereR = n[0];
+            int count = (int)n[5];
+            bool wrap = (op->Flags & 2) != 0;
+            double vHeight = (op->Flags & 1) != 0 ? (double)MapSample(op, u, v) : (h - sphereR) / n[1];
+            vHeight += n[2] * Simplex(&op->Noise, dx, dy, dz);
+            if (vHeight > 1.0) vHeight = 1.0;
+            double vLat = v + n[3] * Simplex(&op->Noise2, dx, dy, dz);
+            if (vLat > 1.0) vLat = 1.0; else if (vLat < 0.0) vLat = 0.0;
+            double sx = wrap && u < 0.0 ? u + 1.0 : u;
+            double vLon = sx + n[4] * Simplex(&op->Noise3, dx, dy, dz);
+            if (vLon > 1.0) vLon = 1.0; else if (vLon < 0.0) vLon = 0.0;
+            // HeightOnly: nothing to do unless a class that changes the real height is there
+            bool any = false;
+            for (int i = 0; i < count && !any; i++)
+            {
+                double* c = op->Table + i * Stride;
+                if (c[26] == 0.0 && c[27] == 0.0) continue;
+                double alt = LerpRange(c, vHeight);
+                if (alt == 0.0) continue;
+                double lat = LerpRange(c + 6, vLat);
+                if (c[24] != 0.0) lat = math.max(LerpRange(c + 12, vLat), lat);
+                double delta = alt * lat * LerpRange(c + 18, vLon);
+                if (delta == 0.0) continue;
+                double dt = c[25];
+                if (delta * ((Simplex(op->Noises + i, dx, dy, dz) + 1.0) * 0.5) * dt + delta * (1.0 - dt) == 0.0) continue;
+                any = true;
+            }
+            if (!any) return h;
+            double* w = stackalloc double[64];
+            double total = 0.0;
+            for (int i = 0; i < count; i++)
+            {
+                double* c = op->Table + i * Stride;
+                double alt = LerpRange(c, vHeight);
+                double lat = LerpRange(c + 6, vLat);
+                if (c[24] != 0.0) lat = math.max(LerpRange(c + 12, vLat), lat);
+                double lon = LerpRange(c + 18, vLon);
+                double delta = alt * lat * lon;
+                double dt = c[25];
+                delta = delta * ((Simplex(op->Noises + i, dx, dy, dz) + 1.0) * 0.5) * dt + delta * (1.0 - dt);
+                w[i] = delta;
+                if (delta != 0.0) total += delta;
+            }
+            for (int i = 0; i < count; i++)
+            {
+                if (w[i] == 0.0) continue;
+                double* c = op->Table + i * Stride;
+                double delta = w[i] / total;
+                if (delta > 0.0)
+                {
+                    if (c[26] != 0.0 && h - sphereR < c[26]) h = sphereR + delta * c[26];
+                    h += delta * c[27];
+                }
+            }
+            return h;
+        }
+
+        // ---- PqsMap.SampleF: MapSO's single-precision coordinates, any channel ----
+
+        private static float PxC(OpData* op, int x, int y, int c)
+        {
+            int w = op->MapWidth, i = x + y * w;
+            if (i < 0) i = 0; else if (i >= w * op->MapHeight) i = w * op->MapHeight - 1;
+            return op->Map[i * op->MapChannels + c];
+        }
+
+        private static float MapSampleF(OpData* op, float x, float y, int c)
+        {
+            int w = op->MapWidth, hgt = op->MapHeight, minX, maxX, minY, maxY;
+            float midX, midY;
+            x = math.abs(x - (float)math.floor((double)x));
+            float cx = x * (float)w;
+            minX = (int)math.floor((double)cx); maxX = (int)math.ceil((double)cx); midX = cx - (float)minX;
+            if (maxX == w) maxX = 0;
+            if (op->MapKopernicus != 0)
+            {
+                y = y < 0f ? 0f : y > 0.99999f ? 0.99999f : y;
+                float cy = y * (float)hgt;
+                minY = (int)math.floor((double)cy); maxY = (int)math.ceil((double)cy); midY = cy - (float)minY;
+                if (maxY >= hgt) maxY = hgt - 1;
+            }
+            else
+            {
+                y = math.abs(y - (float)math.floor((double)y));
+                float cy = y * (float)hgt;
+                minY = (int)math.floor((double)cy); maxY = (int)math.ceil((double)cy); midY = cy - (float)minY;
+                if (maxY == hgt) maxY = 0;
+            }
+            return LerpF(LerpF(PxC(op, minX, minY, c), PxC(op, maxX, minY, c), midX), LerpF(PxC(op, minX, maxY, c), PxC(op, maxX, maxY, c), midX), midY);
         }
 
         // ---- PqsMap.Sample, channel 0 ----
@@ -491,7 +711,14 @@ namespace VolumetricAsteroids.Burst
                         o->MapKopernicus = p.MapKopernicus ? 1 : 0;
                     }
                     Fill(&o->Noise, p.Noise); Fill(&o->Noise2, p.Noise2); Fill(&o->Noise3, p.Noise3);
-                    for (int k = 0; k < 12 && k < p.Num.Length; k++) o->Num[k] = p.Num[k];
+                    for (int k = 0; k < 16 && k < p.Num.Length; k++) o->Num[k] = p.Num[k];
+                    o->Flags = p.Flags;
+                    if (p.Table != null) o->Table = (double*)Copy(p.Table);
+                    if (p.Noises != null)
+                    {
+                        o->Noises = (NoiseData*)Alloc(sizeof(NoiseData) * Math.Max(1, p.Noises.Length));
+                        for (int k = 0; k < p.Noises.Length; k++) { o->Noises[k] = default; Fill(o->Noises + k, p.Noises[k]); }
+                    }
                     if (p.Curve != null) o->Curve = (float*)Copy(p.Curve);
                     if (p.Curve2 != null) o->Curve2 = (float*)Copy(p.Curve2);
                 }

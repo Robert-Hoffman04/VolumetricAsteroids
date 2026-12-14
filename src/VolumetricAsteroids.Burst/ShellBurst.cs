@@ -31,7 +31,7 @@ namespace VolumetricAsteroids.Burst
         // Layout under Burst, 0 when run as managed code. KSPBurst puts back the last built library when its compiler fails,
         // and that one's code reads the data as an older build laid it out: then this gives an older number and the
         // kernels stay managed. Raise Version whenever the kernels' data changes; the sizes catch a forgotten raise.
-        public const int Version = 2;
+        public const int Version = 3;
         public static int Layout => Version * 1000000 + sizeof(OpData) * 1000 + sizeof(NoiseData) * 10 + sizeof(ShellParams) % 10;
         [BurstCompile]
         public static int Probe() { int v = Layout; Discard(ref v); return v; }

@@ -12,7 +12,8 @@ namespace VolumetricAsteroids.Core.Pqs
     public enum PqsOpKind
     {
         HeightMap = 1, SimplexHeight = 2, HeightNoise = 3, VertexVoronoi = 4, HeightOffset = 5, FlattenOcean = 6, NoiseVertHeight = 7,
-        Curve2 = 8, RidgedAltitudeCurve = 9, SimplexHeightMap = 10, FlattenArea = 11, VoronoiCraters = 12,
+        Curve2 = 8, RidgedAltitudeCurve = 9, SimplexHeightMap = 10, FlattenArea = 11, VoronoiCraters = 12, MapDecal = 13, VertexPlanet = 14,
+        LandControl = 15,
     }
     public enum PqsNoiseKind { Simplex = 1, Perlin = 2, Billow = 3, Ridged = 4, Voronoi = 5 }
 
@@ -25,10 +26,15 @@ namespace VolumetricAsteroids.Core.Pqs
         public bool Absolute;
         public PqsNoisePlan Noise, Noise2, Noise3;
         /// <summary>Further constants, per kind (see each mod's Plan).</summary>
-        public double[] Num = new double[12];
+        public double[] Num = new double[16];
+        /// <summary>Switches, per kind.</summary>
+        public int Flags;
+        /// <summary>More noises, and a table of further constants, per kind.</summary>
+        public PqsNoisePlan[] Noises;
+        public double[] Table;
         /// <summary>Curves as keys count, then times, values, in tangents, out tangents.</summary>
         public float[] Curve, Curve2;
-        public float[] Map; // row-major, MapChannels per pixel; channel 0 read
+        public float[] Map; // row-major, MapChannels per pixel
         public int MapWidth, MapHeight, MapChannels;
         public bool MapKopernicus;
     }
