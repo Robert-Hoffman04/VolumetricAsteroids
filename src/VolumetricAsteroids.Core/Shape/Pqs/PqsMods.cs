@@ -141,6 +141,7 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsVertexVoronoi(PqsVoronoi v, double deformation) { _v = v; _deformation = deformation; Name = "VertexVoronoi"; }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v) { Double3 d = v.Dir; v.Height += _v.Value(d.X, d.Y, d.Z) * _deformation; }
+        internal override PqsOpPlan Plan() => new PqsOpPlan { Kind = PqsOpKind.VertexVoronoi, Deformity = _deformation, Noise = _v.Plan() };
         public override Interval Bound(PqsCone c, Interval h) => Add(h, Pad(Scale(_v.Near(c.Dir, c.Chord), _deformation)));
     }
 
@@ -151,6 +152,7 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsHeightOffset(double offset) { _offset = offset; Name = "VertexHeightOffset"; }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v) => v.Height += _offset;
+        internal override PqsOpPlan Plan() => new PqsOpPlan { Kind = PqsOpKind.HeightOffset, Offset = _offset };
         public override Interval Bound(PqsCone c, Interval h) => new Interval(h.Lo + _offset, h.Hi + _offset);
     }
 
@@ -161,6 +163,7 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsFlattenOcean(double oceanRad) { _oceanRad = oceanRad; Name = "FlattenOcean"; }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v) { if (v.Height < _oceanRad) v.Height = _oceanRad; }
+        internal override PqsOpPlan Plan() => new PqsOpPlan { Kind = PqsOpKind.FlattenOcean, Offset = _oceanRad };
         public override Interval Bound(PqsCone c, Interval h) => new Interval(Math.Max(h.Lo, _oceanRad), Math.Max(h.Hi, _oceanRad));
     }
 
@@ -185,6 +188,14 @@ namespace VolumetricAsteroids.Core.Pqs
         private readonly PqsNoise _n; private readonly float _deformity, _start, _end; private readonly double _hDeltaR, _rMin, _rDelta;
         public PqsHeightNoiseVertHeight(PqsNoise n, float deformity, float start, float end, double hDeltaR, double radiusMin, double radiusDelta)
         { _n = n; _deformity = deformity; _start = start; _end = end; _hDeltaR = hDeltaR; _rMin = radiusMin; _rDelta = radiusDelta; Name = "VertexHeightNoiseVertHeight"; }
+        internal override PqsOpPlan Plan()
+        {
+            PqsNoisePlan n = _n.Plan();
+            if (n == null) return null;
+            var op = new PqsOpPlan { Kind = PqsOpKind.NoiseVertHeight, Deformity = _deformity, Noise = n };
+            op.Num[0] = _start; op.Num[1] = _end; op.Num[2] = _hDeltaR; op.Num[3] = _rMin; op.Num[4] = _rDelta;
+            return op;
+        }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v)
         {
@@ -216,6 +227,12 @@ namespace VolumetricAsteroids.Core.Pqs
         private readonly float _deformity; private readonly double _start, _end, _hDeltaR, _rMin;
         public PqsHeightCurve2(PqsRidged add, PqsRidged sub, PqsSimplex s, PqsCurve curve, float deformity, double start, double end, double hDeltaR, double radiusMin)
         { _add = add; _sub = sub; _s = s; _curve = curve; _deformity = deformity; _start = start; _end = end; _hDeltaR = hDeltaR; _rMin = radiusMin; Name = "VertexHeightNoiseVertHeightCurve2"; }
+        internal override PqsOpPlan Plan()
+        {
+            var op = new PqsOpPlan { Kind = PqsOpKind.Curve2, Deformity = _deformity, Noise = _add.Plan(), Noise2 = _sub.Plan(), Noise3 = _s.Plan(), Curve = _curve.Plan() };
+            op.Num[0] = _start; op.Num[1] = _end; op.Num[2] = _hDeltaR; op.Num[3] = _rMin;
+            return op;
+        }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v)
         {
@@ -256,6 +273,12 @@ namespace VolumetricAsteroids.Core.Pqs
         private readonly float _deformity, _ridgedMinimum; private readonly double _start, _end, _hDeltaR, _rMin;
         public PqsRidgedAltitudeCurve(PqsRidged add, PqsSimplex s, PqsCurve curve, float deformity, float ridgedMinimum, double start, double end, double hDeltaR, double radiusMin)
         { _add = add; _s = s; _curve = curve; _deformity = deformity; _ridgedMinimum = ridgedMinimum; _start = start; _end = end; _hDeltaR = hDeltaR; _rMin = radiusMin; Name = "VertexRidgedAltitudeCurve"; }
+        internal override PqsOpPlan Plan()
+        {
+            var op = new PqsOpPlan { Kind = PqsOpKind.RidgedAltitudeCurve, Deformity = _deformity, Noise = _add.Plan(), Noise3 = _s.Plan(), Curve = _curve.Plan() };
+            op.Num[0] = _start; op.Num[1] = _end; op.Num[2] = _hDeltaR; op.Num[3] = _rMin; op.Num[4] = _ridgedMinimum;
+            return op;
+        }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v)
         {
@@ -289,6 +312,12 @@ namespace VolumetricAsteroids.Core.Pqs
         private readonly PqsSimplex _s; private readonly PqsMap _map; private readonly double _deformity, _hDeltaR; private readonly float _start, _end;
         public PqsSimplexHeightMap(PqsSimplex s, PqsMap map, double deformity, float start, float end, double hDeltaR)
         { _s = s; _map = map; _deformity = deformity; _start = start; _end = end; _hDeltaR = hDeltaR; Name = "VertexSimplexHeightMap"; }
+        internal override PqsOpPlan Plan()
+        {
+            PqsOpPlan op = _map.Plan(new PqsOpPlan { Kind = PqsOpKind.SimplexHeightMap, Deformity = _deformity, Noise = _s.Plan() });
+            op.Num[0] = _start; op.Num[1] = _end; op.Num[2] = _hDeltaR;
+            return op;
+        }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v)
         {
@@ -315,6 +344,13 @@ namespace VolumetricAsteroids.Core.Pqs
         private readonly Double3 _pos; private readonly double _inner, _outer, _incl, _delta, _flatR, _smoothStart, _smoothEnd; private readonly bool _removeScatter;
         public PqsFlattenArea(Double3 posNorm, double angleInner, double angleOuter, double angleQuadInclusion, double angleDelta, double flattenToRadius, double smoothStart, double smoothEnd, bool removeScatter)
         { _pos = posNorm; _inner = angleInner; _outer = angleOuter; _incl = angleQuadInclusion; _delta = angleDelta; _flatR = flattenToRadius; _smoothStart = smoothStart; _smoothEnd = smoothEnd; _removeScatter = removeScatter; Name = "FlattenArea"; }
+        internal override PqsOpPlan Plan()
+        {
+            var op = new PqsOpPlan { Kind = PqsOpKind.FlattenArea };
+            double[] n = op.Num;
+            n[0] = _pos.X; n[1] = _pos.Y; n[2] = _pos.Z; n[3] = _inner; n[4] = _outer; n[5] = _incl; n[6] = _delta; n[7] = _flatR; n[8] = _smoothStart; n[9] = _smoothEnd;
+            return op;
+        }
         public override bool ChangesHeight => true;
         public override void Height(PqsVertex v)
         {
@@ -357,6 +393,12 @@ namespace VolumetricAsteroids.Core.Pqs
             _jitterMax = jm;
         }
         private readonly double _jitterMax;
+        internal override PqsOpPlan Plan()
+        {
+            var op = new PqsOpPlan { Kind = PqsOpKind.VoronoiCraters, Deformity = _deformation, Noise = _vor.Plan(), Noise3 = _s.Plan(), Curve = _crater.Plan(), Curve2 = _jitterCurve.Plan() };
+            op.Num[0] = _jitter; op.Num[1] = _jitterHeight;
+            return op;
+        }
         public override int SlotCount => 1;
         public override bool ChangesHeight => true;
         public override bool Paints => true;

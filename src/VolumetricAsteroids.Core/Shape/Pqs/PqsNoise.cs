@@ -573,6 +573,7 @@ namespace VolumetricAsteroids.Core.Pqs
     {
         private readonly double _frequency, _displacement; private readonly bool _distance; private readonly int _seed;
         public PqsVoronoi(double frequency, double displacement, int seed, bool distance) { _frequency = frequency; _displacement = displacement; _seed = seed; _distance = distance; }
+        internal override PqsNoisePlan Plan() => new PqsNoisePlan { Kind = PqsNoiseKind.Voronoi, Frequency = _frequency, Displacement = _displacement, Seed = _seed, Distance = _distance };
 
         // the nearest seed is never further than the cell diagonal plus jitter (2 * sqrt 3); its value is in [-1, 1]
         public override double Slope => double.PositiveInfinity; // jumps between cells

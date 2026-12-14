@@ -47,8 +47,8 @@ if [ -n "${FULLMODS:-}${ODPT:-}" ]; then
   printf '\n[[mappings]]\nsource = "%s"\ntarget = "GameData/OnDemandPartTextures"\nreadonly = true\n' "$PROJECTS/KSPOnDemandTextures/deploy/GameData/OnDemandPartTextures" >>"$I/instance.toml"
 fi
 # KSPBurst (a dependency): the plugins (KSPBurst-Lite) with the compiler archive (KSPBurst) mapped into the same folder.
-# The stock instance's base install has it already; BURST=0 runs without it (the managed fallback).
-if [ "$NAME" = volasteroids-retooled ] && [ "${BURST:-1}" != 0 ]; then
+# Both games; BURST=0 runs without it (the managed fallback).
+if [ "${BURST:-1}" != 0 ]; then
   printf '\n[[mappings]]\nsource = "${MOD}/KSPBurst-Lite/v1.7.4.15/content/GameData/000_KSPBurst"\ntarget = "GameData/000_KSPBurst"\nreadonly = true\n' >>"$I/instance.toml"
   printf '\n[[mappings]]\nsource = "${MOD}/KSPBurst/v1.7.4.11/content/GameData/000_KSPBurst/com.unity.burst@1.7.4.zip"\ntarget = "GameData/000_KSPBurst/com.unity.burst@1.7.4.zip"\nreadonly = true\n' >>"$I/instance.toml"
 fi
@@ -122,7 +122,7 @@ tail -1 "$RUN/watchdog.log"; tail -3 "$RUN/launch.out"
 [ -z "$why" ] || { echo "$why"; exit 1; }
 bad=0
 grep -aE "\[VolumetricAsteroids\] loaded" "$RUN/KSP.log" || { echo "FAIL no version line"; bad=1; }
-grep -aE "Assembly 'VolumetricAsteroids[^']*'.*(missing|failed)|(Load|MissingMethod|MissingField)Exception\b" "$RUN/KSP.log" | grep -av "\] Patch [A-Za-z]* applied" | grep -av "'VolumetricAsteroidsBurst' is missing" && { echo "FAIL load error"; bad=1; }
+grep -aE "Assembly 'VolumetricAsteroids[^']*'.*(missing|failed)|(Load|MissingMethod|MissingField)Exception\b" "$RUN/KSP.log" | grep -av "\] Patch [A-Za-z]* applied" | grep -av "'VolumetricAsteroidsBurst' is missing" | grep -av "newer than the game's .* may fail with MissingMethodException" && { echo "FAIL load error"; bad=1; }
 echo "exceptions logged: $(grep -acE '^\[EXC|^\[ERR' "$RUN/KSP.log")"
 grep -E "^(ok|FAIL|NOTE|RESULT)" "$T"
 grep -q "^RESULT PASS" "$T" || bad=1

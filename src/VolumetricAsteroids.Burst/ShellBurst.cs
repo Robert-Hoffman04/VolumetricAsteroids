@@ -28,9 +28,13 @@ namespace VolumetricAsteroids.Burst
         public delegate void Eval(double* x, double* y, double* z, double* result, int count, float* a, float* b, ShellParams* p);
         public delegate int ProbeFn();
 
-        // 1 under Burst, 0 when run as managed code
+        // Layout under Burst, 0 when run as managed code. KSPBurst puts back the last built library when its compiler fails,
+        // and that one's code reads the data as an older build laid it out: then this gives an older number and the
+        // kernels stay managed. Raise Version whenever the kernels' data changes; the sizes catch a forgotten raise.
+        public const int Version = 2;
+        public static int Layout => Version * 1000000 + sizeof(OpData) * 1000 + sizeof(NoiseData) * 10 + sizeof(ShellParams) % 10;
         [BurstCompile]
-        public static int Probe() { int v = 1; Discard(ref v); return v; }
+        public static int Probe() { int v = Layout; Discard(ref v); return v; }
         [BurstDiscard] private static void Discard(ref int v) { v = 0; }
 
         private const double K = 4 / 3.141592653589793; // 4 / Math.PI
@@ -112,7 +116,7 @@ namespace VolumetricAsteroids.Burst
             try
             {
                 int probe = BurstCompiler.CompileFunctionPointer<ShellBurst.ProbeFn>(ShellBurst.Probe).Invoke();
-                if (probe != 1) { Debug.Log("[VolumetricAsteroids] Burst kernels not compiled; using managed code"); return; }
+                if (probe != ShellBurst.Layout) { Debug.Log("[VolumetricAsteroids] Burst kernels not compiled (" + probe + "); using managed code"); return; }
                 Kernels.Shell = new BurstShellKernel(BurstCompiler.CompileFunctionPointer<ShellBurst.Eval>(ShellBurst.Evaluate));
                 Kernels.Pqs = new BurstPqsCompiler(BurstCompiler.CompileFunctionPointer<PqsBurst.HeightFn>(PqsBurst.Height));
                 Debug.Log("[VolumetricAsteroids] Burst kernels on: shell, terrain heights");

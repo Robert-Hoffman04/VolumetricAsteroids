@@ -9,8 +9,12 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsOpPlan[] Ops;
     }
 
-    public enum PqsOpKind { HeightMap = 1, SimplexHeight = 2, HeightNoise = 3 }
-    public enum PqsNoiseKind { Simplex = 1, Perlin = 2, Billow = 3, Ridged = 4 }
+    public enum PqsOpKind
+    {
+        HeightMap = 1, SimplexHeight = 2, HeightNoise = 3, VertexVoronoi = 4, HeightOffset = 5, FlattenOcean = 6, NoiseVertHeight = 7,
+        Curve2 = 8, RidgedAltitudeCurve = 9, SimplexHeightMap = 10, FlattenArea = 11, VoronoiCraters = 12,
+    }
+    public enum PqsNoiseKind { Simplex = 1, Perlin = 2, Billow = 3, Ridged = 4, Voronoi = 5 }
 
     /// <summary>One height mod: HeightMap adds Offset + Deformity * map(u, v); SimplexHeight adds the noise times Deformity (or,
     /// Absolute, (noise + 1) / 2 times it); HeightNoise adds the noise times Deformity.</summary>
@@ -19,7 +23,11 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsOpKind Kind;
         public double Deformity, Offset;
         public bool Absolute;
-        public PqsNoisePlan Noise;
+        public PqsNoisePlan Noise, Noise2, Noise3;
+        /// <summary>Further constants, per kind (see each mod's Plan).</summary>
+        public double[] Num = new double[12];
+        /// <summary>Curves as keys count, then times, values, in tangents, out tangents.</summary>
+        public float[] Curve, Curve2;
         public float[] Map; // row-major, MapChannels per pixel; channel 0 read
         public int MapWidth, MapHeight, MapChannels;
         public bool MapKopernicus;
@@ -33,8 +41,9 @@ namespace VolumetricAsteroids.Core.Pqs
         public PqsNoiseKind Kind;
         public int[] Perm;
         public double[] Vectors, Weights;
-        public double Octaves, Persistence, Frequency, Lacunarity;
+        public double Octaves, Persistence, Frequency, Lacunarity, Displacement;
         public int OctaveCount, Seed, Quality;
+        public bool Distance;
     }
 
     /// <summary>A height stack run outside managed code.</summary>

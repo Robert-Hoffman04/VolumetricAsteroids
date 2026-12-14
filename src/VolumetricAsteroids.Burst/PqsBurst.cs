@@ -11,7 +11,8 @@ namespace VolumetricAsteroids.Burst
     public unsafe struct NoiseData
     {
         public int Kind, Quality, OctaveCount, Seed;
-        public double Octaves, Persistence, Frequency, Lacunarity;
+        public double Octaves, Persistence, Frequency, Lacunarity, Displacement;
+        public int Distance;
         public int* Perm;
         public double* Vectors, Weights;
     }
@@ -21,7 +22,10 @@ namespace VolumetricAsteroids.Burst
         public int Kind, Absolute, MapWidth, MapHeight, MapChannels, MapKopernicus;
         public double Deformity, Offset;
         public float* Map;
-        public NoiseData Noise;
+        public float* Curve;
+        public float* Curve2;
+        public NoiseData Noise, Noise2, Noise3;
+        public fixed double Num[12];
     }
 
     public unsafe struct StackData
@@ -76,9 +80,167 @@ namespace VolumetricAsteroids.Burst
                             break;
                         }
                     case 3: h += Noise(&op->Noise, dx, dy, dz) * op->Deformity; break;
+                    case 4: h += Voronoi(&op->Noise, dx, dy, dz) * op->Deformity; break;
+                    case 5: h += op->Offset; break;
+                    case 6: if (h < op->Offset) h = op->Offset; break;
+                    case 7:
+                        {
+                            // PqsHeightNoiseVertHeight
+                            double r = (h - op->Num[3]) / op->Num[4];
+                            if (!(r >= op->Num[0]) || !(r <= op->Num[1])) break;
+                            r = (r - op->Num[0]) * op->Num[2];
+                            double n = Noise(&op->Noise, dx, dy, dz);
+                            if (n < -1.0) n = -1.0;
+                            if (n > 1.0) n = 1.0;
+                            h += (n + 1.0) * 0.5 * op->Deformity * r;
+                            break;
+                        }
+                    case 8:
+                        {
+                            // PqsHeightCurve2
+                            float t = CurveTime(h - op->Num[3], op->Num[0], op->Num[1], op->Num[2]);
+                            double sv = (Simplex(&op->Noise3, dx, dy, dz) + 1.0) * 0.5 * (double)Curve(op->Curve, t);
+                            if (sv == 0.0) break;
+                            double r = Noise(&op->Noise, dx, dy, dz) - Noise(&op->Noise2, dx, dy, dz);
+                            if (r < -1.0) r = -1.0;
+                            if (r > 1.0) r = 1.0;
+                            h += (r + 1.0) * 0.5 * op->Deformity * sv;
+                            break;
+                        }
+                    case 9:
+                        {
+                            // PqsRidgedAltitudeCurve
+                            float t = CurveTime(h - op->Num[3], op->Num[0], op->Num[1], op->Num[2]);
+                            double sv = (Simplex(&op->Noise3, dx, dy, dz) + 1.0) * 0.5;
+                            if (sv == 0.0) break;
+                            double r = math.max(op->Num[4], Noise(&op->Noise, dx, dy, dz)) * math.max(sv, 0.0);
+                            if (r < -1.0) r = -1.0;
+                            if (r > 1.0) r = 1.0;
+                            h += r * op->Deformity * (double)Curve(op->Curve, t);
+                            break;
+                        }
+                    case 10:
+                        {
+                            // PqsSimplexHeightMap
+                            double m = MapSample(op, u, v);
+                            if (!(m >= op->Num[0]) || !(m <= op->Num[1])) break;
+                            m = (m - op->Num[0]) * op->Num[2];
+                            h += (Simplex(&op->Noise, dx, dy, dz) + 1.0) * 0.5 * op->Deformity * m;
+                            break;
+                        }
+                    case 11:
+                        {
+                            // PqsFlattenArea
+                            double a = math.acos(dx * op->Num[0] + dy * op->Num[1] + dz * op->Num[2]);
+                            if (!(a < op->Num[5])) break;
+                            if (!(a < op->Num[4])) break;
+                            if (a < op->Num[3]) { h = op->Num[7]; break; }
+                            double t = (a - op->Num[3]) / op->Num[6];
+                            double t2 = t * t, t3 = t2 * t;
+                            h = op->Num[7] * (2.0 * t3 - 3.0 * t2 + 1.0) + op->Num[8] * (t3 - 2.0 * t2 + t) + h * (-2.0 * t3 + 3.0 * t2) + op->Num[9] * (t3 - t2);
+                            break;
+                        }
+                    case 12:
+                        {
+                            // PqsVoronoiCraters
+                            float vorH = (float)Voronoi(&op->Noise, dx, dy, dz);
+                            float spxH = (float)Simplex(&op->Noise3, dx, dy, dz);
+                            float jtt = spxH * (float)op->Num[0] * Curve(op->Curve2, vorH);
+                            float r = vorH + jtt;
+                            float hc = Curve(op->Curve, r);
+                            h += ((double)hc + (double)((float)op->Num[1] * jtt * hc)) * op->Deformity;
+                            break;
+                        }
                 }
             }
             return h;
+        }
+
+        // the curve mods' time: h <= start 0, h >= end 1, else (h - start) * hDeltaR in single precision
+        private static float CurveTime(double h, double start, double end, double hDeltaR)
+        {
+            if (h <= start) return 0f;
+            if (h >= end) return 1f;
+            return (float)((h - start) * hDeltaR);
+        }
+
+        // ---- PqsCurve.Evaluate: c[0] keys, then times, values, in tangents, out tangents ----
+
+        private static float Curve(float* c, float t)
+        {
+            int n = (int)c[0];
+            float* T = c + 1, V = c + 1 + n, In = c + 1 + 2 * n, Out = c + 1 + 3 * n;
+            if (n == 0) return 0f;
+            if (n == 1 || t <= T[0]) return V[0];
+            if (t >= T[n - 1]) return V[n - 1];
+            int i = 0;
+            while (i < n - 2 && t >= T[i + 1]) i++;
+            float t0 = T[i], t1 = T[i + 1];
+            float m0 = Out[i], m1 = In[i + 1];
+            if (math.isinf(m0) || math.isinf(m1)) return V[i];
+            float ddx = t1 - t0;
+            if (ddx < 0.0001f) ddx = 0.0001f;
+            float dy = V[i + 1] - V[i];
+            float length = 1f / (ddx * ddx);
+            float d1 = m0 * ddx, d2 = m1 * ddx;
+            float c0 = (d1 + d2 - dy - dy) * length / ddx;
+            float c1 = (dy + dy + dy - d1 - d1 - d2) * length;
+            float c2 = m0, c3 = V[i];
+            float x = t - t0;
+            return x * (x * (x * c0 + c1) + c2) + c3;
+        }
+
+        // ---- PqsVoronoi ----
+
+        private static int IntValue(int x, int y, int z, int seed)
+        {
+            int n = (1619 * x + 31337 * y + 6971 * z + 1013 * seed) & 0x7FFFFFFF;
+            n = (n >> 13) ^ n;
+            return (n * (n * n * 60493 + 19990303) + 1376312589) & 0x7FFFFFFF;
+        }
+        private static double ValueNoise(int x, int y, int z, int seed) => 1.0 - (double)IntValue(x, y, z, seed) / 1073741824.0;
+        private static double Gap(int k, double x) { double g = math.max(0.0, math.max(k - 1 - x, x - (k + 1))); return g * g; }
+
+        private static double Voronoi(NoiseData* nd, double x, double y, double z)
+        {
+            const double Sqrt3 = 1.7320508075688772;
+            int seed = nd->Seed;
+            x *= nd->Frequency; y *= nd->Frequency; z *= nd->Frequency;
+            int xi = !(x > 0.0) ? (int)x - 1 : (int)x, yi = !(y > 0.0) ? (int)y - 1 : (int)y, zi = !(z > 0.0) ? (int)z - 1 : (int)z;
+            double best = 2147483647.0, cx = 0, cy = 0, cz = 0;
+            double probe;
+            {
+                double ex = (double)xi + ValueNoise(xi, yi, zi, seed) - x, ey = (double)yi + ValueNoise(xi, yi, zi, seed + 1) - y, ez = (double)zi + ValueNoise(xi, yi, zi, seed + 2) - z;
+                probe = (ex * ex + ey * ey + ez * ez) * (1 + 1e-9) + 1e-12;
+            }
+            for (int i = zi - 2; i <= zi + 2; i++)
+            {
+                double lz = Gap(i, z); if (lz > probe) continue;
+                for (int j = yi - 2; j <= yi + 2; j++)
+                {
+                    double ly = lz + Gap(j, y); if (ly > probe) continue;
+                    for (int k = xi - 2; k <= xi + 2; k++)
+                    {
+                        if (ly + Gap(k, x) > probe) continue;
+                        double px = (double)k + ValueNoise(k, j, i, seed);
+                        double py = (double)j + ValueNoise(k, j, i, seed + 1);
+                        double pz = (double)i + ValueNoise(k, j, i, seed + 2);
+                        double ex = px - x, ey = py - y, ez = pz - z;
+                        double d = ex * ex + ey * ey + ez * ez;
+                        if (!(d < best)) continue;
+                        best = d; cx = px; cy = py; cz = pz;
+                    }
+                }
+            }
+            double v;
+            if (nd->Distance != 0)
+            {
+                double ex = cx - x, ey = cy - y, ez = cz - z;
+                v = math.sqrt(ex * ex + ey * ey + ez * ez) * Sqrt3 - 1.0;
+            }
+            else v = 0.0;
+            int x2 = !(cx > 0.0) ? (int)cx - 1 : (int)cx, y2 = !(cy > 0.0) ? (int)cy - 1 : (int)cy, z2 = !(cz > 0.0) ? (int)cz - 1 : (int)cz;
+            return v + nd->Displacement * ValueNoise(x2, y2, z2, 0);
         }
 
         // ---- PqsMap.Sample, channel 0 ----
@@ -243,6 +405,7 @@ namespace VolumetricAsteroids.Burst
             switch (nd->Kind)
             {
                 case 1: return Simplex(nd, x, y, z);
+                case 5: return Voronoi(nd, x, y, z);
                 case 2:
                     {
                         double v = 0.0, amp = 1.0;
@@ -327,16 +490,22 @@ namespace VolumetricAsteroids.Burst
                         o->Map = (float*)Copy(p.Map); o->MapWidth = p.MapWidth; o->MapHeight = p.MapHeight; o->MapChannels = p.MapChannels;
                         o->MapKopernicus = p.MapKopernicus ? 1 : 0;
                     }
-                    if (p.Noise != null)
-                    {
-                        PqsNoisePlan n = p.Noise;
-                        o->Noise.Kind = (int)n.Kind; o->Noise.Quality = n.Quality; o->Noise.OctaveCount = n.OctaveCount; o->Noise.Seed = n.Seed;
-                        o->Noise.Octaves = n.Octaves; o->Noise.Persistence = n.Persistence; o->Noise.Frequency = n.Frequency; o->Noise.Lacunarity = n.Lacunarity;
-                        if (n.Perm != null) o->Noise.Perm = (int*)Copy(n.Perm);
-                        if (n.Vectors != null) o->Noise.Vectors = (double*)Copy(n.Vectors);
-                        if (n.Weights != null) o->Noise.Weights = (double*)Copy(n.Weights);
-                    }
+                    Fill(&o->Noise, p.Noise); Fill(&o->Noise2, p.Noise2); Fill(&o->Noise3, p.Noise3);
+                    for (int k = 0; k < 12 && k < p.Num.Length; k++) o->Num[k] = p.Num[k];
+                    if (p.Curve != null) o->Curve = (float*)Copy(p.Curve);
+                    if (p.Curve2 != null) o->Curve2 = (float*)Copy(p.Curve2);
                 }
+            }
+
+            private void Fill(NoiseData* d, PqsNoisePlan n)
+            {
+                if (n == null) return;
+                d->Kind = (int)n.Kind; d->Quality = n.Quality; d->OctaveCount = n.OctaveCount; d->Seed = n.Seed;
+                d->Octaves = n.Octaves; d->Persistence = n.Persistence; d->Frequency = n.Frequency; d->Lacunarity = n.Lacunarity;
+                d->Displacement = n.Displacement; d->Distance = n.Distance ? 1 : 0;
+                if (n.Perm != null) d->Perm = (int*)Copy(n.Perm);
+                if (n.Vectors != null) d->Vectors = (double*)Copy(n.Vectors);
+                if (n.Weights != null) d->Weights = (double*)Copy(n.Weights);
             }
 
             private IntPtr Alloc(int bytes) { IntPtr p = Marshal.AllocHGlobal(bytes); _blocks.Add(p); return p; }

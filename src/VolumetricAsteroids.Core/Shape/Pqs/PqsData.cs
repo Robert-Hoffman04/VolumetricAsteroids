@@ -16,6 +16,15 @@ namespace VolumetricAsteroids.Core.Pqs
             _t = (float[])time.Clone(); _v = (float[])value.Clone(); _in = (float[])inTangent.Clone(); _out = (float[])outTangent.Clone();
         }
 
+        internal float[] Plan()
+        {
+            int n = _t.Length;
+            var a = new float[1 + 4 * n];
+            a[0] = n;
+            Array.Copy(_t, 0, a, 1, n); Array.Copy(_v, 0, a, 1 + n, n); Array.Copy(_in, 0, a, 1 + 2 * n, n); Array.Copy(_out, 0, a, 1 + 3 * n, n);
+            return a;
+        }
+
         public float Evaluate(float t)
         {
             int n = _t.Length;
