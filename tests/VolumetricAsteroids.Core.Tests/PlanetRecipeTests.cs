@@ -257,6 +257,34 @@ public class PlanetRecipeTests
     }
 
     [Fact]
+    public void DirectionMapIsSmoothAndMeetsAtFaceEdges()
+    {
+        // bumps a few texels long, as a planet's
+        var map = new DirectionMap(64, 1000, d => (1000 + 100 * Math.Sin(d.X * 13 + 1) * Math.Cos(d.Y * 11) * Math.Sin(d.Z * 12 + 2), 500 + 100 * Math.Sin(d.Y * 14)));
+        var rng = new Random(5);
+        double Edge(Double3 d) { double[] c = { Math.Abs(d.X), Math.Abs(d.Y), Math.Abs(d.Z) }; Array.Sort(c); return c[2] - c[1]; }
+        for (int n = 0; n < 4000; n++)
+        {
+            // along a great circle, steps a 20th of a texel: neighbouring slopes differ a little, never by a crease (and no jump at a face's edge)
+            Double3 a = new Double3(rng.NextDouble() - 0.5, rng.NextDouble() - 0.5, rng.NextDouble() - 0.5).Normalized, t = new Double3(rng.NextDouble() - 0.5, rng.NextDouble() - 0.5, rng.NextDouble() - 0.5).Normalized;
+            if (n % 2 == 0) a = new Double3(Math.Sign(a.X), Math.Sign(a.Y), (rng.NextDouble() - 0.5) * 1.8).Normalized; // on an edge between faces; at the 8 corners, where three meet, the last texel may be off by a hair
+            const double h = 0.00125;
+            double V(double s) { map.At((a + t * s).Normalized, out double c, out _); return c; }
+            double x0 = V(-h), x1 = V(0), x2 = V(h);
+            // the grid bends at a face's edge, and the slope with it a little, but the two faces' values meet (a 1e-9 step across changes nothing)
+            if (n % 2 == 0) Assert.True(Math.Abs(V(1e-9) - V(-1e-9)) < 1e-3, "jump at " + a.X + " " + a.Y + " " + a.Z);
+            else if (Edge(a) > 0.01) Assert.True(Math.Abs(x2 - 2 * x1 + x0) < 0.15, "bend " + (x2 - 2 * x1 + x0) + " at " + a.X + " " + a.Y + " " + a.Z);
+            map.Range(a, 0.02, out double lo, out double hi, out double lo2, out double hi2);
+            for (int k = 0; k < 8; k++)
+            {
+                Double3 o = new Double3(rng.NextDouble() - 0.5, rng.NextDouble() - 0.5, rng.NextDouble() - 0.5).Normalized;
+                map.At((a + o * 0.019).Normalized, out double c, out double f);
+                Assert.InRange(c, lo, hi); Assert.InRange(f, lo2, hi2);
+            }
+        }
+    }
+
+    [Fact]
     public void AbsoluteShellCeilingNeverAboveItsAltitude()
     {
         double R = S.Sphere.Radius, ca = Math.Floor(S.Min - R) - 10, fa = ca - 40;

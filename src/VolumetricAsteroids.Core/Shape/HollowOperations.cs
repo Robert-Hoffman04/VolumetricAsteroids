@@ -281,7 +281,8 @@ namespace VolumetricAsteroids.Core
     /// </summary>
     /// <summary>
     /// Two values that depend on direction only (a shell's ceiling and floor radii), baked once per body into an equal-angle cube map
-    /// and read bilinearly. Every detail level reads the same function, so neighbouring levels agree at their shared borders; a
+    /// and read as a uniform cubic B-spline: smooth in value, slope and curvature (read bilinearly, flat facets with creases along the
+    /// texels' edges showed as steps in the rock). Its weights are positive, so values stay within the 16 texels read. Every detail level reads the same function, so neighbouring levels agree at their shared borders; a
     /// min/max pyramid over the texels bounds a cone of directions without asking the terrain again.
     /// </summary>
     public sealed class DirectionMap
@@ -296,7 +297,8 @@ namespace VolumetricAsteroids.Core
         /// <summary>Milliseconds the last bake took (wall clock).</summary>
         public static long LastBakeMs;
         public long Bytes { get; }
-        /// <summary>The stored values per face, (N + 1)^2 each, row j then column i, less <see cref="Offset"/> (read only).</summary>
+        /// <summary>The stored values per face, (N + 3)^2 each, row j then column i, both from -1 to N + 1 (the spline reads one texel past
+        /// each edge), less <see cref="Offset"/> (read only).</summary>
         public float[][] FacesA => _a;
         public float[][] FacesB => _b;
         public double Offset => _offset;
@@ -306,7 +308,7 @@ namespace VolumetricAsteroids.Core
         {
             var w = System.Diagnostics.Stopwatch.StartNew();
             N = n; _offset = offset;
-            int m = n + 1;
+            int m = n + 3;
             for (int f = 0; f < 6; f++) { _a[f] = new float[m * m]; _b[f] = new float[m * m]; }
             System.Threading.Tasks.Parallel.For(0, 6 * m, row =>
             {
@@ -314,7 +316,7 @@ namespace VolumetricAsteroids.Core
                 float[] a = _a[f], b = _b[f];
                 for (int i = 0; i < m; i++)
                 {
-                    (double va, double vb) = fill(Dir(f, i, j));
+                    (double va, double vb) = fill(Dir(f, i - 1, j - 1));
                     a[j * m + i] = (float)(va - offset); b[j * m + i] = (float)(vb - offset);
                 }
             });
@@ -329,8 +331,8 @@ namespace VolumetricAsteroids.Core
                     for (int ci = 0; ci < cells; ci++)
                     {
                         float a0 = float.MaxValue, a1 = float.MinValue, b0 = a0, b1 = a1;
-                        for (int j = cj * Base; j <= (cj + 1) * Base; j++)
-                            for (int i = ci * Base; i <= (ci + 1) * Base; i++)
+                        for (int j = cj * Base; j <= (cj + 1) * Base + 2; j++) // and the texel either side: the spline reads them
+                            for (int i = ci * Base; i <= (ci + 1) * Base + 2; i++)
                             {
                                 float va = _a[f][j * m + i], vb = _b[f][j * m + i];
                                 if (va < a0) a0 = va; if (va > a1) a1 = va; if (vb < b0) b0 = vb; if (vb > b1) b1 = vb;
@@ -370,7 +372,13 @@ namespace VolumetricAsteroids.Core
 
         private Double3 Dir(int f, int i, int j)
         {
+            // a texel past an edge is the neighbouring face's own texel next to that edge, so both faces read the same spline along it
+            bool iOut = i < 0 || i > N, jOut = j < 0 || j > N;
+            if (iOut && (jOut || j == 0 || j == N) || jOut && (i == 0 || i == N)) { i = Math.Max(0, Math.Min(N, i)); j = Math.Max(0, Math.Min(N, j)); iOut = jOut = false; }
             double s = (f & 1) == 0 ? 1 : -1, u = Math.Tan((2.0 * i / N - 1) * Math.PI / 4), v = Math.Tan((2.0 * j / N - 1) * Math.PI / 4);
+            double inside = Math.Tan((1 - 2.0 / N) * Math.PI / 4);
+            if (iOut) { s *= inside; u = i < 0 ? -1 : 1; }
+            if (jOut) { s *= inside; v = j < 0 ? -1 : 1; }
             int k = f >> 1;
             var p = new double[3];
             p[k] = s; p[(k + 1) % 3] = u; p[(k + 2) % 3] = v;
@@ -391,13 +399,24 @@ namespace VolumetricAsteroids.Core
         public void At(Double3 d, out double a, out double b)
         {
             Coords(d, out int f, out double fu, out double fv);
-            int m = N + 1;
+            int m = N + 3;
             int i = Math.Min(N - 1, Math.Max(0, (int)fu)), j = Math.Min(N - 1, Math.Max(0, (int)fv));
             double tu = Math.Min(1, Math.Max(0, fu - i)), tv = Math.Min(1, Math.Max(0, fv - j));
-            int q = j * m + i;
+            Weights(tu, out double u0, out double u1, out double u2, out double u3);
+            Weights(tv, out double v0, out double v1, out double v2, out double v3);
+            int q = j * m + i; // the texel before (i, j) on both axes
             float[] A = _a[f], B = _b[f];
-            a = (A[q] * (1 - tu) + A[q + 1] * tu) * (1 - tv) + (A[q + m] * (1 - tu) + A[q + m + 1] * tu) * tv + _offset;
-            b = (B[q] * (1 - tu) + B[q + 1] * tu) * (1 - tv) + (B[q + m] * (1 - tu) + B[q + m + 1] * tu) * tv + _offset;
+            double Row(float[] t, int p) => t[p] * u0 + t[p + 1] * u1 + t[p + 2] * u2 + t[p + 3] * u3;
+            a = Row(A, q) * v0 + Row(A, q + m) * v1 + Row(A, q + 2 * m) * v2 + Row(A, q + 3 * m) * v3 + _offset;
+            b = Row(B, q) * v0 + Row(B, q + m) * v1 + Row(B, q + 2 * m) * v2 + Row(B, q + 3 * m) * v3 + _offset;
+        }
+
+        /// <summary>The uniform cubic B-spline's weights of four texels in a row, t from the second to the third.</summary>
+        private static void Weights(double t, out double w0, out double w1, out double w2, out double w3)
+        {
+            double s = 1 - t;
+            w0 = s * s * s / 6; w3 = t * t * t / 6;
+            w1 = (4 - 6 * t * t + 3 * t * t * t) / 6; w2 = (4 - 6 * s * s + 3 * s * s * s) / 6;
         }
 
         /// <summary>Lowest and highest of both values over a cone of directions (whole map when the cone is wide).</summary>
@@ -435,11 +454,11 @@ namespace VolumetricAsteroids.Core
         {
             if (Math.Max(i1 - i0, j1 - j0) <= 24)
             {
-                // a small rectangle: the vertices themselves (bilinear values stay within them), far tighter than a pyramid cell
-                int m = N + 1;
+                // a small rectangle: the vertices themselves and one either side (the spline stays within them), far tighter than a pyramid cell
+                int m = N + 3;
                 float[] A = _a[f], B = _b[f];
-                for (int j = j0; j <= j1; j++)
-                    for (int i = i0, q = j * m + i0; i <= i1; i++, q++)
+                for (int j = j0; j <= j1 + 2; j++)
+                    for (int i = i0, q = j * m + i0; i <= i1 + 2; i++, q++)
                     {
                         float va = A[q], vb = B[q];
                         if (va < a0) a0 = va; if (va > a1) a1 = va; if (vb < b0) b0 = vb; if (vb > b1) b1 = vb;
@@ -598,6 +617,9 @@ namespace VolumetricAsteroids.Core
         {
             double l = c.Length;
             DirectionMap m = Map;
+            // wholly above every ceiling (the crust over a subsurface ocean, where digs near the surface are): the map's own
+            // extremes bound it without scanning its texels, which every chunk check near a dig asked millions of times
+            if (l - r > m.AHi) return new Interval(Math.Min(m.ALo - (l + r), l - r - Math.Min(m.BHi, m.AHi)), m.AHi - (l - r));
             double cLo = m.ALo, cHi = m.AHi, fLo = m.BLo, fHi = m.BHi;
             if (l - r > _min * 0.25) m.Range(c * (1 / l), Math.Asin(Math.Min(1, r / l)), out cLo, out cHi, out fLo, out fHi);
             fLo = Math.Min(fLo, cLo); fHi = Math.Min(fHi, cHi);

@@ -7,6 +7,13 @@
 - `shell` operation: a hollow layer under the surface with a rough ceiling and floor (own seeds, ceiling kept under a crust) for subsurface oceans; works on planets and asteroids.
 - `shell` absolute mode: `ceilingAltitude` / `floorAltitude` place the shell at fixed altitudes, with ceiling bumps only going down, for a full subsurface ocean under a crust of exact minimum thickness.
 - Fix: inside a subsurface ocean or deep cave, rock under the planet's lowest ground is no longer sunlit beyond the sun's shadow range (5 km in flight): the far shell floor showed as a pale, sunlit band along its horizon. Away from the camera that rock now gets no sunlight; near it, its own shadows and craft lamps light it as before.
+- Vall has a subsurface ocean: a 5 km thick shell 500 m under its lowest ground, full of water.
+- The cheat menu's Set Position accepts altitudes below the ground and below sea level.
+- The flight camera is no longer pushed up out of the ground on replaced planets.
+- Digging in planets with caves or a shell is faster.
+- Fix: with the Deferred mod, the whole ground of a planet with caves or a shell no longer turns black at times while craft and rocks stay sunlit.
+- Fix: a recipe ocean using Kerbin's water is drawn when Scatterer is installed (Scatterer hides Kerbin's own ocean material, and it was copied hidden).
+- Fix: shell ceilings and floors are smooth instead of faceted in steps.
 - Fix: the surface of planets with caves or a shell no longer shows cracks along detail-level borders: deep rock reads the same from every node, so neighbouring nodes and levels build matching borders.
 - Fix: reloading a save with a craft resting in a dug hole no longer sometimes destroys it ("crashed through terrain") during loading: such craft are saved LANDED and held at their saved spot until the ground is ready.
 - Fix: on a body whose recipe ocean moves sea level, the terrain altitude KSP reports now counts from sea level like every other altitude (craft placed on the ground no longer hang above it waiting for ground contact).

@@ -28,7 +28,7 @@ cp "$REPO/tools/instances/$NAME.toml" "$I/instance.toml"
 # 0-byte DLL, Version.Parse throws and no plugin loads. Delete them at any depth; kspvfs makes the
 # mount points of current mappings again when it maps them. Empty .cfg leftovers only make load errors.
 find "$I/game/GameData" \( -name '*.dll' -o -name '*.cfg' \) -type f -size 0 -print -delete 2>/dev/null
-# FULLMODS=1: also every mod the with-mod instance enables, for this run only (not what this instance already maps)
+# FULLMODS=1: also every mod the with-mod instance enables, for this run only (not what this instance already maps); EXCLUDE="Deferred ..." leaves those out
 rm -f "$I/mods.lock.json"
 if [ -n "${FULLMODS:-}" ]; then
   python3 - "$PROJECTS/KSPLauncher/graphical-launcher-test-v2/data/instances/with-mod/mods.lock.json" "$I/instance.toml" "$I/mods.lock.json" <<'EOF'
@@ -37,7 +37,8 @@ lock = json.load(open(sys.argv[1]))
 have = set(re.findall(r'target = "([^"]+)"', open(sys.argv[2]).read()))
 import os
 only = set(os.environ.get("MODLIST", "").split())
-lock["mods"] = [m for m in lock["mods"] if m.get("enabled") and not any(x["target"] in have for x in m["mappings"]) and (not only or m["identifier"] in only)]
+skip = set(os.environ.get("EXCLUDE", "").split())
+lock["mods"] = [m for m in lock["mods"] if m.get("enabled") and not any(x["target"] in have for x in m["mappings"]) and (not only or m["identifier"] in only) and m["identifier"] not in skip]
 json.dump(lock, open(sys.argv[3], "w"), indent=1)
 print("full mod set:", len(lock["mods"]), "mods")
 EOF

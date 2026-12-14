@@ -30,6 +30,9 @@ namespace VolumetricAsteroidsDev
             else if (words[0] == "planetshape") go.AddComponent<PlanetShapeTest>();
             else if (words[0] == "planetcave") go.AddComponent<PlanetCaveTest>();
             else if (words[0] == "planetshell") go.AddComponent<PlanetShellTest>();
+            else if (words[0] == "planetjump") go.AddComponent<PlanetJumpTest>();
+            else if (words[0] == "planetsea") go.AddComponent<PlanetSeaTest>();
+            else if (words[0] == "planetdark") go.AddComponent<PlanetDarkTest>();
             else if (words[0] == "planetsurface") go.AddComponent<PlanetShellTest>().SurfaceOnly = words.Length > 1 ? words[1] : "Vall";
             else if (words[0] == "planetocean") { var t = go.AddComponent<PlanetOceanTest>(); if (words.Length > 1) t.Body = words[1]; }
             else if (words[0] == "planets") go.AddComponent<PlanetTest>().Only = words.Skip(1).ToArray();

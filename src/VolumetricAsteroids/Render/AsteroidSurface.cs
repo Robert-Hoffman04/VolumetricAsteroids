@@ -141,21 +141,30 @@ namespace VolumetricAsteroids
 
         // Buried rock: the sun lights it like open ground wherever its shadows stop (QualitySettings.shadowDistance, 5 km in flight),
         // so beyond that a subsurface ocean's floor, km under the crust, was drawn sunlit (a pale band along the floor's horizon).
+        // Not by a layer the sun's culling mask leaves out: deferred rendering marks such layers in stencil bits, the terrain shaders
+        // (Parallax's, and Deferred's of stock's) write the stencil themselves, and then the sun could skip the whole ground: black.
         private float _buriedBelow;
-        private int _buriedLayer = -1;
         private float _buriedCheck;
+        private Material[] _dark;
 
         /// <summary>Planets: triangles lying wholly nearer the centre than <paramref name="radius"/> (under the lowest ground, so
-        /// rock is over them) are drawn by a renderer of their own. Away from the camera it is on <paramref name="layer"/>, one the
-        /// camera draws and no sun lights, so they get the ambient light only: what the rock's shadow, which ends at the shadow
-        /// distance, gives them nearer. Near the camera they stay on the surface's layer, in the sun's shadows and lamps' light.</summary>
-        public void Bury(float radius, int layer) { _buriedBelow = radius; _buriedLayer = layer; }
+        /// rock is over them) are drawn by a renderer of their own. Away from the camera it has an unlit material of the ambient
+        /// light's brightness: what the rock's shadow, which ends at the shadow distance, gives them nearer. Near the camera they
+        /// have the surface's material, in the sun's shadows and lamps' light. False if the game lacks the unlit shader.</summary>
+        public bool Bury(float radius)
+        {
+            Shader s = Shader.Find("Unlit/Color");
+            if (s == null) return false;
+            if (_dark == null) _dark = new[] { new Material(s) { name = "VolumetricAsteroidBuried" } };
+            _buriedBelow = radius;
+            return true;
+        }
 
-        /// <summary>For tests: the buried radius and layer (0 and -1: off).</summary>
+        /// <summary>For tests: the buried radius (0: off) and the far buried rock's material.</summary>
         public float BuriedBelow => _buriedBelow;
-        public int BuriedLayer => _buriedLayer;
+        public Material BuriedMaterial => _dark?[0];
 
-        /// <summary>Within this distance of the camera buried triangles keep the surface's layer: well inside the sun's shadow
+        /// <summary>Within this distance of the camera buried triangles keep the surface's material: well inside the sun's shadow
         /// distance (a piece reaches a third of its distance past its nearest point), and the reach of lamps. 0 without shadows.</summary>
         private static float BuriedNear()
         {
@@ -165,16 +174,17 @@ namespace VolumetricAsteroids
 
         private void PlaceUnder(Piece p, Vector3 eye, float near)
         {
-            int layer = p.Under.bounds.SqrDistance(eye) < near * near ? _layer : _buriedLayer;
-            if (p.Under.gameObject.layer != layer) p.Under.gameObject.layer = layer;
+            Material[] mats = p.Under.bounds.SqrDistance(eye) < near * near ? p.Materials : _dark;
+            if (p.Under.sharedMaterial != mats[0]) p.Under.sharedMaterials = mats;
         }
 
         private void PlaceBuried()
         {
-            if (_buriedLayer < 0 || Time.realtimeSinceStartup < _buriedCheck) return;
+            if (_dark == null || Time.realtimeSinceStartup < _buriedCheck) return;
             _buriedCheck = Time.realtimeSinceStartup + 0.2f;
             Camera c = Camera.main;
             if (c == null) return;
+            _dark[0].color = RenderSettings.ambientLight * 0.5f; // the ambient light on middling grey rock
             Vector3 eye = c.transform.position; float near = BuriedNear();
             foreach (Piece p in _shown.Values) if (p != null && p.HasUnder) PlaceUnder(p, eye, near);
         }
@@ -674,7 +684,7 @@ namespace VolumetricAsteroids
             LodCache cache = _lodCache;
             if (surface.Projections == null) surface.Projections = new ProjectionCache();
             bool planet = _planet;
-            float buried = _buriedLayer >= 0 ? _buriedBelow : 0;
+            float buried = _buriedBelow;
             var have = new HashSet<LodKey>(_shown.Keys);
             WorkQueue.Add(() =>
             {
@@ -1028,7 +1038,7 @@ namespace VolumetricAsteroids
                     + string.Join(" ", System.Linq.Enumerable.ToArray(System.Linq.Enumerable.Select(levels, x => x.Key + ":" + x.Value + (x.Key < r.LevelMade.Length ? "/" + r.LevelMade[x.Key] + "/" + (r.LevelTicks[x.Key] * 1000.0 / Stopwatch.Frequency).ToString("F0") : ""))))
                     + "; all pieces so far " + LodMesher.Pieces + ": rejected before sampling " + LodMesher.Rejected + " (by the grid " + LodMesher.GridRejected + "), one-sided after sampling " + LodMesher.OneSided + ", no triangles " + LodMesher.Empty
                     + "; height evaluations " + RadialGrid.Evaluations + " (" + (LodMesher.Pieces - LodMesher.Rejected > 0 ? (RadialGrid.Evaluations / (double)(LodMesher.Pieces - LodMesher.Rejected)).ToString("F0") : "0") + " per sampled piece), vertices on height(dir) " + LodMesher.Radial + ", moved by the field " + LodMesher.Moved + ", projections reused " + LodMesher.Reused);
-                Debug.Log("[VolumetricAsteroids] surface profile " + LastBuildMs.ToString("F0") + " ms build, " + r.Missing + " made: " + Profile.Since(r.ProfileAtStart)
+                Debug.Log("[VolumetricAsteroids] surface profile " + LastBuildMs.ToString("F0") + " ms build, " + r.Missing + " made, swap " + watch.Elapsed.TotalMilliseconds.ToString("F0") + " ms on the main thread: " + Profile.Since(r.ProfileAtStart)
                     + "; to the field so far: by volume per level " + string.Join(" ", LodMesher.TouchedVolume) + ", by edits " + LodMesher.TouchedEdits + ", box too large " + LodMesher.TouchedLarge);
             }
             LastSwapMs = watch.Elapsed.TotalMilliseconds;
@@ -1074,6 +1084,7 @@ namespace VolumetricAsteroids
             foreach (Piece p in _pool) { Destroy(p.Mesh); if (p.UnderMesh != null) Destroy(p.UnderMesh); }
             // a glowing rock's dug material is its own; the others share theirs
             if (_cut != null && _ownCut) Destroy(_cut.Material);
+            if (_dark != null) Destroy(_dark[0]);
         }
     }
 }

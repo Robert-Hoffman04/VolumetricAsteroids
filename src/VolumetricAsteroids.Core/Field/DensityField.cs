@@ -433,16 +433,18 @@ namespace VolumetricAsteroids.Core
             scratch.SetGrid(ox, oy, oz, n, VoxelSize * (1 << level));
             long tp = Profile.Now();
             double[] undug = null;
-            if (grid != null && Height != null) grid.Densities(Height, GridStep(level), scratch);
+            if (grid != null && Height != null) { grid.Densities(Height, GridStep(level), scratch); Profile.Add(Profile.SGridDens, tp, scratch.Count); }
             else if (grid == null && CoarseGround(level, ground))
             {
+                long tq = Profile.Now();
                 byte[] mask = _gridMask.Value;
                 if (mask.Length < n * n * n) _gridMask.Value = mask = new byte[n * n * n];
                 Array.Clear(mask, 0, n * n * n);
                 GroundBoxes(level, ox, oy, oz, n, mask);
+                Profile.Add(Profile.SGroundBoxes, tq); tq = Profile.Now();
                 int exact = 0;
                 for (int i = 0, m = n * n * n; i < m; i++) if (mask[i] == 0) exact++;
-                if (exact == n * n * n) Undug.Evaluate(scratch);
+                if (exact == n * n * n) { Undug.Evaluate(scratch); Profile.Add(Profile.SUndug, tq, exact); }
                 else
                 {
                     double step = GridStep(level);
@@ -454,11 +456,13 @@ namespace VolumetricAsteroids.Core
                         if (mask[i] != 0) scratch.D[i] = ground.Interpolated(Height, step, x, y, z) - Math.Sqrt(x * x + y * y + z * z);
                         else { sub.X[k] = x; sub.Y[k] = y; sub.Z[k] = z; k++; }
                     }
+                    Profile.Add(Profile.SGroundGrid, tq, n * n * n - exact); tq = Profile.Now();
                     if (sub != null)
                     {
                         Undug.Evaluate(sub);
                         for (int i = 0, k = 0, m = n * n * n; i < m; i++) if (mask[i] == 0) scratch.D[i] = sub.D[k++];
                     }
+                    Profile.Add(Profile.SUndug, tq, exact);
                 }
                 if (edits && Volume != null)
                 {
@@ -466,7 +470,9 @@ namespace VolumetricAsteroids.Core
                     if (undug.Length < n * n * n) _undugMany.Value = undug = new double[n * n * n];
                     Array.Copy(scratch.D, undug, n * n * n);
                 }
+                long ta = Profile.Now();
                 Shape.EvaluateAfterStart(scratch);
+                Profile.Add(Profile.SAfter, ta, n * n * n);
             }
             else if (edits && Volume != null && Undug != null && Shape.StartsWith(Undug))
             {
@@ -483,7 +489,9 @@ namespace VolumetricAsteroids.Core
             ChunkCoord at = default;
             bool found = false, cave = false;
             byte[] plain = null;
-            if (edits && tree.IsEmpty && Volume != null)
+            // a block no dig touches reads exactly as with no digs at all: the same bound-decided boxes, not a chunk check per sample
+            // (once anything was dug, every block touching a subsurface ocean's shell anywhere on the body took the slow path)
+            if (edits && Volume != null && (tree.IsEmpty || NoEditsAround(tree, level, ox, oy, oz, n)))
             {
                 plain = _plain.Value;
                 if (plain.Length < n * n * n) _plain.Value = plain = new byte[n * n * n];
@@ -494,6 +502,12 @@ namespace VolumetricAsteroids.Core
                 for (int i = 0, m = n * n * n; i < m; i++) if (plain[i] == 3) plain[i] = 2;
             }
             Profile.Add(Profile.SPlain, tp); tp = Profile.Now();
+            // the whole block by one bound: where no chunk it touches can be lowered by the volume stage (dug ground far above a
+            // subsurface ocean's ceiling), no sample asks its own chunk - a coarse block's samples each fall in their own chunk,
+            // millions of chunk checks per dig's rebuild
+            bool noCave = edits && Volume != null
+                && NoCaveIn(new Double3((ox << level) * VoxelSize, (oy << level) * VoxelSize, (oz << level) * VoxelSize),
+                            new Double3(((ox + n - 1) << level) * VoxelSize, ((oy + n - 1) << level) * VoxelSize, ((oz + n - 1) << level) * VoxelSize));
             for (int z = 0, p = 0; z < n; z++)
                 for (int y = 0; y < n; y++)
                     for (int x = 0; x < n; x++, p++)
@@ -504,13 +518,23 @@ namespace VolumetricAsteroids.Core
                         {
                             int sx = (ox + x) << level, sy = (oy + y) << level, sz = (oz + z) << level;
                             ChunkCoord c = ChunkCoord.FromCell(sx, sy, sz);
-                            if (!found || !c.Equals(at)) { last = tree.Find(0, c); at = c; found = true; cave = last == null && VolumeChunk(c); }
+                            if (!found || !c.Equals(at)) { last = tree.Find(0, c); at = c; found = true; cave = last == null && !noCave && VolumeChunk(c); }
                             if (last != null) d = WithEdits(d, last.At(sx & 15, sy & 15, sz & 15));
                             else if (cave) d = CaveSample(d, sx * VoxelSize, sy * VoxelSize, sz * VoxelSize, undug != null ? undug[p] : double.NaN); // as a dug chunk's
                         }
                         result[p] = d;
                     }
             Profile.Add(Profile.SLoop, tp);
+        }
+
+        /// <summary>Whether no node of the tree at this level within one chunk of the block's samples has edits.</summary>
+        private static bool NoEditsAround(EditTree tree, int level, int ox, int oy, int oz, int n)
+        {
+            for (int z = (oz >> 4) - 1; z <= ((oz + n - 1) >> 4) + 1; z++)
+                for (int y = (oy >> 4) - 1; y <= ((oy + n - 1) >> 4) + 1; y++)
+                    for (int x = (ox >> 4) - 1; x <= ((ox + n - 1) >> 4) + 1; x++)
+                        if (tree.Find(level, new ChunkCoord(x, y, z)) != null) return false;
+            return true;
         }
 
         private readonly ThreadLocal<int[]> _manyIdx = new ThreadLocal<int[]>(() => new int[0]), _manyTmp = new ThreadLocal<int[]>(() => new int[0]);

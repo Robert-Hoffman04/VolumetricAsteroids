@@ -9,6 +9,7 @@ namespace VolumetricAsteroids
     {
         private void Awake()
         {
+            Profile.MainThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
             Debug.Log("[VolumetricAsteroids] loaded " + typeof(Startup).Assembly.GetName().Version
                 + " on KSP " + Versioning.GetVersionString() + ", Unity " + Application.unityVersion);
         }

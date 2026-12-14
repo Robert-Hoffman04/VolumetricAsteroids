@@ -144,13 +144,13 @@ namespace VolumetricAsteroidsDev
             yield return Shot("shell-water", -0.3f, 0.6f, 25);
             Trace("shell: water shot camera density " + S(Math.Round(Air(FlightCamera.fetch.transform.position), 1)));
             // the shell floor's far side (7 to 40 km off) fills the bottom of these views: past the sun's shadow distance (5 km) it was
-            // drawn sunlit, a pale band along its horizon. It must be on the surface's sunless layer (AsteroidSurface.Bury).
-            Check(t.Surface.BuriedLayer >= 0, "shell: buried rock has a sunless layer (" + t.Surface.BuriedLayer + ", under " + S(Math.Round(t.Surface.BuriedBelow)) + " m from the centre)");
+            // drawn sunlit, a pale band along its horizon. It must have the surface's unlit material (AsteroidSurface.Bury).
+            Check(t.Surface.BuriedMaterial != null, "shell: far buried rock has its unlit material (under " + S(Math.Round(t.Surface.BuriedBelow)) + " m from the centre)");
             void Floor(string shot)
             {
                 var (r, d) = Band(t, k, shot);
                 bool far = r != null && d > 1500;
-                if (far) Check(r.gameObject.layer == t.Surface.BuriedLayer, shot + ": the far shell floor at the bottom (" + S(Math.Round(d)) + " m) is drawn without sunlight (layer " + r.gameObject.layer + ")");
+                if (far) Check(r.sharedMaterial == t.Surface.BuriedMaterial, shot + ": the far shell floor at the bottom (" + S(Math.Round(d)) + " m) is drawn without sunlight (" + r.sharedMaterial.name + ")");
                 else Trace(shot + ": nothing far at the bottom" + (r != null ? " (" + r.name + " at " + S(Math.Round(d)) + " m)" : ""));
             }
             Floor("shell-water");
@@ -294,6 +294,13 @@ namespace VolumetricAsteroidsDev
             Check(t.Shape.Shape.Evaluate(cam()) < 0, "surface: the wide shot camera is in open air");
             if (t.Ocean != null) { t.Ocean.ShowPieces(false); yield return Shot("surface-wide-noocean", pw, 2.0f, 400); t.Ocean.ShowPieces(true); }
             Trace("surface: wide shot camera density " + S(Math.Round(t.Shape.Shape.Evaluate(cam()), 1)));
+            // the stock terrain limit is off: pitched to look up from below, the camera goes under the ground
+            fc.SetDistance(60); fc.camPitch = -0.6f; fc.camHdg = 0.6f;
+            yield return new WaitForSecondsRealtime(2f);
+            Double3 cl = cam(); double under = t.Heights.Height(cl.Normalized) - cl.Length;
+            Trace("surface: camera pitch " + S(Math.Round(fc.camPitch, 2)) + ", " + S(Math.Round(under, 1)) + " m under the ground");
+            Check(under > 10, "surface: the camera goes through the ground (" + S(Math.Round(under, 1)) + " m under it)");
+            yield return Shot("surface-camera-under", -0.6f, 0.6f, 60);
         }
     }
 }

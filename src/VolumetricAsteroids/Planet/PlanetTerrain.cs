@@ -261,22 +261,13 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>Caves and shells reach under the lowest ground, where the sun's shadows, which stop at the shadow distance, no
-        /// longer keep the sun off: rock there, under the lowest ground (less a few voxels), is drawn on a layer the flight camera draws
-        /// and no sun lights (see AsteroidSurface.Bury). That layer: one in the camera's mask and in no directional light's that
-        /// lights the terrain; KSP's TerrainColliders (28) when it qualifies.</summary>
+        /// longer keep the sun off: rock there, under the lowest ground (less a few voxels), is drawn unlit away from the camera
+        /// (see AsteroidSurface.Bury).</summary>
         private void Bury(CelestialBody b)
         {
-            Camera cam = FlightCamera.fetch != null && FlightCamera.fetch.mainCamera != null ? FlightCamera.fetch.mainCamera : Camera.main;
-            int lit = 0, suns = 0;
-            foreach (Light l in FindObjectsOfType<Light>())
-                if (l.type == LightType.Directional && (l.cullingMask & (1 << 15)) != 0) { lit |= l.cullingMask; suns++; }
-            int free = cam != null && suns > 0 ? cam.cullingMask & ~lit & ~(1 << 15) : 0;
-            int layer = (free & (1 << 28)) != 0 ? 28 : -1;
-            for (int i = 0; layer < 0 && i < 32; i++) if ((free & (1 << i)) != 0) layer = i;
-            if (layer < 0) { Debug.LogWarning("[VolumetricAsteroids] planet " + b.bodyName + ": no camera layer without sunlight (camera " + (cam != null ? cam.name : "none") + ", " + suns + " suns), buried rock keeps the sun beyond its shadows"); return; }
             float below = (float)(Heights.Min - 4 * Planets.Voxel);
-            Surface.Bury(below, layer);
-            Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": rock under " + below.ToString("F0") + " m from the centre drawn without sunlight beyond the camera's near range (layer " + layer + ", " + suns + " suns)");
+            if (Surface.Bury(below)) Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": rock under " + below.ToString("F0") + " m from the centre drawn without sunlight beyond the camera's near range");
+            else Debug.LogWarning("[VolumetricAsteroids] planet " + b.bodyName + ": no unlit shader, buried rock keeps the sun beyond its shadows");
         }
 
         /// <summary>A recipe's OCEAN: the body's Radius (KSP's sea level) and ocean fields were already moved by RecipeSeaLevels. The sphere is drawn by the ocean path below: flat at that radius, painted and textured like the
@@ -294,7 +285,9 @@ namespace VolumetricAsteroids
             var flat = new PqsStack(new PqsSphere { Radius = r, RadiusMin = r, RadiusMax = r }, new PqsMod[0]);
             var field = new DensityField(PlanetShape.Of(flat), Planets.Voxel) { Height = flat.Height, HeightRadius = r };
             var lod = new LodSurface { Field = field, LowestRadius = r - 1, HighestRadius = r + 1, OriginStep = 1000 };
-            Material mat = m == b ? src.surfaceMaterial : new Material(src.surfaceMaterial);
+            Material look = OceanLook(src);
+            if (look == null) { Debug.LogWarning("[VolumetricAsteroids] planet " + b.bodyName + " ocean: " + o.Material + "'s ocean has no visible material (" + src.surfaceMaterial.shader.name + "), none made"); return; }
+            Material mat = m == b ? look : new Material(look);
             Ocean = AsteroidSurface.CreatePlanet(b.pqsController.transform, lod, r + 4 * Planets.Voxel, 15, mat, new PlanetPaint(src, paint));
             Ocean.Failed = e => Debug.LogException(e);
             Ocean.FirstFloor = Settings.PlanetFirstFloor;
@@ -306,11 +299,25 @@ namespace VolumetricAsteroids
                 // A copy of another body's ocean material gets none of the per-frame updates its own body's live sphere gives it (the
                 // altitude fades of its PQSMod_CelestialBodyTransform, PQSMod_OceanFX): drive the material body's machinery for our
                 // viewer and mirror the result onto the copy each frame (MirrorOcean).
-                _oceanSrc = src; _oceanCopy = mat;
+                _oceanSrc = src; _oceanCopy = mat; _oceanLook = look;
                 _oceanLink = m.pqsController.GetComponentsInChildren<PQSMod_CelestialBodyTransform>(true).FirstOrDefault(x => x.sphere == m.pqsController);
                 _oceanSrcFx = src.GetComponentsInChildren<PQSMod_OceanFX>(true).FirstOrDefault(x => x.sphere == src && x.modEnabled);
+                if (_oceanSrcFx != null && look != src.surfaceMaterial) _oceanSrcFx.waterMat = look;
             }
-            Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " ocean: sea level " + o.Altitude.ToString("F0") + " m (radius " + r.ToString("F0") + " m), material " + o.Material + " " + src.surfaceMaterial.shader.name);
+            Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + " ocean: sea level " + o.Altitude.ToString("F0") + " m (radius " + r.ToString("F0") + " m), material " + o.Material + " " + look.shader.name + (look != src.surfaceMaterial ? " (in place of " + src.surfaceMaterial.shader.name + ")" : ""));
+        }
+
+        private static bool Invisible(Material m) => m == null || m.shader == null || m.shader.name.IndexOf("invisible", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        /// <summary>An ocean sphere's own material. Scatterer puts Scatterer/invisible in its place and draws its own waves, but only on
+        /// the bodies it has an ocean config for: a recipe's ocean on another body copied the invisible one and never showed. The
+        /// material stock chose stays in the sphere's field for the shader quality (PQS.SetupMaterial's order).</summary>
+        private static Material OceanLook(PQS s)
+        {
+            if (!Invisible(s.surfaceMaterial)) return s.surfaceMaterial;
+            Material[] all = { s.ultraQualitySurfaceMaterial, s.highQualitySurfaceMaterial, s.mediumQualitySurfaceMaterial, s.lowQualitySurfaceMaterial, s.fallbackMaterial };
+            for (int i = Mathf.Clamp(3 - GameSettings.TERRAIN_SHADER_QUALITY, 0, 3); i < all.Length; i++) if (!Invisible(all[i])) return all[i];
+            return all.FirstOrDefault(x => !Invisible(x));
         }
 
         private void StartOcean(PQS pqs)
@@ -545,7 +552,7 @@ namespace VolumetricAsteroids
         }
 
         private PQS _oceanSrc;
-        private Material _oceanCopy;
+        private Material _oceanCopy, _oceanLook;
         private PQSMod_CelestialBodyTransform _oceanLink;
         private PQSMod_OceanFX _oceanSrcFx;
 
@@ -571,7 +578,7 @@ namespace VolumetricAsteroids
                     }
                     _oceanSrcFx.OnUpdateFinished();
                 }
-                _oceanCopy.CopyPropertiesFromMaterial(_oceanSrc.surfaceMaterial);
+                _oceanCopy.CopyPropertiesFromMaterial(_oceanLook);
             }
             catch (Exception e) { Debug.LogException(e); _oceanCopy = null; }
         }
@@ -608,7 +615,7 @@ namespace VolumetricAsteroids
                 if (Body.pqsController != null) Body.pqsController.isActive = false;
             }
             if (_link != null) try { _link.FadeOutSphere(); } catch (Exception e) { Debug.LogException(e); }
-            _link = null; _oceanFx = null; _oceanCopy = null; _oceanSrc = null; _oceanLink = null; _oceanSrcFx = null;
+            _link = null; _oceanFx = null; _oceanCopy = null; _oceanLook = null; _oceanSrc = null; _oceanLink = null; _oceanSrcFx = null;
             if (Surface != null) { Surface.Stop(); Destroy(Surface.gameObject); }
             if (Ocean != null) { Ocean.Stop(); Destroy(Ocean.gameObject); }
             Ocean = null; OceanSphere = null;

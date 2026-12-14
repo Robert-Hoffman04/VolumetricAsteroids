@@ -31,7 +31,7 @@ namespace VolumetricAsteroids.Burst
         // Layout under Burst, 0 when run as managed code. KSPBurst puts back the last built library when its compiler fails,
         // and that one's code reads the data as an older build laid it out: then this gives an older number and the
         // kernels stay managed. Raise Version whenever the kernels' data changes; the sizes catch a forgotten raise.
-        public const int Version = 3;
+        public const int Version = 4;
         public static int Layout => Version * 1000000 + sizeof(OpData) * 1000 + sizeof(NoiseData) * 10 + sizeof(ShellParams) % 10;
         [BurstCompile]
         public static int Probe() { int v = Layout; Discard(ref v); return v; }
@@ -43,7 +43,7 @@ namespace VolumetricAsteroids.Burst
         public static void Evaluate(double* x, double* y, double* z, double* result, int count, float* a, float* b, ShellParams* prm)
         {
             ShellParams P = *prm;
-            int n = P.N, m = n + 1, fs = m * m;
+            int n = P.N, m = n + 3, fs = m * m;
             for (int i = 0; i < count; i++)
             {
                 double qx = (x[i] - P.Ox) * P.InvScale, qy = (y[i] - P.Oy) * P.InvScale, qz = (z[i] - P.Oz) * P.InvScale;
@@ -60,8 +60,17 @@ namespace VolumetricAsteroids.Burst
                 int ii = math.min(n - 1, math.max(0, (int)fu)), jj = math.min(n - 1, math.max(0, (int)fv));
                 double tu = math.min(1.0, math.max(0.0, fu - ii)), tv = math.min(1.0, math.max(0.0, fv - jj));
                 int q = f * fs + jj * m + ii;
-                double c = (a[q] * (1 - tu) + a[q + 1] * tu) * (1 - tv) + (a[q + m] * (1 - tu) + a[q + m + 1] * tu) * tv + P.Offset;
-                double fl = (b[q] * (1 - tu) + b[q + 1] * tu) * (1 - tv) + (b[q + m] * (1 - tu) + b[q + m + 1] * tu) * tv + P.Offset;
+                // uniform cubic B-spline, as DirectionMap.At
+                double su = 1 - tu, sv = 1 - tv;
+                double4 wu = new double4(su * su * su, 4 - 6 * tu * tu + 3 * tu * tu * tu, 4 - 6 * su * su + 3 * su * su * su, tu * tu * tu) / 6;
+                double4 wv = new double4(sv * sv * sv, 4 - 6 * tv * tv + 3 * tv * tv * tv, 4 - 6 * sv * sv + 3 * sv * sv * sv, tv * tv * tv) / 6;
+                double c = P.Offset, fl = P.Offset;
+                for (int row = 0; row < 4; row++)
+                {
+                    int p = q + row * m;
+                    c += wv[row] * math.dot(wu, new double4(a[p], a[p + 1], a[p + 2], a[p + 3]));
+                    fl += wv[row] * math.dot(wu, new double4(b[p], b[p + 1], b[p + 2], b[p + 3]));
+                }
                 result[i] = math.min(c - r, r - math.min(fl, c));
             }
         }
@@ -80,7 +89,7 @@ namespace VolumetricAsteroids.Burst
             public readonly IntPtr A, B;
             public Faces(DirectionMap map)
             {
-                int fs = (map.N + 1) * (map.N + 1);
+                int fs = (map.N + 3) * (map.N + 3);
                 A = Marshal.AllocHGlobal(6 * fs * sizeof(float));
                 B = Marshal.AllocHGlobal(6 * fs * sizeof(float));
                 for (int f = 0; f < 6; f++)

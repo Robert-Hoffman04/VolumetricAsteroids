@@ -309,36 +309,27 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>
-        /// Prevents the flight camera from clipping through cave ceilings or tunnel walls when the active vessel is underground
-        /// (or when the camera itself lands inside solid dug rock).
+        /// Turns off the stock flight camera's terrain limit, so the camera can go through the ground. Stock keeps the camera
+        /// <c>minHeight</c> over the terrain it raycasts under the pivot and over the pivot's own altitude; with
+        /// <c>minHeight</c> far negative neither limit acts. The two tuning fields and <c>minHeight</c> are put back after the
+        /// call, so anything else reading them sees stock values.
         /// </summary>
         [HarmonyPatch(typeof(FlightCamera), "UpdateCameraTransform")]
-        public static class CaveCameraClipPatch
+        public static class CameraTerrainLimitOffPatch
         {
-            public static void Postfix(FlightCamera __instance)
+            public static void Prefix(FlightCamera __instance, out Vector2 __state)
             {
-                if (__instance == null || MapView.MapIsEnabled) return;
-                Vessel v = FlightGlobals.ActiveVessel;
-                PlanetTerrain t = PlanetTerrain.Instance;
-                if (v == null || t == null || t.Body != v.mainBody || t.Field == null || t.Field.Edits.IsEmpty || t.Stack == null || t.Collision == null) return;
-                Transform pivotTr = __instance.transform.parent;
-                Vector3 pivot = pivotTr != null ? pivotTr.position : v.CoM;
-                Vector3 camPos = __instance.transform.position;
-                Vector3 delta = camPos - pivot;
-                float dist = delta.magnitude;
-                if (dist < 0.6f) return;
+                __state = new Vector2(__instance.minHeightAtMinDist, __instance.minHeightAtMaxDist);
+                __instance.minHeightAtMinDist = -1e7f;
+                __instance.minHeightAtMaxDist = -1e7f;
+            }
 
-                Double3 pLocal = t.Collision.Local(pivot);
-                double pr = pLocal.Length;
-                bool pivotUnder = pr > 0 && pr < t.Heights.Height(pLocal * (1.0 / pr)) - 0.5;
-                if (!pivotUnder && t.Field.Evaluate(t.Collision.Local(camPos)) <= 0) return;
-
-                Vector3 dir = delta / dist;
-                if (Physics.SphereCast(pivot, 0.35f, dir, out RaycastHit hit, dist, 1 << 15))
-                {
-                    float safe = Mathf.Max(0.5f, hit.distance - 0.15f);
-                    __instance.transform.position = pivot + dir * safe;
-                }
+            public static void Postfix(FlightCamera __instance, Vector2 __state)
+            {
+                __instance.minHeightAtMinDist = __state.x;
+                __instance.minHeightAtMaxDist = __state.y;
+                __instance.minHeight = Mathf.Lerp(__state.x, __state.y,
+                    Mathf.InverseLerp(__instance.minDistance, __instance.maxDistance, __instance.Distance));
             }
         }
     }

@@ -38,7 +38,7 @@ namespace VolumetricAsteroidsDev
         private IEnumerator Ready(string what)
         {
             yield return Until(() => HighLogic.LoadedSceneIsFlight && FlightGlobals.ready && FlightGlobals.ActiveVessel != null && !FlightGlobals.ActiveVessel.packed
-                && PlanetTerrain.Instance != null && PlanetTerrain.Instance.ShownAt >= 0, 240, what + " flight ready");
+                && (!Settings.Planets || PlanetTerrain.Instance != null && PlanetTerrain.Instance.ShownAt >= 0), 240, what + " flight ready");
             yield return new WaitForSecondsRealtime(3);
         }
 
@@ -99,6 +99,17 @@ namespace VolumetricAsteroidsDev
             GameEvents.onShowUI.Fire();
         }
 
+        private IEnumerator StockShot(string name, float pitch, float hdg, float dist)
+        {
+            GameEvents.onHideUI.Fire();
+            FlightCamera cam = FlightCamera.fetch;
+            cam.SetDistance(dist); cam.camPitch = pitch; cam.camHdg = hdg;
+            yield return new WaitForSecondsRealtime(5);
+            ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-" + name + ".png");
+            yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
+            GameEvents.onShowUI.Fire();
+        }
+
         private static void PlaceLanded(ConfigNode n, CelestialBody b, double lat, double lon, double above)
         {
             // from Radius (sea level), like every vessel altitude: a recipe OCEAN moves Radius off the PQS radius stock's TerrainAltitude uses
@@ -111,17 +122,37 @@ namespace VolumetricAsteroidsDev
             new OrbitSnapshot(new Orbit(0, 0, b.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), b)).Save(on);
         }
 
-        private IEnumerator Dig()
+        /// <summary>
+        /// A site on another body: the sun at least 25 degrees up and the
+        /// flattest ground there (height differences 30 m around it), so the craft stands upright on its drill and the shots are lit.
+        /// </summary>
+        private static void FlatSunlit(CelestialBody k, out double lat, out double lon)
         {
-            CelestialBody k = string.IsNullOrEmpty(BodyName) ? FlightGlobals.GetHomeBody() : FlightGlobals.Bodies.FirstOrDefault(b => b.bodyName.Equals(BodyName, StringComparison.OrdinalIgnoreCase)) ?? FlightGlobals.GetHomeBody();
-            double lat = k == FlightGlobals.GetHomeBody() ? -0.0486 : 25.0;
-            double lon = k == FlightGlobals.GetHomeBody() ? -74.78 : 45.0;
+            Vector3d sun = (Planetarium.fetch.Sun.position - k.position).normalized;
+            double H(double la, double lo) => k.pqsController.GetSurfaceHeight(k.GetRelSurfaceNVector(la, lo));
+            double dl = 30.0 / k.Radius * 180 / Math.PI, best = double.MaxValue;
+            lat = 0; lon = 0;
+            for (double la = -40; la <= 40; la += 2)
+                for (double lo = -180; lo < 180; lo += 2)
+                {
+                    double e = Math.Asin(Vector3d.Dot(k.GetSurfaceNVector(la, lo), sun)) * 180 / Math.PI;
+                    if (e < 25) continue;
+                    double h = H(la, lo), dlo = dl / Math.Max(0.2, Math.Cos(la * Math.PI / 180));
+                    double slope = Math.Max(Math.Max(Math.Abs(H(la + dl, lo) - h), Math.Abs(H(la - dl, lo) - h)), Math.Max(Math.Abs(H(la, lo + dlo) - h), Math.Abs(H(la, lo - dlo) - h)));
+                    if (slope < best) { best = slope; lat = la; lon = lo; }
+                }
+            Trace("dig: site on " + k.bodyName + " lat " + S(lat) + " lon " + S(lon) + ", sun " + S(Math.Round(Math.Asin(Vector3d.Dot(k.GetSurfaceNVector(lat, lon), sun)) * 180 / Math.PI, 1)) + " deg up, ground rises at most " + S(Math.Round(best, 2)) + " m over 30 m");
+        }
+
+        private IEnumerator PlaceAndLoad(CelestialBody k, double lat, double lon, double ut)
+        {
             ConfigNode[] parts = PhysicsSpike.Stack("probeCoreOcto2_v2", "batteryBankMini", "SmallTank", "VABoreHead");
             ConfigNode n = ProtoVessel.CreateVesselNode("ground cutter", VesselType.Probe, new Orbit(0, 0, k.Radius + 100000, 0, 0, 0, Planetarium.GetUniversalTime(), k), 0, parts);
             PlaceLanded(n, k, lat, lon, 3.2);
             Vector3 up = k.bodyTransform.InverseTransformDirection((Vector3)k.GetSurfaceNVector(lat, lon));
             n.SetValue("rot", KSPUtil.WriteQuaternion(Quaternion.FromToRotation(Vector3.up, up)), true);
             Game g = HighLogic.CurrentGame.Updated();
+            if (ut >= 0) g.flightState.universalTime = ut;
             g.flightState.protoVessels.Clear();
             g.flightState.protoVessels.Add(new ProtoVessel(n, g));
             GamePersistence.SaveGame(g, "persistent", Save, SaveMode.OVERWRITE);
@@ -129,6 +160,38 @@ namespace VolumetricAsteroidsDev
             FlightDriver.StartAndFocusVessel(g1, 0);
             yield return new WaitForSecondsRealtime(2);
             yield return Ready("dig");
+        }
+
+        private IEnumerator Dig()
+        {
+            CelestialBody k = string.IsNullOrEmpty(BodyName) ? FlightGlobals.GetHomeBody() : FlightGlobals.Bodies.FirstOrDefault(b => b.bodyName.Equals(BodyName, StringComparison.OrdinalIgnoreCase)) ?? FlightGlobals.GetHomeBody();
+            double lat = k == FlightGlobals.GetHomeBody() ? -0.0486 : 25.0;
+            double lon = k == FlightGlobals.GetHomeBody() ? -74.78 : 45.0;
+            if (k != FlightGlobals.GetHomeBody()) FlatSunlit(k, out lat, out lon);
+            // the space centre scene's picture of another body's rotation can be off (Vall's "sunlit" site came out at night): measured
+            // again at the craft once in flight, and on the night side the site is picked again there and the craft placed anew
+            // a moon can also be in its planet's shadow (Vall behind Jool at a new game's start): then time moves on a third of its orbit
+            double ut = -1;
+            for (int attempt = 0; ; attempt++)
+            {
+                yield return PlaceAndLoad(k, lat, lon, ut);
+                if (k == FlightGlobals.GetHomeBody()) break;
+                Vector3d at0 = FlightGlobals.ActiveVessel.CoMD, sunPos = Planetarium.fetch.Sun.position;
+                double sunUp = Math.Asin(Vector3d.Dot((at0 - k.position).normalized, (sunPos - at0).normalized)) * 180 / Math.PI;
+                CelestialBody shade = null;
+                foreach (CelestialBody o in FlightGlobals.Bodies)
+                {
+                    if (o == k || o == Planetarium.fetch.Sun) continue;
+                    Vector3d d = sunPos - at0; double f = Vector3d.Dot(o.position - at0, d) / d.sqrMagnitude;
+                    if (f > 0 && f < 1 && (at0 + d * f - o.position).magnitude < o.Radius) { shade = o; break; }
+                }
+                Trace("dig: sun " + S(Math.Round(sunUp, 1)) + " deg over the craft's horizon in flight, " + (shade != null ? "eclipsed by " + shade.bodyName : "not eclipsed") + " (attempt " + attempt + ", UT " + S(Math.Round(Planetarium.GetUniversalTime())) + ")");
+                bool lit = sunUp >= 15 && shade == null;
+                if (lit || attempt >= 3) { Check(lit, "dig: the site is in daylight (sun " + S(Math.Round(sunUp, 1)) + " deg up" + (shade != null ? ", eclipsed by " + shade.bodyName : "") + ")"); break; }
+                if (shade != null) { ut = Planetarium.GetUniversalTime() + k.orbit.period / 3; continue; } // same site at the new time, then picked again there
+                FlatSunlit(k, out lat, out lon);
+            }
+            if (!Settings.Planets) { yield return new WaitForSecondsRealtime(10); yield return StockShot("dig-before-stock", 0.3f, 0.5f, 12); yield break; } // the game's own terrain, to compare looks
             Vessel v = FlightGlobals.ActiveVessel;
             PlanetTerrain t = PlanetTerrain.Instance;
             Check(t.Body == k && t.Field != null && t.Collision != null, "dig: " + k.bodyName + "'s ground is ours");

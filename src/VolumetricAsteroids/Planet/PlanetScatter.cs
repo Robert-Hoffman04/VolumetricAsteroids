@@ -288,7 +288,9 @@ namespace VolumetricAsteroids
                     if (_quads.ContainsKey(n.Name)) continue;
                     try
                     {
+                        long tq = VolumetricAsteroids.Core.Profile.Now();
                         PQ q = Make(n);
+                        VolumetricAsteroids.Core.Profile.Add(VolumetricAsteroids.Core.Profile.ScatterQuads, tq);
                         _quads[n.Name] = q;
                         if (n.Sub == _pqs.maxLevel) _maxLevelQuads.Add(q);
                         built++;
