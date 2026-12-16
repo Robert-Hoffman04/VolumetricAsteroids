@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Burst-compiled kernels. KSP loads this only when KSPBurst is installed; without it everything runs managed. -->
   <PropertyGroup>
-    <Version>0.0.5</Version>
+    <Version>0.0.6</Version>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <KspBurst>$(LauncherData)/mod/KSPBurst-Lite/v1.7.4.15/content/GameData/000_KSPBurst/Plugins</KspBurst>
   </PropertyGroup>

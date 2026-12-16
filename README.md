@@ -12,7 +12,12 @@ and mined-out hollows that stay where you made them.
   the surface you see, including inside tunnels.
 - **Digging:** the **RC-125 Rock Cutter** (Utility; Advanced Science Tech) cuts a 2 m tunnel at 0.2 m/s for 6
   electric charge a second. Rock it cuts is gone. Ore stays stock: the rock you remove takes its share of the
-  asteroid's mass and ore with it, and the centre of mass follows. Stock drills work as before.
+  asteroid's mass and ore with it, and the centre of mass follows. Stock drills work as before. Kerbals on EVA can
+  dig with the **RC-15 EVA Hand Drill**, and the **BC-400 Shaped Demolition Charge** blasts holes in rock.
+- **Volumetric planets:** rocky planets and moons (stock, OPM, MPE and Kopernicus bodies) become diggable rock
+  that looks and collides like their stock terrain. Turn it off with `planets = False`, or skip bodies with
+  `planetBlacklist`, in `Settings.cfg`. Works with Parallax Continued, Scatterer and Deferred; with Kerbalism, rock
+  around a habitat shields it from radiation.
 - **Saving:** digs are saved with your game, in small files in the save's folder.
 - **Shape recipes:** other mods and players can give asteroids other shapes, per size class, per Kopernicus
   asteroid group or per body. Planets can be reshaped the same way, by body name: new height detail, caves
@@ -28,7 +33,7 @@ and mined-out hollows that stay where you made them.
 
 The mod is built for KSP 1.12. TweakScale is supported for the Rock Cutter but not required.
 
-KSP Retooled: earlier alpha builds were tested in it too, but this release was only tested in stock KSP 1.12.
+KSP Retooled (Unity 6) works too; this release was tested in both.
 
 ## Settings
 

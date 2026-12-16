@@ -1,34 +1,25 @@
 # Changelog
 
-## Unreleased
+## 0.0.6-alpha (2026-12-16)
 
-- Fix: with Parallax Continued, dug spots and cave walls on replaced planets no longer grow sharp spikes (and the dark patches their shadows made). Parallax displaces its tessellated ground along the vertex normal by a height sampled for even, upward-facing terrain quads; on dug faces facing every way the height jumps between vertices. Pieces reaching caves or digs keep Parallax's texturing without displacement.
-- Entering a new body's sphere of influence in flight no longer freezes the game while its terrain is ported: the port runs on a worker thread, ahead of time for the bodies your planned orbit enters and the bodies next to yours (once the ground is ready). If you get there before the port finishes, the body is built once it is done; near its surface, the loading screen stays up until then. Mun exit to Kerbin with Kopernicus and Parallax: the main thread went from ~250 ms for the port plus ~90 ms for the build to ~1 ms plus ~90 ms.
-- Faster first flight load: only the body you fly at has its terrain ported when the flight scene loads; other replaced bodies are ported on their first visit (stock terrain still never starts on them). Kerbal X launch: the frame behind the loading screen 3.5 -> 1.3 s, ground ready 7.0 -> 5.6 s.
-- Collider streaming plans which ground colliders to load on a worker thread and takes them in a few ms a frame; colliders a part could touch soon are still built at once. Pad launch: no 391 ms collider frame; Mun descent: worst frame 132 -> 42 ms, none over 50 ms.
-- Fix: launching or flying to a craft no longer freezes the old scene for about 2 s without the loading screen (the first flight load ported every body's terrain before the loading screen was drawn); that work now runs behind the loading screen.
-- Fix: landing on a replaced planet no longer jitters: the collider streaming re-checked the same thousands of chunks for surface each time the craft entered a new chunk (50-110 ms frames); the answers are now kept per chunk. Mun descent: 95th-percentile frame 58 -> 8.7 ms, frames over 50 ms 600 -> 2.
-- Fix: with Parallax Continued, lamp-lit cave floors and dug spots on replaced planets no longer show hard-edged dark patches. Parallax's lamp (ForwardAdd) and shadow passes don't have its advanced texture blending, so their displaced ground sat below the main pass's and failed the depth test; pieces reaching caves or digs now use copies of Parallax's materials without advanced blending.
-- Parallax Continued scatter on replaced planets: rocks show again on highlands (scatter quads were measured from the datum radius, so none were made kilometres above it), and none sit over recipe cave mouths.
-- RC-125 Rock Cutter and RC-500 Bore Head: back to their previous models and textures (the helical auger model and the bolted/weathered Bore Head texture were undone).
-- Planet shape recipes: `VOLUMETRIC_PLANET_SHAPE` config nodes reshape replaced planets with a recipe, using the body's own PQS terrain as a `pqs` source and adding caves and overhangs on top. Craft can fly into recipe caves, land on their floors and dig inside them.
-- Recipe oceans: an `OCEAN` block in a planet shape recipe sets a new sea level (body radius) and draws a flat ocean there, painted with another body's ocean material (e.g. a Kerbin ocean on the Mun); craft splash down and float on it.
-- `shell` operation: a hollow layer under the surface with a rough ceiling and floor (own seeds, ceiling kept under a crust) for subsurface oceans; works on planets and asteroids.
-- `shell` absolute mode: `ceilingAltitude` / `floorAltitude` place the shell at fixed altitudes, with ceiling bumps only going down, for a full subsurface ocean under a crust of exact minimum thickness.
-- Fix: inside a subsurface ocean or deep cave, rock under the planet's lowest ground is no longer sunlit beyond the sun's shadow range (5 km in flight): the far shell floor showed as a pale, sunlit band along its horizon. Away from the camera that rock now gets no sunlight; near it, its own shadows and craft lamps light it as before.
-- Vall has a subsurface ocean: a 5 km thick shell 500 m under its lowest ground, full of water.
+- New EVA tools: the RC-15 EVA Hand Drill (Space Exploration), carried by kerbals on EVA to dig by hand, and the BC-400 Shaped Demolition Charge (Advanced Construction), which blasts a hole in rock.
+- Planet shape recipes: `VOLUMETRIC_PLANET_SHAPE` config nodes reshape replaced planets, adding caves and overhangs on top of the body's own terrain. Craft can fly into recipe caves, land in them and dig inside them.
+- Recipe oceans: an `OCEAN` block sets a new sea level and draws an ocean there with another body's water (e.g. a Kerbin ocean on the Mun); craft splash down and float.
+- `shell` operation: a hollow layer under the surface for subsurface oceans, at a depth under the ground or at fixed altitudes. Vall now has a subsurface ocean.
+- Entering a new body's sphere of influence no longer freezes the game: its terrain is prepared in the background ahead of time.
+- Faster first flight load, no frozen frame before the loading screen, and smoother landings on replaced planets (no more collider hitches or landing jitter).
+- Digging in planets with caves or a shell is faster, and cuts in caves show within seconds.
 - The cheat menu's Set Position accepts altitudes below the ground and below sea level.
-- The flight camera is no longer pushed up out of the ground on replaced planets.
-- Digging in planets with caves or a shell is faster.
-- Fix: with the Deferred mod, the whole ground of a planet with caves or a shell no longer turns black at times while craft and rocks stay sunlit.
-- Fix: a recipe ocean using Kerbin's water is drawn when Scatterer is installed (Scatterer hides Kerbin's own ocean material, and it was copied hidden).
-- Fix: shell ceilings and floors are smooth instead of faceted in steps.
-- Fix: the surface of planets with caves or a shell no longer shows cracks along detail-level borders: deep rock reads the same from every node, so neighbouring nodes and levels build matching borders.
-- Fix: reloading a save with a craft resting in a dug hole no longer sometimes destroys it ("crashed through terrain") during loading: such craft are saved LANDED and held at their saved spot until the ground is ready.
-- Fix: on a body whose recipe ocean moves sea level, the terrain altitude KSP reports now counts from sea level like every other altitude (craft placed on the ground no longer hang above it waiting for ground contact).
-- Cave digging works and shows fast: a drill's cuts in a recipe cave appear in seconds instead of waiting behind a view rebuild, and recipe caves build faster (cave shapes are looked up through a bounding tree and the ground is only sampled where the caves leave rock).
-- Recipe caves rebuild faster: distant terrain away from any cave reads the ground the way a plain planet does instead of the full terrain at every point.
-- Fix: drills cut from the front of their colliders, not their head transform (the RC-500 Bore Head's body reaches 2.4 m past it and hung on the floor of its own hole); a craft resting on a dug floor below the 2D ground is LANDED and kept awake while its floor is dug away; and a craft saved down a dug hole reloads where it was instead of being lifted out or killed as "crashed through terrain".
+- RC-125 Rock Cutter and RC-500 Bore Head are back to their previous models and textures.
+- Fix: drills cut from the front of their colliders (the Bore Head no longer hangs on the floor of its own hole).
+- Fix: craft resting in or down a dug hole reload where they were instead of being lifted out or destroyed as "crashed through terrain".
+- Fix: with Parallax Continued, dug spots and cave walls no longer grow sharp spikes or dark patches; scatter rocks show on highlands again and stay out of cave mouths.
+- Fix: with Deferred, the ground of planets with caves or a shell no longer turns black at times.
+- Fix: a recipe ocean using Kerbin's water shows when Scatterer is installed.
+- Fix: no pale sunlit band on the far floor inside subsurface oceans and deep caves.
+- Fix: no cracks along detail-level borders, and smooth shell ceilings and floors, on planets with caves or a shell.
+- Fix: terrain altitude counts from the recipe's sea level, so craft placed on the ground settle onto it.
+- Fix: the flight camera is no longer pushed up out of the ground on replaced planets.
 
 ## 0.0.5-alpha (2026-12-10)
 
