@@ -10,12 +10,14 @@ esac
 H="$(dirname "$0")/../../kspharness/kspt"
 words="${*:-survey}"
 # Tests that need a test-only recipe switch its .cfg.off on for this run and always back off afterwards,
-# so they never run silently without it: planetocean [Kerbin] -> PlanetOceanTest[Kerbin].cfg.
+# so they never run silently without it: planetocean [Kerbin] -> PlanetOceanTest[Kerbin].cfg,
+# planetcave -> PlanetCaveTest.cfg.
 D="$(dirname "$0")/../deploy/GameData/VolumetricAsteroidsDev"
 cfg=
 case "$words" in
   "planetocean Kerbin"*) cfg=PlanetOceanTestKerbin ;;
   planetocean*) cfg=PlanetOceanTest ;;
+  planetcave*) cfg=PlanetCaveTest ;;
 esac
 if [ -n "$cfg" ]; then
   [ -f "$D/$cfg.cfg.off" ] || { echo "launch-test: $D/$cfg.cfg.off missing" >&2; exit 2; }
