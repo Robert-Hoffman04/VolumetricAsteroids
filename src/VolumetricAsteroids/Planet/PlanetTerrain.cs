@@ -154,10 +154,10 @@ namespace VolumetricAsteroids
             if (!Settings.Planets) { Debug.Log("[VolumetricAsteroids] planets off in the settings: no body changed"); yield break; }
             Debug.Log("[VolumetricAsteroids] planets " + Planets.Describe(Planets.Survey()));
             GameEvents.onDominantBodyChange.Add(OnBody);
-            Build(FlightGlobals.ActiveVessel.mainBody);
-            if (Collision != null) Collision.EnsureAll();
+            using (MainClock.Use("planet build")) Build(FlightGlobals.ActiveVessel.mainBody);
+            if (Collision != null) using (MainClock.Use("collider ensure")) Collision.EnsureAll();
             // vessels stay packed, and the loading picture up, until the ground is there
-            while (Holding()) { OrbitPhysicsManager.HoldVesselUnpack(2); if (Collision != null) Collision.EnsureAll(); PinHeld(); yield return null; }
+            while (Holding()) { OrbitPhysicsManager.HoldVesselUnpack(2); if (Collision != null) using (MainClock.Use("collider ensure")) Collision.EnsureAll(); PinHeld(); yield return null; }
             // the pins hold until each craft unpacks (a few frames after the release)
             float until = Time.realtimeSinceStartup + 10;
             while (_pins.Count > 0 && Time.realtimeSinceStartup < until) { PinHeld(); yield return null; }
@@ -204,7 +204,7 @@ namespace VolumetricAsteroids
             }
         }
 
-        private void OnBody(GameEvents.FromToAction<CelestialBody, CelestialBody> a) => Build(a.to);
+        private void OnBody(GameEvents.FromToAction<CelestialBody, CelestialBody> a) { using (MainClock.Use("planet build")) Build(a.to); }
 
         /// <summary>Starts our terrain, colliders and sites on a body; clears what was there. False if it keeps stock's.</summary>
         public bool Build(CelestialBody b)
@@ -377,13 +377,18 @@ namespace VolumetricAsteroids
         private void Update()
         {
             if (Body == null) return;
+            using (MainClock.Use("terrain update")) Tick();
+        }
+
+        private void Tick()
+        {
             Visible();
             Fade();
             ParallaxLook();
             if (_cities.Count > 0) UpdateSites();
             if (_oceanFx != null && OceanSphere != null) UpdateOceanFx();
             if (_oceanCopy != null) MirrorOcean();
-            if (Scatter != null && FlightGlobals.ActiveVessel != null) try { Scatter.Update(FlightGlobals.ActiveVessel.transform.position); } catch (Exception e) { Debug.LogException(e); Scatter = null; }
+            if (Scatter != null && FlightGlobals.ActiveVessel != null) try { using (MainClock.Use("scatter", true)) Scatter.Update(FlightGlobals.ActiveVessel.transform.position); } catch (Exception e) { Debug.LogException(e); Scatter = null; }
         }
 
         private object _parallax;

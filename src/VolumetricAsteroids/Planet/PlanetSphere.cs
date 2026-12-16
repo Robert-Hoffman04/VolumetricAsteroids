@@ -34,7 +34,7 @@ namespace VolumetricAsteroids
 
         public static void Hook()
         {
-            GameEvents.onGameSceneLoadRequested.Add(s => { Flight = s == GameScenes.FLIGHT; if (Flight) ShutAll(); });
+            GameEvents.onGameSceneLoadRequested.Add(s => { Flight = s == GameScenes.FLIGHT; if (Flight) ShutSoon(); });
             GameEvents.onLevelWasLoaded.Add(s => Flight = s == GameScenes.FLIGHT);
         }
 
@@ -59,11 +59,11 @@ namespace VolumetricAsteroids
             {
                 Prepare(pqs);
                 var w = Stopwatch.StartNew();
-                s = PlanetPort.Port(pqs, out why);
+                using (MainClock.Use("port", true)) s = PlanetPort.Port(pqs, out why);
                 PortMs[pqs] = w.Elapsed.TotalMilliseconds;
             }
             Ported[pqs] = s; Why[pqs] = why;
-            Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + (s != null ? ": ours, stock PQS stays off in flight" : ": stock (" + why + ")"));
+            Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + (s != null ? ": ours, stock PQS stays off in flight" : ": stock (" + why + ")") + (PortMs.TryGetValue(pqs, out double pm) ? ", ported in " + pm.ToString("F0") + " ms" : ""));
             return s;
         }
 
@@ -91,12 +91,34 @@ namespace VolumetricAsteroids
             Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + ": mods set up without starting it");
         }
 
+        /// <summary>
+        /// <see cref="ShutAll"/> once the loading picture has been drawn. The request comes in the frame of the click (launch, fly):
+        /// stock's loading picture is switched on in that frame but drawn only at its end, and the first ShutAll ports every body
+        /// (about 2 s on stock): done there, the old scene stood frozen with no loading picture.
+        /// </summary>
+        private static void ShutSoon() => new GameObject("VolumetricAsteroids shut spheres").AddComponent<ShutLater>();
+
+        private sealed class ShutLater : MonoBehaviour
+        {
+            private System.Collections.IEnumerator Start()
+            {
+                DontDestroyOnLoad(gameObject);
+                yield return new WaitForEndOfFrame();
+                yield return null;
+                if (Flight) ShutAll();
+                Destroy(gameObject);
+            }
+        }
+
         /// <summary>Every replaced body's sphere, at once (the flight scene is asked for: the loading picture is up).</summary>
         public static void ShutAll()
         {
             if (!Settings.Planets || FlightGlobals.Bodies == null) return;
-            foreach (CelestialBody b in FlightGlobals.Bodies)
-                if (b != null && b.pqsController != null && Off(b.pqsController)) Shut(b.pqsController);
+            var w = Stopwatch.StartNew();
+            using (MainClock.Use("shut spheres"))
+                foreach (CelestialBody b in FlightGlobals.Bodies)
+                    if (b != null && b.pqsController != null && Off(b.pqsController)) Shut(b.pqsController);
+            Debug.Log("[VolumetricAsteroids] spheres shut for the flight scene in " + w.Elapsed.TotalMilliseconds.ToString("F0") + " ms");
         }
 
         /// <summary>Takes down what an earlier scene built (its quads) and keeps the sphere from building again.</summary>

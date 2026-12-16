@@ -226,7 +226,7 @@ namespace VolumetricAsteroids
         public bool Exists(Double3 p, double reach)
         {
             foreach (ChunkCoord k in Around(p, reach))
-                if (DistanceToChunk(k, p) <= reach && Field.MayHaveSurface(k) && !(_entries.TryGetValue(k, out Entry e) && e.Settled)) return false;
+                if (DistanceToChunk(k, p) <= reach && May(k) && !(_entries.TryGetValue(k, out Entry e) && e.Settled)) return false;
             return true;
         }
 
@@ -246,7 +246,7 @@ namespace VolumetricAsteroids
                     e.Dropped = true; _orphans.Add(e);
                     _entries[k] = e = fresh;
                 }
-                if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
+                if (!May(k)) { e.Meshed = true; continue; }
                 using (MainClock.Use("collider build now", true)) BuildNow(e, k);
             }
         }
@@ -260,7 +260,7 @@ namespace VolumetricAsteroids
             catch (Exception e) { enabled = false; if (Failed == null) throw; Failed(e); }
         }
 
-        private void LateUpdate() { if (Body != null && Field != null) PlaceAll(false); }
+        private void LateUpdate() { if (Body != null && Field != null) using (MainClock.Use("collider place")) PlaceAll(false); }
 
         private void Step()
         {
@@ -284,11 +284,13 @@ namespace VolumetricAsteroids
                 if (now.Add(a) && !_anchors.Contains(a)) changed = true;
                 if (!ensured.Add(c)) return; // once per chunk of parts
                 // a roof overhead (a hollow planet's ceiling) gets colliders too, however far up
-                if (Overhead(c, p, out ChunkCoord roof) && now.Add(roof) && !_anchors.Contains(roof)) changed = true;
+                bool over; ChunkCoord roof;
+                using (MainClock.Use("collider roof", true)) over = Overhead(c, p, out roof);
+                if (over && now.Add(roof) && !_anchors.Contains(roof)) changed = true;
                 // what it could touch within a few steps must exist now
                 Ensure(new Double3((c.X + 0.5) * s, (c.Y + 0.5) * s, (c.Z + 0.5) * s), NearRange + 0.87 * s + Math.Min(rel.magnitude * 0.1, 30));
             });
-            if (changed || now.Count != _anchors.Count) { _anchors.Clear(); _anchors.UnionWith(now); Request(); }
+            if (changed || now.Count != _anchors.Count) { _anchors.Clear(); _anchors.UnionWith(now); using (MainClock.Use("collider request", true)) Request(); }
             for (int n = 0; n < 8 && _upload.Count > 0 && _upload.Peek().Meshed && FrameBudget.Left;)
             {
                 Entry e = _upload.Dequeue();
@@ -331,7 +333,7 @@ namespace VolumetricAsteroids
                     {
                         Double3 q = p + up * t;
                         ChunkCoord k = Field.ChunkAt(q);
-                        if (!Field.MayHaveSurface(k)) { t += s * 0.5 - step; continue; }
+                        if (!May(k)) { t += s * 0.5 - step; continue; }
                         if (Field.SampleAt(0, (int)Math.Round(q.X / v), (int)Math.Round(q.Y / v), (int)Math.Round(q.Z / v), true, null, scratch) > 0) { r = k; break; }
                     }
                 }
@@ -348,7 +350,7 @@ namespace VolumetricAsteroids
             var wanted = new List<KeyValuePair<double, ChunkCoord>>();
             foreach (ChunkCoord a in _anchors)
             {
-                if (!Field.MayHaveSurface(a) && !NearSurface(a, n)) continue;
+                if (!May(a) && !NearSurface(a, n)) continue;
                 var p = new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s);
                 for (int z = -n; z <= n; z++)
                     for (int y = -n; y <= n; y++)
@@ -359,7 +361,7 @@ namespace VolumetricAsteroids
                             if (d > LoadRange || _entries.ContainsKey(k)) continue;
                             var e = new Entry { Coarser = Mask(k) };
                             _entries.Add(k, e);
-                            if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
+                            if (!May(k)) { e.Meshed = true; continue; }
                             wanted.Add(new KeyValuePair<double, ChunkCoord>(d, k));
                         }
             }
@@ -524,7 +526,7 @@ namespace VolumetricAsteroids
                 var e = new Entry { Coarser = Mask(k), Replaces = Take(was) };
                 was.Dropped = true;
                 _entries[k] = e;
-                if (!Field.MayHaveSurface(k)) { e.Meshed = true; continue; }
+                if (!May(k)) { e.Meshed = true; continue; }
                 _upload.Enqueue(e);
                 DensityField field = Field;
                 WorkQueue.Add(() => MeshJob(e, field, k), true);
@@ -556,11 +558,27 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>Whether a chunk this many chunks from an anchor could have ground: the anchor's height against the field's bounds.</summary>
+        /// <summary>Whether a chunk may hold surface, kept per chunk until the field's edits change: it depends on nothing else, and
+        /// the streaming asks it of the same few thousand chunks around the craft every time a craft enters a new chunk (a falling
+        /// craft: tens of ms each time, the jitter while landing).</summary>
+        private bool May(ChunkCoord k)
+        {
+            if (!ReferenceEquals(_mayEdits, Field.Edits) || _may.Count > 200000) { _may.Clear(); _mayEdits = Field.Edits; }
+            if (_may.TryGetValue(k, out bool m)) return m;
+            m = Field.MayHaveSurface(k);
+            _may[k] = m;
+            return m;
+        }
+        private readonly Dictionary<ChunkCoord, bool> _may = new Dictionary<ChunkCoord, bool>();
+        private object _mayEdits;
+
         private bool NearSurface(ChunkCoord a, int n)
         {
             double s = Field.ChunkSize;
             var p = new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s);
-            foreach (ChunkCoord k in Around(p, (n + 1) * s)) if (Field.MayHaveSurface(k)) return true;
+            // well above the highest ground (a craft coming down): nothing within reach
+            if (p.Length - (n + 1) * s * 1.7320508075688772 > Top) return false;
+            foreach (ChunkCoord k in Around(p, (n + 1) * s)) if (May(k)) return true;
             return false;
         }
     }
