@@ -494,7 +494,18 @@ namespace VolumetricAsteroids
             // tessellated floor lies above the add pass's, so a lamp's ForwardAdd light fails the depth test there: hard-edged
             // dark patches on lamp-lit cave floors and dug spots. Pieces reaching caves or digs take copies without it, so every
             // pass displaces the same; the sunlit surface keeps it.
-            Material Plain(Material m) { if (m == null || !adv) return m; var c = new Material(m) { name = m.name + " (no advanced blending)" }; c.DisableKeyword("ADVANCED_BLENDING"); return c; }
+            // They also take no tessellated displacement: Parallax displaces along the interpolated vertex normal by a biplanar
+            // height sample, tuned for PQS quads (smooth normals near the planet's up, an even grid). Dug and cave faces point
+            // every way and their marching-cubes vertices are uneven, so the projection plane flips between neighbouring
+            // vertices and the height jumps: sharp spikes whose shadows make dark patches. Texturing stays.
+            Material Plain(Material m)
+            {
+                if (m == null) return m;
+                var c = new Material(m) { name = m.name + " (cave: no displacement, no advanced blending)" };
+                c.DisableKeyword("ADVANCED_BLENDING");
+                if (c.HasProperty("_DisplacementScale")) c.SetFloat("_DisplacementScale", 0);
+                return c;
+            }
             Material[] aFull = A(full), aLow = A(low), aMid = A(mid), aHigh = A(high), aLowMid = A(lowMid), aMidHigh = A(midHigh);
             Material pFullM = Plain(full);
             Material[] P(Material m) => m != null ? new[] { Plain(m) } : new[] { pFullM };

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: with Parallax Continued, dug spots and cave walls on replaced planets no longer grow sharp spikes (and the dark patches their shadows made). Parallax displaces its tessellated ground along the vertex normal by a height sampled for even, upward-facing terrain quads; on dug faces facing every way the height jumps between vertices. Pieces reaching caves or digs keep Parallax's texturing without displacement.
 - Entering a new body's sphere of influence in flight no longer freezes the game while its terrain is ported: the port runs on a worker thread, ahead of time for the bodies your planned orbit enters and the bodies next to yours (once the ground is ready). If you get there before the port finishes, the body is built once it is done; near its surface, the loading screen stays up until then. Mun exit to Kerbin with Kopernicus and Parallax: the main thread went from ~250 ms for the port plus ~90 ms for the build to ~1 ms plus ~90 ms.
 - Faster first flight load: only the body you fly at has its terrain ported when the flight scene loads; other replaced bodies are ported on their first visit (stock terrain still never starts on them). Kerbal X launch: the frame behind the loading screen 3.5 -> 1.3 s, ground ready 7.0 -> 5.6 s.
 - Collider streaming plans which ground colliders to load on a worker thread and takes them in a few ms a frame; colliders a part could touch soon are still built at once. Pad launch: no 391 ms collider frame; Mun descent: worst frame 132 -> 42 ms, none over 50 ms.
