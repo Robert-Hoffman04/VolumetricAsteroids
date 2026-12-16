@@ -31,7 +31,7 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>Every body of the live system and its verdict, for the log: what the body is, then whether its mod stack ports
-        /// (the same cached port Build uses, so "replaced" means the body really gets our terrain).</summary>
+        /// (the cached port where it was made; a body not ported yet counts as replaced, its port is made on its first visit).</summary>
         public static List<KeyValuePair<CelestialBody, string>> Survey() =>
             FlightGlobals.Bodies.Select(b => new KeyValuePair<CelestialBody, string>(b, Verdict(b))).ToList();
 
@@ -39,7 +39,9 @@ namespace VolumetricAsteroids
         {
             string why = Exempt(b);
             if (why != null) return why;
-            return PlanetSphere.Stack(b.pqsController, out why) == null ? why ?? "no port" : null;
+            // bodies not ported yet are replaced pending their port (made when first visited)
+            if (!PlanetSphere.Known(b.pqsController, out PqsStack s, out why)) return null;
+            return s == null ? why ?? "no port" : null;
         }
 
         public static string Describe(List<KeyValuePair<CelestialBody, string>> survey) =>

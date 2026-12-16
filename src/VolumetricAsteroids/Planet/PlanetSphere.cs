@@ -42,11 +42,31 @@ namespace VolumetricAsteroids
         public static bool Off(PQS pqs)
         {
             if (pqs == null || !Flight || !Settings.Planets) return false;
-            if (Stack(pqs, out _) != null) return true;
+            if (Ported.TryGetValue(pqs, out PqsStack s)) { if (s != null) return true; }
+            // not ported yet: off if it is a body's terrain sphere we replace. Its port (hundreds of ms on the big maps) is made when
+            // the body is first needed (Build), not for every body at the first flight scene; until then stock still never starts.
+            else if (Pending(pqs)) return true;
             // a child sphere (an ocean) of a replaced body stays off too
             Transform up = pqs.transform.parent;
             PQS parent = up != null ? up.GetComponentInParent<PQS>() : null;
             return parent != null && Off(parent);
+        }
+
+        /// <summary>A body's terrain sphere that is replaced (not exempt) and has not been ported yet.</summary>
+        private static bool Pending(PQS pqs)
+        {
+            if (Ported.ContainsKey(pqs)) return false;
+            CelestialBody b = pqs.GetComponentInParent<CelestialBody>();
+            return b != null && b.pqsController == pqs && Planets.Exempt(b) == null;
+        }
+
+        /// <summary>Whether the sphere has been ported (or found not portable) this session, without porting it.</summary>
+        public static bool Known(PQS pqs, out PqsStack s, out string why)
+        {
+            why = null;
+            if (!Ported.TryGetValue(pqs, out s)) return false;
+            Why.TryGetValue(pqs, out why);
+            return true;
         }
 
         /// <summary>The body's ported stack, made once per session (parameters read once); null and why if it keeps its terrain.</summary>
@@ -62,7 +82,10 @@ namespace VolumetricAsteroids
                 using (MainClock.Use("port", true)) s = PlanetPort.Port(pqs, out why);
                 PortMs[pqs] = w.Elapsed.TotalMilliseconds;
             }
+            bool wasOff = Flight && Settings.Planets && Pending(pqs);
             Ported[pqs] = s; Why[pqs] = why;
+            // shut while it waited for its port, which failed: the body keeps stock's terrain, so its sphere may start again
+            if (s == null && wasOff) { pqs.isDisabled = false; Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + ": port failed, stock terrain allowed to start"); }
             Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + (s != null ? ": ours, stock PQS stays off in flight" : ": stock (" + why + ")") + (PortMs.TryGetValue(pqs, out double pm) ? ", ported in " + pm.ToString("F0") + " ms" : ""));
             return s;
         }
@@ -93,8 +116,7 @@ namespace VolumetricAsteroids
 
         /// <summary>
         /// <see cref="ShutAll"/> once the loading picture has been drawn. The request comes in the frame of the click (launch, fly):
-        /// stock's loading picture is switched on in that frame but drawn only at its end, and the first ShutAll ports every body
-        /// (about 2 s on stock): done there, the old scene stood frozen with no loading picture.
+        /// stock's loading picture is switched on in that frame but drawn only at its end.
         /// </summary>
         private static void ShutSoon() => new GameObject("VolumetricAsteroids shut spheres").AddComponent<ShutLater>();
 
@@ -110,7 +132,8 @@ namespace VolumetricAsteroids
             }
         }
 
-        /// <summary>Every replaced body's sphere, at once (the flight scene is asked for: the loading picture is up).</summary>
+        /// <summary>Every replaced body's sphere, at once (the flight scene is asked for: the loading picture is up). Nothing is
+        /// ported here: a body not ported yet is shut as replaced.</summary>
         public static void ShutAll()
         {
             if (!Settings.Planets || FlightGlobals.Bodies == null) return;

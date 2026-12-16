@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Faster first flight load: only the body you fly at has its terrain ported when the flight scene loads; other replaced bodies are ported on their first visit (stock terrain still never starts on them). Kerbal X launch: the frame behind the loading screen 3.5 -> 1.3 s, ground ready 7.0 -> 5.6 s.
+- Collider streaming plans which ground colliders to load on a worker thread and takes them in a few ms a frame; colliders a part could touch soon are still built at once. Pad launch: no 391 ms collider frame; Mun descent: worst frame 132 -> 42 ms, none over 50 ms.
 - Fix: launching or flying to a craft no longer freezes the old scene for about 2 s without the loading screen (the first flight load ported every body's terrain before the loading screen was drawn); that work now runs behind the loading screen.
 - Fix: landing on a replaced planet no longer jitters: the collider streaming re-checked the same thousands of chunks for surface each time the craft entered a new chunk (50-110 ms frames); the answers are now kept per chunk. Mun descent: 95th-percentile frame 58 -> 8.7 ms, frames over 50 ms 600 -> 2.
 - Fix: with Parallax Continued, lamp-lit cave floors and dug spots on replaced planets no longer show hard-edged dark patches. Parallax's lamp (ForwardAdd) and shadow passes don't have its advanced texture blending, so their displaced ground sat below the main pass's and failed the depth test; pieces reaching caves or digs now use copies of Parallax's materials without advanced blending.

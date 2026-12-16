@@ -290,7 +290,8 @@ namespace VolumetricAsteroids
                 // what it could touch within a few steps must exist now
                 Ensure(new Double3((c.X + 0.5) * s, (c.Y + 0.5) * s, (c.Z + 0.5) * s), NearRange + 0.87 * s + Math.Min(rel.magnitude * 0.1, 30));
             });
-            if (changed || now.Count != _anchors.Count) { _anchors.Clear(); _anchors.UnionWith(now); using (MainClock.Use("collider request", true)) Request(); }
+            if (changed || now.Count != _anchors.Count) { _anchors.Clear(); _anchors.UnionWith(now); Request(); }
+            if (_plan != null && _plan.Done) using (MainClock.Use("collider request", true)) TakePlan();
             for (int n = 0; n < 8 && _upload.Count > 0 && _upload.Peek().Meshed && FrameBudget.Left;)
             {
                 Entry e = _upload.Dequeue();
@@ -343,46 +344,124 @@ namespace VolumetricAsteroids
             return r.HasValue;
         }
 
+        /// <summary>
+        /// The colliders wanted around the anchors (within <see cref="LoadRange"/>), and those gone past <see cref="KeepRange"/>:
+        /// planned on a worker (the chunks' surface checks are most of it: hundreds of ms when a big craft first loads, tens of ms
+        /// each time a falling craft enters new chunks), then taken in on the main thread a few ms a frame, nearest first. What a
+        /// part could touch soon never waits for this: <see cref="Ensure"/> builds that at once, every step.
+        /// </summary>
+        private sealed class Plan
+        {
+            public DensityField Field;
+            public object Edits;
+            public ChunkCoord[] Anchors, Keys;
+            public double LoadRange, KeepRange;
+            public List<KeyValuePair<double, ChunkCoord>> Wanted;
+            public List<ChunkCoord> NoSurface, Gone;
+            public int Taken;
+            public volatile bool Done;
+            public volatile string Error;
+        }
+
+        private Plan _plan;
+        private bool _replan;
+        /// <summary>Main-thread time per frame for taking a plan in, ms.</summary>
+        public double RequestBudget = 2;
+        public int Plans;
+
         private void Request()
         {
-            double s = Field.ChunkSize;
-            int n = (int)Math.Ceiling(LoadRange / s);
-            var wanted = new List<KeyValuePair<double, ChunkCoord>>();
-            foreach (ChunkCoord a in _anchors)
+            if (_plan != null) { _replan = true; return; }
+            _replan = false;
+            var plan = new Plan { Field = Field, Edits = Field.Edits, Anchors = new ChunkCoord[_anchors.Count], Keys = new ChunkCoord[_entries.Count], LoadRange = LoadRange, KeepRange = KeepRange };
+            _anchors.CopyTo(plan.Anchors);
+            _entries.Keys.CopyTo(plan.Keys, 0);
+            _plan = plan;
+            Plans++;
+            WorkQueue.Add(() => PlanJob(plan), true);
+        }
+
+        private void PlanJob(Plan p)
+        {
+            try
             {
-                if (!May(a) && !NearSurface(a, n)) continue;
-                var p = new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s);
-                for (int z = -n; z <= n; z++)
-                    for (int y = -n; y <= n; y++)
-                        for (int x = -n; x <= n; x++)
-                        {
-                            var k = new ChunkCoord(a.X + x, a.Y + y, a.Z + z);
-                            double d = DistanceToChunk(k, p);
-                            if (d > LoadRange || _entries.ContainsKey(k)) continue;
-                            var e = new Entry { Coarser = Mask(k) };
-                            _entries.Add(k, e);
-                            if (!May(k)) { e.Meshed = true; continue; }
-                            wanted.Add(new KeyValuePair<double, ChunkCoord>(d, k));
-                        }
+                DensityField field = p.Field;
+                double s = field.ChunkSize;
+                int n = (int)Math.Ceiling(p.LoadRange / s);
+                var best = new Dictionary<ChunkCoord, double>();
+                var known = new HashSet<ChunkCoord>(p.Keys);
+                foreach (ChunkCoord a in p.Anchors)
+                {
+                    if (!MayFor(p, a) && !NearSurface(p, a, n)) continue;
+                    var c = new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s);
+                    for (int z = -n; z <= n; z++)
+                        for (int y = -n; y <= n; y++)
+                            for (int x = -n; x <= n; x++)
+                            {
+                                var k = new ChunkCoord(a.X + x, a.Y + y, a.Z + z);
+                                if (known.Contains(k)) continue;
+                                double d = Distance(s, k, c);
+                                if (d > p.LoadRange) continue;
+                                if (!best.TryGetValue(k, out double was) || d < was) best[k] = d;
+                            }
+                }
+                p.Wanted = new List<KeyValuePair<double, ChunkCoord>>(best.Count);
+                p.NoSurface = new List<ChunkCoord>();
+                foreach (var k in best) if (MayFor(p, k.Key)) p.Wanted.Add(new KeyValuePair<double, ChunkCoord>(k.Value, k.Key)); else p.NoSurface.Add(k.Key);
+                p.Wanted.Sort((x, y) => x.Key.CompareTo(y.Key));
+                p.Gone = new List<ChunkCoord>();
+                foreach (ChunkCoord k in p.Keys)
+                {
+                    bool keep = false;
+                    foreach (ChunkCoord a in p.Anchors)
+                        if (Distance(s, k, new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s)) < p.KeepRange) { keep = true; break; }
+                    if (!keep) p.Gone.Add(k);
+                }
             }
-            wanted.Sort((x, y) => x.Key.CompareTo(y.Key));
-            foreach (var k in wanted)
+            catch (Exception x) { p.Error = x.ToString(); }
+            p.Done = true;
+        }
+
+        /// <summary>Takes a finished plan in, under the per-frame budget: new entries (nearest first, their meshes queued), then
+        /// what went out of range (only if the anchors are still those it was planned for).</summary>
+        private void TakePlan()
+        {
+            Plan p = _plan;
+            if (p == null || !p.Done) return;
+            if (p.Error != null) { _plan = null; throw new InvalidOperationException(p.Error); }
+            if (!ReferenceEquals(p.Field, Field)) { _plan = null; return; }
+            bool same = ReferenceEquals(p.Edits, Field.Edits);
+            long from = Stopwatch.GetTimestamp(), limit = (long)(RequestBudget * Stopwatch.Frequency / 1000);
+            if (p.NoSurface != null)
             {
-                Entry e = _entries[k.Value];
-                ChunkCoord c = k.Value;
+                foreach (ChunkCoord k in p.NoSurface)
+                    if (!_entries.ContainsKey(k)) { _entries.Add(k, new Entry { Coarser = Mask(k), Meshed = true }); if (same) SetMay(k, false); }
+                p.NoSurface = null;
+            }
+            DensityField field = Field;
+            while (p.Taken < p.Wanted.Count)
+            {
+                if ((p.Taken & 15) == 0 && Stopwatch.GetTimestamp() - from > limit) return;
+                ChunkCoord c = p.Wanted[p.Taken++].Value;
+                if (_entries.ContainsKey(c)) continue;
+                var e = new Entry { Coarser = Mask(c) };
+                _entries.Add(c, e);
+                if (!same && !May(c)) { e.Meshed = true; continue; }
+                if (same) SetMay(c, true);
                 _upload.Enqueue(e);
-                DensityField field = Field;
                 WorkQueue.Add(() => MeshJob(e, field, c), true); // ahead of picture pieces: a vessel must never wait behind them
             }
-            List<ChunkCoord> gone = null;
-            foreach (ChunkCoord k in _entries.Keys)
-            {
-                bool keep = false;
-                foreach (ChunkCoord a in _anchors)
-                    if (DistanceToChunk(k, new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s)) < KeepRange) { keep = true; break; }
-                if (!keep) (gone ?? (gone = new List<ChunkCoord>())).Add(k);
-            }
-            if (gone != null) foreach (ChunkCoord k in gone) { Drop(_entries[k]); _entries.Remove(k); }
+            if (!_replan && p.Gone != null)
+                foreach (ChunkCoord k in p.Gone) if (_entries.TryGetValue(k, out Entry e)) { Drop(e); _entries.Remove(k); }
+            _plan = null;
+            if (_replan) Request();
+        }
+
+        private static double Distance(double s, ChunkCoord c, Double3 p)
+        {
+            double dx = Math.Max(0, Math.Max(c.X * s - p.X, p.X - (c.X + 1) * s)), dy = Math.Max(0, Math.Max(c.Y * s - p.Y, p.Y - (c.Y + 1) * s)),
+                dz = Math.Max(0, Math.Max(c.Z * s - p.Z, p.Z - (c.Z + 1) * s));
+            return Math.Sqrt(dx * dx + dy * dy + dz * dz);
         }
 
         /// <summary>Attached colliders, and of them those whose mask differs from the drawn level-0 piece's with no replacement under way.</summary>
@@ -563,22 +642,41 @@ namespace VolumetricAsteroids
         /// craft: tens of ms each time, the jitter while landing).</summary>
         private bool May(ChunkCoord k)
         {
-            if (!ReferenceEquals(_mayEdits, Field.Edits) || _may.Count > 200000) { _may.Clear(); _mayEdits = Field.Edits; }
-            if (_may.TryGetValue(k, out bool m)) return m;
-            m = Field.MayHaveSurface(k);
-            _may[k] = m;
-            return m;
+            lock (_may)
+            {
+                if (!ReferenceEquals(_mayEdits, Field.Edits) || _may.Count > 200000) { _may.Clear(); _mayEdits = Field.Edits; }
+                if (_may.TryGetValue(k, out bool m)) return m;
+            }
+            bool r = Field.MayHaveSurface(k);
+            lock (_may) if (ReferenceEquals(_mayEdits, Field.Edits)) _may[k] = r;
+            return r;
         }
+
+        private void SetMay(ChunkCoord k, bool m) { lock (_may) if (ReferenceEquals(_mayEdits, Field.Edits)) _may[k] = m; }
+
+        /// <summary><see cref="May"/> on a worker for a plan: the shared cache while it is for the plan's edits.</summary>
+        private bool MayFor(Plan p, ChunkCoord k)
+        {
+            lock (_may) if (ReferenceEquals(_mayEdits, p.Edits) && _may.TryGetValue(k, out bool m)) return m;
+            bool r = p.Field.MayHaveSurface(k);
+            lock (_may) if (ReferenceEquals(_mayEdits, p.Edits) && _may.Count < 200000) _may[k] = r;
+            return r;
+        }
+
         private readonly Dictionary<ChunkCoord, bool> _may = new Dictionary<ChunkCoord, bool>();
         private object _mayEdits;
 
-        private bool NearSurface(ChunkCoord a, int n)
+        private bool NearSurface(Plan p, ChunkCoord a, int n)
         {
-            double s = Field.ChunkSize;
-            var p = new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s);
+            double s = p.Field.ChunkSize;
+            var c = new Double3((a.X + 0.5) * s, (a.Y + 0.5) * s, (a.Z + 0.5) * s);
             // well above the highest ground (a craft coming down): nothing within reach
-            if (p.Length - (n + 1) * s * 1.7320508075688772 > Top) return false;
-            foreach (ChunkCoord k in Around(p, (n + 1) * s)) if (May(k)) return true;
+            if (c.Length - (n + 1) * s * 1.7320508075688772 > Top) return false;
+            ChunkCoord lo = p.Field.ChunkAt(c - new Double3((n + 1) * s, (n + 1) * s, (n + 1) * s)), hi = p.Field.ChunkAt(c + new Double3((n + 1) * s, (n + 1) * s, (n + 1) * s));
+            for (int z = lo.Z; z <= hi.Z; z++)
+                for (int y = lo.Y; y <= hi.Y; y++)
+                    for (int x = lo.X; x <= hi.X; x++)
+                        if (MayFor(p, new ChunkCoord(x, y, z))) return true;
             return false;
         }
     }
