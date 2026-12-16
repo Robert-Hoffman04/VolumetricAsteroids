@@ -58,6 +58,8 @@ Collision is always at full detail, whatever these settings are.
 - **Seams:** dug walls can show straight seams where the texture direction changes.
 - **Cave mouths:** recipe cave mouths on planets have a slightly jagged rim and can leave a small loose sliver at the
   lip (dug holes don't).
+- **Cave mouth rocks (minor):** with Parallax Continued, a few scatter rocks can still sit just inside a recipe cave
+  mouth's rim.
 
 ## License
 

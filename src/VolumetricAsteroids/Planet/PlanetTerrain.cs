@@ -424,19 +424,28 @@ namespace VolumetricAsteroids
             float lms = F("_LowMidBlendStart"), lme = F("_LowMidBlendEnd"), mhs = F("_MidHighBlendStart"), mhe = F("_MidHighBlendEnd");
             float r = (float)Body.Radius;
             Material[] A(Material m) => m != null ? new[] { m } : new[] { full };
+            // Parallax's shader compiles ADVANCED_BLENDING only into its ForwardBase (and Deferred) pass; its ForwardAdd and
+            // ShadowCaster passes always displace by the plain slope blend. Where the two blends differ the base pass's
+            // tessellated floor lies above the add pass's, so a lamp's ForwardAdd light fails the depth test there: hard-edged
+            // dark patches on lamp-lit cave floors and dug spots. Pieces reaching caves or digs take copies without it, so every
+            // pass displaces the same; the sunlit surface keeps it.
+            Material Plain(Material m) { if (m == null || !adv) return m; var c = new Material(m) { name = m.name + " (no advanced blending)" }; c.DisableKeyword("ADVANCED_BLENDING"); return c; }
             Material[] aFull = A(full), aLow = A(low), aMid = A(mid), aHigh = A(high), aLowMid = A(lowMid), aMidHigh = A(midHigh);
+            Material pFullM = Plain(full);
+            Material[] P(Material m) => m != null ? new[] { Plain(m) } : new[] { pFullM };
+            Material[] pFull = new[] { pFullM }, pLow = P(low), pMid = P(mid), pHigh = P(high), pLowMid = P(lowMid), pMidHigh = P(midHigh);
             _parallax = tb;
             // TerrainShaderQuadData.DetermineMaterial, on altitudes above the body's radius
-            Surface.SetPlanetPicker((lo, hi) =>
+            Surface.SetPlanetPicker((lo, hi, opened) =>
             {
                 float min = lo - r, max = hi - r;
-                if (min < lme && max > mhs) return aFull;
-                if (min > mhe) return aHigh;
-                if (min > lme && max < mhs) return aMid;
-                if (max < lms) return aLow;
-                if (min < lme && max > lms) return aLowMid;
-                if (min < mhe && max > mhs) return aMidHigh;
-                return aFull;
+                if (min < lme && max > mhs) return opened ? pFull : aFull;
+                if (min > mhe) return opened ? pHigh : aHigh;
+                if (min > lme && max < mhs) return opened ? pMid : aMid;
+                if (max < lms) return opened ? pLow : aLow;
+                if (min < lme && max > lms) return opened ? pLowMid : aLowMid;
+                if (min < mhe && max > mhs) return opened ? pMidHigh : aMidHigh;
+                return opened ? pFull : aFull;
             });
             Debug.Log("[VolumetricAsteroids] planet " + Body.bodyName + " drawn with Parallax terrain materials (" + full.shader.name + "), blends " + lms + "/" + lme + "/" + mhs + "/" + mhe
                 + ", keywords " + string.Join(" ", full.shaderKeywords) + ", tessellation range " + (full.HasProperty("_MaxTessellationRange") ? full.GetFloat("_MaxTessellationRange").ToString() : "-"));

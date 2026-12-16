@@ -492,7 +492,10 @@ namespace VolumetricAsteroids
 
         /// <summary>Picks each planet piece's materials from its lowest and highest distance from the body's centre (e.g. Parallax's
         /// low/mid/high terrain materials); null keeps the body's own material.</summary>
-        public Func<float, float, Material[]> PickPlanet;
+        public Func<float, float, bool, Material[]> PickPlanet;
+
+        /// <summary>Whether the piece reaches recipe cave volume or digs: drawn there by lamps more than by the sun.</summary>
+        private bool Opened(LodKey k) => _surface?.Field != null && _surface.Field.HasEditsNear(k.Level, k.Coord);
         private bool _planet;
         private LodCache _lodCache;
         /// <summary>Nodes the last selection split, for the next one's hysteresis (<see cref="LodTree.Previous"/>).</summary>
@@ -510,18 +513,19 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>Sets <see cref="PickPlanet"/> and redraws every piece with it.</summary>
-        public void SetPlanetPicker(Func<float, float, Material[]> pick)
+        public void SetPlanetPicker(Func<float, float, bool, Material[]> pick)
         {
             PickPlanet = pick;
-            foreach (Piece p in _shown.Values)
+            foreach (var kv in _shown)
             {
+                Piece p = kv.Value;
                 if (p == null || p.Materials == _both && _both != _outside) continue;
                 if (p.Low == float.MaxValue || p.Low == 0 && p.High == 0)
                 {
                     Vector3[] v = p.Mesh.vertices; Vector3 o = p.Go.transform.localPosition; p.Low = float.MaxValue; p.High = float.MinValue;
                     foreach (Vector3 x in v) { float h = (x + o).magnitude; if (h < p.Low) p.Low = h; if (h > p.High) p.High = h; }
                 }
-                Material[] mats = pick(p.Low, p.High) ?? _outside;
+                Material[] mats = pick(p.Low, p.High, Opened(kv.Key)) ?? _outside;
                 p.Renderer.sharedMaterials = mats; p.Materials = mats;
                 p.Renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox;
                 if (p.Under != null) { p.Under.sharedMaterials = mats; p.Under.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox; }
@@ -922,7 +926,7 @@ namespace VolumetricAsteroids
             float lo = m.Low, hi = m.High;
             p.Low = lo; p.High = hi;
             // planets have no separate cut material (_both is _outside): their cut pieces still take the picked one (Parallax)
-            Material[] materials = m.Cut != null && _both != _outside ? _both : PickPlanet != null ? PickPlanet(lo, hi) ?? _outside : _outside;
+            Material[] materials = m.Cut != null && _both != _outside ? _both : PickPlanet != null ? PickPlanet(lo, hi, Opened(m.Key)) ?? _outside : _outside;
             if (PickPlanet != null) p.Renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox; // as stock's terrain quads
             if (p.Materials != materials) { p.Renderer.sharedMaterials = materials; p.Materials = materials; }
             mesh.bounds = m.Bounds;
@@ -1000,7 +1004,7 @@ namespace VolumetricAsteroids
                 // made while the picker was missing (SetPlanetPicker only sees shown pieces): pick now
                 if (_planet && PickPlanet != null && p.Materials == _outside && p.Low <= p.High)
                 {
-                    Material[] mats = PickPlanet(p.Low, p.High) ?? _outside;
+                    Material[] mats = PickPlanet(p.Low, p.High, Opened(k)) ?? _outside;
                     p.Renderer.sharedMaterials = mats; p.Materials = mats;
                     p.Renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox;
                     if (p.Under != null) { p.Under.sharedMaterials = mats; p.Under.reflectionProbeUsage = ReflectionProbeUsage.BlendProbesAndSkybox; }

@@ -87,7 +87,9 @@ namespace VolumetricAsteroidsDev
             FlightCamera cam = FlightCamera.fetch;
             yield return ShotFacing("cave-mouth", wEast, 0.35f, 30);
             ScatterStats("cave-mouth");
-            Check(LastPlxQuads > 0 && LastStandIns > 0, "cave: Parallax scatter has quads near the mouth (" + LastPlxQuads + " Parallax, " + LastStandIns + " stand-in)");
+            // only with Parallax Continued installed (the plain run has no Parallax scatter to look for)
+            if (AssemblyLoader.loadedAssemblies.Any(x => x.assembly.GetType("Parallax.ConfigLoader", false) != null))
+                Check(LastPlxQuads > 0 && LastStandIns > 0, "cave: Parallax scatter has quads near the mouth (" + LastPlxQuads + " Parallax, " + LastStandIns + " stand-in)");
             // the mouth is open: a ray down at its middle passes the height-stage ground and hits the pit floor
             Vector3 wUp0 = (Vector3)(v.CoM - k.position).normalized;
             Vector3 above = (Vector3)t.Collision.WorldPoint(At(o + east * 16, -20));
@@ -219,6 +221,7 @@ namespace VolumetricAsteroidsDev
                 Vector3 eye = from + back * bd;
                 if (Physics.Raycast(eye, -wUp, out RaycastHit fh, 10f, 1 << 15) && fh.distance < 1.5f) eye += wUp * (1.5f - fh.distance);
                 yield return HandShot("cave-inside", eye, v.CoM, wUp, true);
+                Check(LastFloorDark < 0.02f, "cave: no hard dark patches on the cave floor (" + S(Math.Round(LastFloorDark * 100, 1)) + "% dark)");
                 ScatterStats("cave-inside");
             }
             Part head = v.parts.FirstOrDefault(p => p.partInfo.name == "VABoreHead");
@@ -264,6 +267,7 @@ namespace VolumetricAsteroidsDev
                 Trace("cave: dug-spot shot, roof " + (roof2 ? S(Math.Round(rh.distance, 2)) : "none") + " m above the craft, camera " + S(Math.Round(lift, 2)) + " m above the floor, " + S(Math.Round(backD, 2)) + " m back, light " + S(Math.Round(sideD, 2)) + " m aside, line of sight clear " + clear);
                 fc.enabled = true;
                 yield return HandShot("cave-inside-dug", eye, spot, up2, true);
+                Check(LastDark < 0.02f, "cave: no hard dark patches on the dug spot (" + S(Math.Round(LastDark * 100, 1)) + "% dark)");
                 // diagnosis: the same without the lamp's shadows, and with the ground casting none
                 light.shadows = LightShadows.None;
                 yield return HandShot("cave-inside-dug-noshadows", eye, spot, up2, false);
@@ -451,6 +455,13 @@ namespace VolumetricAsteroidsDev
                     if (gy + 1 < H) { pairs++; if (Mathf.Abs(L[(gy + 1) * W + gx] - l) > med / 3) edges++; }
                 }
                 LastDark = (float)dark / L.Length; LastEdges = (float)edges / pairs;
+                {
+                    // the floor band (bottom 22% of the picture: below the craft in the cave-inside shot), against its own median
+                    int rows = H * 22 / 100; var band = new float[rows * W]; Array.Copy(L, band, band.Length);
+                    var bs = (float[])band.Clone(); Array.Sort(bs); float bm = Mathf.Max(bs[bs.Length / 2], 1e-3f);
+                    LastFloorDark = (float)band.Count(x => x < bm * 0.5f) / band.Length;
+                    Trace(name + ": floor band dark (<half its median) " + S(Math.Round(LastFloorDark * 100, 1)) + "%");
+                }
                 Trace(name + ": median luminance " + S(Math.Round(med, 3)) + ", dark (<half median) " + S(Math.Round(LastDark * 100, 1)) + "%, hard steps " + S(Math.Round(LastEdges * 100, 1)) + "%");
             }
             UnityEngine.Object.Destroy(tex);
@@ -464,7 +475,7 @@ namespace VolumetricAsteroidsDev
             Check(whiteF < 0.1f, name + ": not blown out (" + S(Math.Round(whiteF * 100, 1)) + "% pure white)");
         }
 
-        private float LastDark, LastEdges;
+        private float LastDark, LastEdges, LastFloorDark;
         private int LastPlxQuads, LastStandIns;
 
         private static bool InRockAt(Vector3 world) { PlanetTerrain t = PlanetTerrain.Instance; return t.Field.Evaluate(t.Collision.Local(world)) > 0; }

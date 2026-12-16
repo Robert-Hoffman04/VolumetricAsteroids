@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fix: with Parallax Continued, lamp-lit cave floors and dug spots on replaced planets no longer show hard-edged dark patches. Parallax's lamp (ForwardAdd) and shadow passes don't have its advanced texture blending, so their displaced ground sat below the main pass's and failed the depth test; pieces reaching caves or digs now use copies of Parallax's materials without advanced blending.
 - Parallax Continued scatter on replaced planets: rocks show again on highlands (scatter quads were measured from the datum radius, so none were made kilometres above it), and none sit over recipe cave mouths.
 - RC-125 Rock Cutter and RC-500 Bore Head: back to their previous models and textures (the helical auger model and the bolted/weathered Bore Head texture were undone).
 - Planet shape recipes: `VOLUMETRIC_PLANET_SHAPE` config nodes reshape replaced planets with a recipe, using the body's own PQS terrain as a `pqs` source and adding caves and overhangs on top. Craft can fly into recipe caves, land on their floors and dig inside them.
