@@ -220,7 +220,26 @@ namespace VolumetricAsteroidsDev
                 float bd = Physics.Raycast(from, back, out RaycastHit bh, 9f, 1 << 15) ? Mathf.Max(bh.distance - 1f, 2f) : 8f;
                 Vector3 eye = from + back * bd;
                 if (Physics.Raycast(eye, -wUp, out RaycastHit fh, 10f, 1 << 15) && fh.distance < 1.5f) eye += wUp * (1.5f - fh.distance);
+                // comparison: the test's own point light (range 40) lights far more under Deferred than in forward rendering,
+                // stock parts included; judged shots use a stock lamp's light (what players carry), aimed at the craft
+                yield return HandShot("cave-inside-testlight", eye, v.CoM, wUp, false);
+                Light stock = null;
+                foreach (string pn in new[] { "spotLight1", "spotLight2", "spotLight3", "domeLight1", "groundLight1", "groundLight2" })
+                {
+                    AvailablePart ap = PartLoader.getPartInfoByName(pn);
+                    stock = ap?.partPrefab?.GetComponentsInChildren<Light>(true).FirstOrDefault();
+                    if (stock != null) { Trace("cave: stock lamp " + pn + " light " + stock.type + " intensity " + S(stock.intensity) + " range " + S(stock.range) + " spot " + S(stock.spotAngle)); break; }
+                }
+                if (Check(stock != null, "cave: a stock lamp part's light found"))
+                {
+                    light.type = stock.type; light.intensity = stock.intensity; light.range = stock.range; light.spotAngle = stock.spotAngle; light.color = stock.color;
+                    lightGo.transform.position = eye + wUp * 0.5f;
+                    lightGo.transform.rotation = Quaternion.LookRotation(v.CoM - lightGo.transform.position, wUp);
+                }
+                Trace("cave: rendering path " + FlightCamera.fetch.mainCamera.actualRenderingPath);
                 yield return HandShot("cave-inside", eye, v.CoM, wUp, true);
+                light.type = LightType.Point; light.range = 40; light.intensity = 1.2f; light.color = Color.white;
+                lightGo.transform.position = v.CoM + wUp * 2.5f - wEast * 4;
                 Check(LastFloorDark < 0.02f, "cave: no hard dark patches on the cave floor (" + S(Math.Round(LastFloorDark * 100, 1)) + "% dark)");
                 ScatterStats("cave-inside");
             }
