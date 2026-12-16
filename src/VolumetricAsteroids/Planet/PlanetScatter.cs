@@ -305,7 +305,9 @@ namespace VolumetricAsteroids
         {
             Vector3 l = _pqs.transform.InverseTransformPoint(vesselWorld);
             Vector3d target = new Vector3d(l.x, l.y, l.z);
-            double r = _pqs.radius;
+            // Measure on the sphere through the vessel, not the datum: Mun's highlands sit kilometres above pqs.radius and
+            // a datum-radius center put every quad beyond reach + range there (no scatter at all).
+            double r = Math.Max(_pqs.radius, target.magnitude);
             int max = _pqs.maxLevel;
             double[] thresholds = _pqs.subdivisionThresholds;
             bool hasThresholds = thresholds != null && thresholds.Length > max;
@@ -386,7 +388,14 @@ namespace VolumetricAsteroids
             for (int i = 0; i < want.Count; i++)
                 if (!_quads.ContainsKey(want[i].Name)) _pending.Add(want[i]);
             if (_pending.Count > 1) _pending.Sort((a, b) => a.Dist.CompareTo(b.Dist));
+            if (Time.realtimeSinceStartup - _replanLog > 10f)
+            {
+                _replanLog = Time.realtimeSinceStartup;
+                Debug.Log("[VolumetricAsteroids] scatter replan " + _pqs.name + ": vessel " + target.magnitude.ToString("F0") + " m from centre (radius " + _pqs.radius.ToString("F0")
+                    + "), wanted " + want.Count + ", built " + _quads.Count + ", pending " + _pending.Count);
+            }
         }
+        private float _replanLog = -100f;
 
         private static QuaternionD QuaternionD(Quaternion q) => new QuaternionD(q.x, q.y, q.z, q.w);
 
@@ -431,6 +440,9 @@ namespace VolumetricAsteroids
             var vb = (PQS.VertexBuildData)VbData.GetValue(null);
             bool runStock = _lcs.Count > 0 && n.Sub == _pqs.maxLevel;
             SyncDugChunks();
+            // a recipe's caves open the ground like digs: their open spots join the dug chunks for this quad (no scatter over them)
+            int dugBefore = _dugChunks.Count;
+            if (_plx && n.Sub >= _minSub) AddCaveOpenings(planet, n.Scale * _pqs.radius * 1.5);
             bool hasDug = _dugChunks.Count > 0 && QuadOverlapsDig(planet, n.Scale * _pqs.radius * 1.6);
             if (runStock) foreach (PQSLandControl lc in _lcs) lc.OnQuadPreBuild(quad);
             foreach (PQSMod mk in _masks) mk.OnQuadPreBuild(quad);
@@ -456,6 +468,7 @@ namespace VolumetricAsteroids
             if (runStock) foreach (PQSLandControl lc in _lcs) lc.OnQuadBuilt(quad);
             foreach (PQSMod mk in _masks) mk.OnQuadBuilt(quad);
             if (_plx && hasDug) ApplyDigBlockMap(quad, planet, n.Scale * _pqs.radius * 1.6);
+            if (_dugChunks.Count > dugBefore) _dugChunks.RemoveRange(dugBefore, _dugChunks.Count - dugBefore);
             if (_plx) FeedParallax(quad, n, verts, uvs, planet);
             if (runStock)
             {
@@ -533,9 +546,35 @@ namespace VolumetricAsteroids
             return false;
         }
 
+        /// <summary>Where the volume stage (a recipe's caves) reaches the ground within <paramref name="reach"/> of the quad,
+        /// the open spots on a 2 m grid, added to the dug chunks as small balls.</summary>
+        private void AddCaveOpenings(Vector3d planet, double reach)
+        {
+            if (_field == null || _field.Volume == null) return;
+            Double3 c = new Double3(planet.x, planet.y, planet.z).Normalized;
+            if (!_field.Volume(c * SurfaceHeight(new Vector3d(c.X, c.Y, c.Z)), reach + 50)) return;
+            Double3 ax = Double3.Cross(c, Math.Abs(c.Y) < 0.9 ? new Double3(0, 1, 0) : new Double3(1, 0, 0)).Normalized, ay = Double3.Cross(c, ax);
+            double r = _pqs.radius;
+            const double Cell = 48, Step = 2;
+            int cells = (int)Math.Ceiling(reach / Cell);
+            for (int cy = -cells; cy < cells; cy++) for (int cx = -cells; cx < cells; cx++)
+            {
+                Double3 cd = (c * r + ax * ((cx + 0.5) * Cell) + ay * ((cy + 0.5) * Cell)).Normalized;
+                double ch = SurfaceHeight(new Vector3d(cd.X, cd.Y, cd.Z));
+                if (!_field.Volume(cd * ch, Cell)) continue;
+                int k = (int)(Cell / Step);
+                for (int j = 0; j < k; j++) for (int i = 0; i < k; i++)
+                {
+                    Double3 d = (c * r + ax * (cx * Cell + (i + 0.5) * Step) + ay * (cy * Cell + (j + 0.5) * Step)).Normalized;
+                    double h = SurfaceHeight(new Vector3d(d.X, d.Y, d.Z));
+                    if (IsDugAt(d, h)) _dugChunks.Add((d * h, Step));
+                }
+            }
+        }
+
         private bool IsDugAt(Double3 dir, double h)
         {
-            if (_field == null || _field.Edits.IsEmpty) return false;
+            if (_field == null || _field.Edits.IsEmpty && _field.Volume == null) return false;
             return _field.Evaluate(dir * (h - 0.15)) <= 0 || _field.Evaluate(dir * (h - 1.0)) <= 0 || _field.Evaluate(dir * (h - 2.5)) <= 0;
         }
 

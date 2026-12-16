@@ -12,7 +12,7 @@ namespace VolumetricAsteroidsDev
     /// Planet recipe volume stage in game: needs the test-only Mun recipe (pqs + tunnels) in the dev GameData. Lands a drill probe
     /// in daylight, then adds at its site a sloping tunnel with an open mouth just east of the craft and a rock arch over a trench to
     /// the north (off-centre subtracted spheres), reloads, pushes the craft through the mouth into the tunnel, checks it rests on the
-    /// cave floor under rock, digs there. Shots: volasteroids-cave-mouth/-arch/-inside/-inside-dug.png. Word: planetcave.
+    /// cave floor under rock, digs there. Shots: volasteroids-cave-mouth/-arch/-inside/-inside-dug(-noshadows/-nocast).png; the inside shots are judged by pixels (sky or black on rock, blown out). Word: planetcave.
     /// </summary>
     public class PlanetCaveTest : PlanetShapeTest
     {
@@ -86,6 +86,8 @@ namespace VolumetricAsteroidsDev
             Vector3 wNorth = (Vector3)(t.Collision.WorldPoint(o + north * 10) - t.Collision.WorldPoint(o)).normalized;
             FlightCamera cam = FlightCamera.fetch;
             yield return ShotFacing("cave-mouth", wEast, 0.35f, 30);
+            ScatterStats("cave-mouth");
+            Check(LastPlxQuads > 0 && LastStandIns > 0, "cave: Parallax scatter has quads near the mouth (" + LastPlxQuads + " Parallax, " + LastStandIns + " stand-in)");
             // the mouth is open: a ray down at its middle passes the height-stage ground and hits the pit floor
             Vector3 wUp0 = (Vector3)(v.CoM - k.position).normalized;
             Vector3 above = (Vector3)t.Collision.WorldPoint(At(o + east * 16, -20));
@@ -206,9 +208,19 @@ namespace VolumetricAsteroidsDev
             Check(v.srfSpeed < 0.3 && !InRock(t, v), "cave: the craft rests on the cave floor, not in rock");
             Check(Math.Abs(v.terrainAltitude - (t.Heights.Height(cc.Normalized) - k.Radius)) < 2 || v.terrainAltitude < v.altitude, "cave: height queries keep a sane terrain height");
             var lightGo = new GameObject("cave light");
-            Light light = lightGo.AddComponent<Light>(); light.type = LightType.Point; light.range = 80; light.intensity = 3; light.color = Color.white;
+            Light light = lightGo.AddComponent<Light>(); light.type = LightType.Point; light.range = 40; light.intensity = 1.2f; light.color = Color.white;
             lightGo.transform.position = v.CoM + wUp * 2.5f - wEast * 4;
-            yield return ShotFacing("cave-inside", wEast, 0.05f, 9);
+            {
+                // placed by hand in the tunnel's open air (FlightCamera's orbit put it in the sloping floor: sky through the rock):
+                // up off the floor, back along the tunnel, short of the walls, looking at the craft
+                Vector3 back = Vector3.ProjectOnPlane(-wEast, wUp).normalized;
+                Vector3 from = v.CoM + wUp * 1.5f;
+                float bd = Physics.Raycast(from, back, out RaycastHit bh, 9f, 1 << 15) ? Mathf.Max(bh.distance - 1f, 2f) : 8f;
+                Vector3 eye = from + back * bd;
+                if (Physics.Raycast(eye, -wUp, out RaycastHit fh, 10f, 1 << 15) && fh.distance < 1.5f) eye += wUp * (1.5f - fh.distance);
+                yield return HandShot("cave-inside", eye, v.CoM, wUp, true);
+                ScatterStats("cave-inside");
+            }
             Part head = v.parts.FirstOrDefault(p => p.partInfo.name == "VABoreHead");
             if (!Check(head != null, "cave: the drill is still on the craft")) { UnityEngine.Object.Destroy(lightGo); PlanetRecipes.Reload(); yield break; }
             var drill = head.FindModuleImplementing<ModuleAsteroidDigger>();
@@ -242,7 +254,7 @@ namespace VolumetricAsteroidsDev
                 // a low light from the side: the near wall of the hole in shadow, the far wall lit
                 float sideD = Physics.Raycast(spot + up2 * 0.8f, side, out RaycastHit lh, 4f, 1 << 15) ? Mathf.Clamp(lh.distance - 0.5f, 0.5f, 3f) : 3f;
                 lightGo.transform.position = spot + up2 * 0.8f + side * sideD;
-                light.intensity = 4; light.range = 25; light.shadows = LightShadows.Hard;
+                light.intensity = 1.5f; light.range = 25; light.shadows = LightShadows.Hard;
                 var hidden = new List<Renderer>();
                 foreach (Part p in v.parts) foreach (Renderer r in p.GetComponentsInChildren<Renderer>()) if (r.enabled) { r.enabled = false; hidden.Add(r); }
                 FlightCamera fc = FlightCamera.fetch;
@@ -250,12 +262,95 @@ namespace VolumetricAsteroidsDev
                 fc.transform.position = eye;
                 fc.transform.rotation = Quaternion.LookRotation(spot - eye, up2);
                 Trace("cave: dug-spot shot, roof " + (roof2 ? S(Math.Round(rh.distance, 2)) : "none") + " m above the craft, camera " + S(Math.Round(lift, 2)) + " m above the floor, " + S(Math.Round(backD, 2)) + " m back, light " + S(Math.Round(sideD, 2)) + " m aside, line of sight clear " + clear);
-                GameEvents.onHideUI.Fire();
-                yield return new WaitForSecondsRealtime(2);
-                ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-cave-inside-dug.png");
-                yield return null; yield return null; yield return new WaitForSecondsRealtime(1);
-                GameEvents.onShowUI.Fire();
                 fc.enabled = true;
+                yield return HandShot("cave-inside-dug", eye, spot, up2, true);
+                // diagnosis: the same without the lamp's shadows, and with the ground casting none
+                light.shadows = LightShadows.None;
+                yield return HandShot("cave-inside-dug-noshadows", eye, spot, up2, false);
+                light.shadows = LightShadows.Hard;
+                var casts = new List<Renderer>();
+                foreach (Renderer r in t.Surface.GetComponentsInChildren<Renderer>()) if (r.shadowCastingMode != UnityEngine.Rendering.ShadowCastingMode.Off) { r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off; casts.Add(r); }
+                yield return HandShot("cave-inside-dug-nocast", eye, spot, up2, false);
+                foreach (Renderer r in casts) if (r != null) r.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+                Light sun = FindObjectsOfType<Light>().Where(l => l.type == LightType.Directional && l.enabled).OrderByDescending(l => l.intensity).FirstOrDefault();
+                if (sun != null)
+                {
+                    LightShadows was = sun.shadows;
+                    sun.shadows = LightShadows.None;
+                    yield return HandShot("cave-inside-dug-sunnoshadow", eye, spot, up2, false);
+                    sun.shadows = was; sun.enabled = false;
+                    yield return HandShot("cave-inside-dug-sunoff", eye, spot, up2, false);
+                    sun.enabled = true;
+                    Trace("cave: sun " + sun.name + " intensity " + S(sun.intensity) + " shadows " + was + ", shadow distance " + S(QualitySettings.shadowDistance) + ", rendering path " + FlightCamera.fetch.mainCamera.actualRenderingPath);
+                }
+                {
+                    Material stock = t.Body.pqsController.surfaceMaterial;
+                    var swapped = new List<(Renderer, Material[])>();
+                    foreach (Renderer r in t.Surface.GetComponentsInChildren<Renderer>()) if (r.sharedMaterial != null && r.sharedMaterial.shader.name.Contains("Parallax")) { swapped.Add((r, r.sharedMaterials)); r.sharedMaterial = stock; }
+                    Trace("cave: stock material " + (stock != null ? stock.shader.name : "none") + " on " + swapped.Count + " pieces for the -stockmat shot");
+                    yield return HandShot("cave-inside-dug-stockmat", eye, spot, up2, false);
+                    foreach (var (r, m) in swapped) if (r != null) r.sharedMaterials = m;
+                }
+                {
+                    // which of Parallax's inputs makes the hard dark patches: each keyword off, displacement off, one material for all
+                    // pieces, the local sun off, flat vertex colours (shared materials: restored after each shot)
+                    var plx = new List<(Renderer R, Material[] M)>();
+                    foreach (Renderer r in t.Surface.GetComponentsInChildren<Renderer>()) if (r.sharedMaterial != null && r.sharedMaterial.shader.name.Contains("Parallax")) plx.Add((r, r.sharedMaterials));
+                    var mats = plx.Select(x => x.R.sharedMaterial).Distinct().ToList();
+                    foreach (Material m in mats)
+                    {
+                        var names = new List<string>();
+                        for (int i = 0; i < m.shader.GetPropertyCount(); i++) { string pn = m.shader.GetPropertyName(i); var ty = m.shader.GetPropertyType(i); names.Add(pn + (ty == UnityEngine.Rendering.ShaderPropertyType.Float || ty == UnityEngine.Rendering.ShaderPropertyType.Range ? "=" + S(m.GetFloat(pn)) : "")); }
+                        Trace("cave: parallax material " + m.name + " (" + plx.Count(x => x.R.sharedMaterial == m) + " pieces) keywords [" + string.Join(" ", m.shaderKeywords) + "] props " + string.Join(" ", names));
+                    }
+                    IEnumerator Kw(string kw)
+                    {
+                        var had = mats.Where(m => m.IsKeywordEnabled(kw)).ToList();
+                        foreach (Material m in had) m.DisableKeyword(kw);
+                        yield return HandShot("cave-inside-dug-no" + kw.ToLowerInvariant(), eye, spot, up2, false);
+                        foreach (Material m in had) m.EnableKeyword(kw);
+                    }
+                    yield return Kw("ADVANCED_BLENDING");
+                    yield return Kw("AMBIENT_OCCLUSION");
+                    {
+                        var was = mats.Where(m => m.HasProperty("_DisplacementScale")).Select(m => (m, m.GetFloat("_DisplacementScale"))).ToList();
+                        foreach (var (m, _) in was) m.SetFloat("_DisplacementScale", 0);
+                        yield return HandShot("cave-inside-dug-nodisp", eye, spot, up2, false);
+                        foreach (var (m, f) in was) m.SetFloat("_DisplacementScale", f);
+                    }
+                    Material full = mats.FirstOrDefault(m => m.IsKeywordEnabled("PARALLAX_FULL"));
+                    if (full != null)
+                    {
+                        foreach (var (r, _) in plx) r.sharedMaterial = full;
+                        yield return HandShot("cave-inside-dug-allfull", eye, spot, up2, false);
+                        foreach (var (r, m) in plx) if (r != null) r.sharedMaterials = m;
+                    }
+                    Light local = FindObjectsOfType<Light>().FirstOrDefault(l => l.type == LightType.Directional && l.enabled && l.name == "SunLight");
+                    if (local != null)
+                    {
+                        local.enabled = false;
+                        yield return HandShot("cave-inside-dug-localsunoff", eye, spot, up2, false);
+                        local.enabled = true;
+                    }
+                    else Trace("cave: no local SunLight");
+                    var cols = new List<(Mesh, Color[])>();
+                    foreach (var (key, mesh, origin) in t.Surface.ShownMeshes()) { Color[] c = mesh.colors; if (c == null || c.Length == 0) continue; cols.Add((mesh, c)); var avg = new Color(c.Average(x => x.r), c.Average(x => x.g), c.Average(x => x.b), c.Average(x => x.a)); mesh.colors = Enumerable.Repeat(avg, c.Length).ToArray(); }
+                    yield return HandShot("cave-inside-dug-flatcolour", eye, spot, up2, false);
+                    foreach (var (mesh, c) in cols) if (mesh != null) mesh.colors = c;
+                    // what draws at the spot: every renderer whose bounds reach it; then the shot with only the surface's own pieces
+                    var near = FindObjectsOfType<Renderer>().Where(r => r.enabled && r.gameObject.activeInHierarchy && r.bounds.SqrDistance(spot) < 4f).ToList();
+                    string Path(Transform x) => x == null ? "" : Path(x.parent) + "/" + x.name;
+                    foreach (Renderer r in near.Take(40)) Trace("cave: at spot " + Path(r.transform) + " layer " + r.gameObject.layer + " mats " + string.Join(",", r.sharedMaterials.Select(m => m == null ? "null" : m.name + ":" + m.shader.name + ":q" + m.renderQueue)) + " mesh " + (r.GetComponent<MeshFilter>()?.sharedMesh?.name ?? "-") + " subs " + (r.GetComponent<MeshFilter>()?.sharedMesh?.subMeshCount ?? 0));
+                    Trace("cave: " + near.Count + " renderers reach the spot");
+                    var off = near.Where(r => !(r.transform.IsChildOf(t.Surface.transform) && r.name != "buried")).ToList();
+                    foreach (Renderer r in off) r.enabled = false;
+                    yield return HandShot("cave-inside-dug-onlysurface", eye, spot, up2, false);
+                    foreach (Renderer r in off) if (r != null) r.enabled = true;
+                    var bur = t.Surface.GetComponentsInChildren<Renderer>().Where(r => r.enabled && r.name == "buried").ToList();
+                    foreach (Renderer r in bur) r.enabled = false;
+                    yield return HandShot("cave-inside-dug-noburied", eye, spot, up2, false);
+                    foreach (Renderer r in bur) if (r != null) r.enabled = true;
+                }
                 foreach (Renderer r in hidden) if (r != null) r.enabled = true;
             }
             UnityEngine.Object.Destroy(lightGo);
@@ -309,6 +404,101 @@ namespace VolumetricAsteroidsDev
             }
             System.IO.File.WriteAllText(KSPUtil.ApplicationRootPath + "volasteroids-mouth-dump.txt", sb.ToString());
             Trace("cave: mouth dump written");
+        }
+
+        // camera placed by hand (FlightCamera paused) at eye looking at target; with check, the shot is judged: rays from the camera
+        // through a grid of pixels that hit rock within 150 m must not show the sky (black) there, and the picture must not be
+        // blown out to white
+        private IEnumerator HandShot(string name, Vector3 eye, Vector3 target, Vector3 up, bool check)
+        {
+            FlightCamera fc = FlightCamera.fetch;
+            fc.enabled = false;
+            fc.transform.position = eye;
+            fc.transform.rotation = Quaternion.LookRotation(target - eye, up);
+            GameEvents.onHideUI.Fire();
+            yield return new WaitForSecondsRealtime(2);
+            float quiet = Time.realtimeSinceStartup + 20;
+            while (PlanetTerrain.Instance.Surface.Busy && Time.realtimeSinceStartup < quiet) yield return null;
+            ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-" + name + ".png");
+            yield return null;
+            yield return new WaitForEndOfFrame();
+            Texture2D tex = ScreenCapture.CaptureScreenshotAsTexture();
+            Camera c = fc.mainCamera;
+            int rock = 0, sky = 0, white = 0, all = 0;
+            for (int gy = 1; gy < 24; gy++) for (int gx = 1; gx < 32; gx++)
+            {
+                int px = gx * tex.width / 32, py = gy * tex.height / 24;
+                Color col = tex.GetPixel(px, py);
+                all++;
+                if (col.r > 0.97f && col.g > 0.97f && col.b > 0.97f) white++;
+                if (!Physics.Raycast(c.ScreenPointToRay(new Vector3(px, py, 0)), 150, 1 << 15)) continue;
+                rock++;
+                if (col.r + col.g + col.b < 0.04f) sky++;
+            }
+            {
+                // hard dark patches: on a 96x72 grid, the share of pixels much darker than the median, and the share of neighbour
+                // steps bigger than a third of the median (hard edges)
+                const int W = 96, H = 72;
+                var L = new float[W * H];
+                for (int gy = 0; gy < H; gy++) for (int gx = 0; gx < W; gx++) { Color col = tex.GetPixel((gx * 2 + 1) * tex.width / (W * 2), (gy * 2 + 1) * tex.height / (H * 2)); L[gy * W + gx] = 0.2126f * col.r + 0.7152f * col.g + 0.0722f * col.b; }
+                var sorted = (float[])L.Clone(); Array.Sort(sorted); float med = Mathf.Max(sorted[sorted.Length / 2], 1e-3f);
+                int dark = 0, edges = 0, pairs = 0;
+                for (int gy = 0; gy < H; gy++) for (int gx = 0; gx < W; gx++)
+                {
+                    float l = L[gy * W + gx];
+                    if (l < med * 0.5f) dark++;
+                    if (gx + 1 < W) { pairs++; if (Mathf.Abs(L[gy * W + gx + 1] - l) > med / 3) edges++; }
+                    if (gy + 1 < H) { pairs++; if (Mathf.Abs(L[(gy + 1) * W + gx] - l) > med / 3) edges++; }
+                }
+                LastDark = (float)dark / L.Length; LastEdges = (float)edges / pairs;
+                Trace(name + ": median luminance " + S(Math.Round(med, 3)) + ", dark (<half median) " + S(Math.Round(LastDark * 100, 1)) + "%, hard steps " + S(Math.Round(LastEdges * 100, 1)) + "%");
+            }
+            UnityEngine.Object.Destroy(tex);
+            GameEvents.onShowUI.Fire();
+            fc.enabled = true;
+            float skyF = rock > 0 ? (float)sky / rock : 0, whiteF = (float)white / all;
+            Trace(name + ": camera " + S(Math.Round((eye - target).magnitude, 1)) + " m from its target, in rock " + InRockAt(eye) + ", rock in " + rock + "/" + all + " grid pixels, black on rock " + S(Math.Round(skyF * 100, 1)) + "%, blown white " + S(Math.Round(whiteF * 100, 1)) + "%");
+            if (!check) yield break;
+            Check(!InRockAt(eye), name + ": the camera is in open air");
+            Check(skyF < 0.1f, name + ": no sky or black holes where rock is (" + S(Math.Round(skyF * 100, 1)) + "% of rock pixels black)");
+            Check(whiteF < 0.1f, name + ": not blown out (" + S(Math.Round(whiteF * 100, 1)) + "% pure white)");
+        }
+
+        private float LastDark, LastEdges;
+        private int LastPlxQuads, LastStandIns;
+
+        private static bool InRockAt(Vector3 world) { PlanetTerrain t = PlanetTerrain.Instance; return t.Field.Evaluate(t.Collision.Local(world)) > 0; }
+
+        // Parallax scatter: its quads and each active renderer's instance counts (ScatterRenderer.LogStats to the log)
+        private void ScatterStats(string what)
+        {
+            try
+            {
+                Type sm = AssemblyLoader.loadedAssemblies.Select(a => a.assembly.GetType("Parallax.ScatterManager", false)).FirstOrDefault(x => x != null);
+                if (sm == null) { Trace(what + ": no Parallax scatter"); return; }
+                Type sc = sm.Assembly.GetType("Parallax.ScatterComponent");
+                var quads = sc?.GetField("scatterQuadData")?.GetValue(null) as IDictionary;
+                object inst = sm.GetField("Instance")?.GetValue(null);
+                var act = inst != null ? sm.GetField("activeScatterRenderers")?.GetValue(inst) as IList : null;
+                LastPlxQuads = quads?.Count ?? -1;
+                LastStandIns = PlanetTerrain.Instance.Scatter != null ? ((typeof(PlanetScatter).GetField("_quads", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(PlanetTerrain.Instance.Scatter) as ICollection)?.Count ?? -1) : -1;
+                if (act != null && act.Count > 0)
+                {
+                    object r0 = act[0];
+                    Trace(what + ": renderer fields " + string.Join(" ", r0.GetType().GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance).Select(f => f.Name + ":" + f.FieldType.Name)));
+                }
+                Trace(what + ": Parallax scatter quads " + (quads?.Count ?? -1) + ", active renderers " + (act?.Count ?? -1));
+                PlanetScatter ps = PlanetTerrain.Instance.Scatter;
+                if (ps == null) Trace(what + ": no PlanetScatter");
+                else
+                {
+                    var bf = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+                    string F(string n) { object x = typeof(PlanetScatter).GetField(n, bf)?.GetValue(ps); return x is ICollection c ? c.Count.ToString() : x?.ToString() ?? "null"; }
+                    Trace(what + ": stand-in quads " + F("_quads") + ", max level " + F("_maxLevelQuads") + ", pending " + F("_pending") + ", plx " + F("_plx") + ", minSub " + F("_minSub") + ", range " + F("_maxRange") + ", planned " + F("_planned"));
+                }
+                if (act != null) foreach (object r in act) r.GetType().GetMethod("LogStats")?.Invoke(r, null);
+            }
+            catch (Exception e) { Trace(what + ": scatter stats failed " + e.Message); }
         }
 
         private static ConfigNode o2(ConfigNode n) => n;
