@@ -54,7 +54,6 @@ Collision is always at full detail, whatever these settings are.
 
 - **Holes:** holes have been reported in the surface of some rocks while the camera moves. They haven't been
   reproduced in testing yet ([notes](docs/HOLES_INVESTIGATION.md)).
-- **Texture patches:** some patches of the surface can look lower resolution than the rest.
 - **Lamps:** dug tunnel walls are somewhat dim under the game's lamps.
 - **Seams:** dug walls can show straight seams where the texture direction changes.
 - **Cave mouths:** recipe cave mouths on planets have a slightly jagged rim and can leave a small loose sliver at the
