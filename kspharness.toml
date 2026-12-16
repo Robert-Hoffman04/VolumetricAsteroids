@@ -1,0 +1,49 @@
+# kspharness config: see ../kspharness/README.md
+name = "VolumetricAsteroids"
+
+[build]
+cmd = "tools/build.sh"          # unit tests, stock + Retooled builds, driver, Burst kernels
+
+[deploy]
+keep = ["deploy/GameData/VolumetricAsteroidsDev/*.cfg.off", "deploy/GameData/VolumetricAsteroidsDev/*Test*.cfg"]
+clean = ["deploy/GameData/VolumetricAsteroids", "deploy/GameData/VolumetricAsteroidsDev"]
+mkdir = ["deploy/GameData/VolumetricAsteroidsDev/Plugins"]
+copy = [
+  { from = "GameData/VolumetricAsteroids", to = "deploy/GameData" },
+  { from = "devdriver/DevRecipes.cfg", to = "deploy/GameData/VolumetricAsteroidsDev" },
+  { from = "devdriver/bin/stock/Release/VolumetricAsteroidsDev.dll", to = "deploy/GameData/VolumetricAsteroidsDev/Plugins" },
+]
+delete = ["deploy/GameData/**/.gitkeep"]
+after = "tools/deploy-burstspike.sh"   # BURSTSPIKE=1 only
+
+[instances.volasteroids-dev]
+aliases = ["stock"]
+dir = "instances/volasteroids-dev"
+template = "tools/instances/volasteroids-dev.toml"
+settings = "tools/instances/settings.cfg"
+
+[instances.volasteroids-retooled]
+aliases = ["retooled"]
+dir = "instances/volasteroids-retooled"
+template = "tools/instances/volasteroids-retooled.toml"
+settings = "tools/instances/settings.cfg"
+
+[launch]
+default_instance = "volasteroids-dev"
+prepare = "tools/prepare-instance.sh"   # FULLMODS / ODPT / BURST / EXTRA mappings
+test_file = "volasteroids-test.txt"
+default_test = "survey"
+trace = "volasteroids-trace.txt"
+result = "^RESULT"
+pass = "^RESULT PASS"
+summary = "^(ok|FAIL|NOTE|RESULT)"
+clear = ["volasteroids-*.png", "volasteroids-*.ppm", "volasteroids-mouth-dump.txt"]
+artifacts = ["volasteroids-*.png", "volasteroids-*.ppm", "volasteroids-mouth-dump.txt"]
+driver_quits = true
+load_fail = "Assembly 'VolumetricAsteroids.*missing.*"
+load_fail_ignore = "'VolumetricAsteroidsBurst' is missing"
+loaded = "\\[VolumetricAsteroids\\] loaded"
+load_error = "Assembly 'VolumetricAsteroids[^']*'.*(missing|failed)|(Load|MissingMethod|MissingField)Exception\\b"
+load_error_ignore = "\\] Patch [A-Za-z]* applied|'VolumetricAsteroidsBurst' is missing|newer than the game's .* may fail with MissingMethodException"
+timeout = 540
+quiet = 120
