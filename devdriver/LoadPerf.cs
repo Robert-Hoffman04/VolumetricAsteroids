@@ -105,6 +105,19 @@ namespace VolumetricAsteroidsDev
             yield return Load("b fly to a probe landed on the Mun", () => FlightDriver.StartAndFocusVessel(GamePersistence.LoadGame("persistent", Save, true, false), 0));
             yield return Load("c fly to a probe 8 km over the Mun", () => FlightDriver.StartAndFocusVessel(GamePersistence.LoadGame("persistent", Save, true, false), 1));
             yield return Descend();
+
+            // (d) an SOI change in flight: a probe leaving the Mun's SOI into Kerbin's, Kerbin's port forgotten before each run.
+            // d1 ports at the SOI change on the main thread (the old way), d2 on a worker after the change, d3 ahead of it.
+            Game esc = HighLogic.CurrentGame.Updated();
+            double ut2 = Planetarium.GetUniversalTime() + 5;
+            esc.flightState.universalTime = ut2;
+            esc.flightState.protoVessels.Clear();
+            esc.flightState.protoVessels.Add(new ProtoVessel(Escaper(mun, ut2), esc));
+            GamePersistence.SaveGame(esc, "persistent", Save, SaveMode.OVERWRITE);
+            yield return Soi("d1 SOI change, port on the main thread", true, true);
+            yield return Soi("d2 SOI change, port on a worker after it", false, true);
+            yield return Soi("d3 SOI change, port ahead", false, false);
+            PlanetSphere.TestSyncPorts = false; PlanetTerrain.TestNoAhead = false;
             _done = true;
         }
 
@@ -120,6 +133,56 @@ namespace VolumetricAsteroidsDev
             n.SetValue("lat", S(lat)); n.SetValue("lon", S(lon)); n.SetValue("alt", S(alt)); n.SetValue("hgt", S(down ? 1.5 : 8000), true);
             n.SetValue("rot", KSPUtil.WriteQuaternion(Quaternion.FromToRotation(Vector3.up, k.bodyTransform.InverseTransformDirection((Vector3)k.GetSurfaceNVector(lat, lon)))), true);
             return n;
+        }
+
+        /// <summary>A probe 60 km inside the Mun's SOI edge, leaving it radially at 1500 m/s.</summary>
+        private static ConfigNode Escaper(CelestialBody mun, double ut)
+        {
+            Vector3d dir = new Vector3d(1, 0, 0);
+            var o = new Orbit();
+            // not purely radial: a radial path has no angular momentum and the orbit degenerates
+            o.UpdateFromStateVectors((dir * (mun.sphereOfInfluence - 60000)).xzy, (dir * 1500 + new Vector3d(0, 0, 400)).xzy, mun, ut);
+            ConfigNode n = ProtoVessel.CreateVesselNode("escaper", VesselType.Probe, o, 0, PhysicsSpike.Stack("probeCoreOcto2_v2", "batteryBankMini", "SmallTank"));
+            n.SetValue("sit", "ORBITING"); n.SetValue("landed", "False"); n.SetValue("splashed", "False");
+            return n;
+        }
+
+        private double _soiAt = -1;
+        private void OnSoi(GameEvents.FromToAction<CelestialBody, CelestialBody> a) { if (a.from == a.to || a.from == null) return; _soiAt = Now; Trace("NOTE " + _case + ": SOI " + a.from?.bodyName + " -> " + a.to?.bodyName + " at frame " + Time.frameCount); }
+
+        private IEnumerator Soi(string what, bool sync, bool noAhead)
+        {
+            CelestialBody kerbin = FlightGlobals.GetBodyByName("Kerbin");
+            PlanetSphere.TestSyncPorts = sync; PlanetTerrain.TestNoAhead = noAhead;
+            yield return new WaitForSecondsRealtime(1);
+            PlanetSphere.TestForget(kerbin.pqsController);
+            _soiAt = -1;
+            GameEvents.onDominantBodyChange.Add(OnSoi);
+            yield return Load(what, () => FlightDriver.StartAndFocusVessel(GamePersistence.LoadGame("persistent", Save, true, false), 0));
+            _case = what;
+            int from = _frames.Count - 1;
+            MainClock.Log.Clear();
+            float until = Time.realtimeSinceStartup + 120;
+            // the event's arguments did not mark the change reliably: the active vessel's body is polled too
+            while (_soiAt < 0 && Time.realtimeSinceStartup < until) { if (FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.mainBody == kerbin) _soiAt = Now; else yield return null; }
+            GameEvents.onDominantBodyChange.Remove(OnSoi);
+            if (!Check(_soiAt > 0, what + ": SOI changed")) yield break;
+            double soi = _soiAt;
+            while ((PlanetTerrain.Instance == null || PlanetTerrain.Instance.Body != kerbin) && Time.realtimeSinceStartup < until) yield return null;
+            double built = Now;
+            Check(PlanetTerrain.Instance != null && PlanetTerrain.Instance.Body == kerbin, what + ": Kerbin built after the SOI change");
+            yield return new WaitForSecondsRealtime(3);
+            Shot("soi");
+            List<Frame> f = _frames.Skip(from).Where(x => x.T >= soi - 1000 && x.T <= built + 3000).ToList();
+            List<Frame> slow = f.Where(x => x.Ms > 33).ToList();
+            Trace("NOTE " + what + ": Kerbin built " + S(Math.Round(built - soi)) + " ms after the SOI change; frames " + f.Count + ", max " + S(Math.Round(f.Count > 0 ? f.Max(x => x.Ms) : 0, 1)) + " ms, over 33 ms " + slow.Count
+                + ", with the loading picture " + f.Count(x => x.Mask) + "; port " + S(Math.Round(PlanetSphere.PortMs.TryGetValue(kerbin.pqsController, out double pm) ? pm : -1)) + " ms");
+            var clock = MainClock.Log.ToDictionary(s => s.Frame, s => s);
+            foreach (Frame x in slow.Take(20))
+            {
+                clock.TryGetValue(x.N, out MainClock.Slow s);
+                Trace("NOTE   slow frame " + x.N + " at " + S(Math.Round(x.T - soi)) + " ms: " + S(Math.Round(x.Ms)) + " ms, mod " + S(Math.Round(s.Ms, 1)) + " ms [" + s.Steps + "]");
+            }
         }
 
         private void Shot(string what)

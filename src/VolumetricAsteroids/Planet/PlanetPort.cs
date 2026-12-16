@@ -18,6 +18,22 @@ namespace VolumetricAsteroids
         private static readonly Dictionary<MapSO, PqsMap> MapCache = new Dictionary<MapSO, PqsMap>();
         private static double[] _vectors;
 
+        /// <summary>Set on a worker running <see cref="Port"/>: a Unity call that only the main thread may make is not a missing port
+        /// but a reason to port on the main thread instead.</summary>
+        [ThreadStatic] public static bool OnWorker;
+
+        /// <summary>Main thread, before a port on a worker: loads every map the mods hold (Kopernicus loads its maps on first use),
+        /// and the lazily read tables (noise vectors, MapSO patches), so the worker only reads managed memory.</summary>
+        public static void Touch(PQS pqs)
+        {
+            Vectors();
+            foreach (PQSMod m in PlanetStack.Mods(pqs))
+                for (Type t = m.GetType(); t != null && t != typeof(PQSMod); t = t.BaseType)
+                    foreach (FieldInfo f in t.GetFields(Any | BindingFlags.DeclaredOnly))
+                        if (typeof(MapSO).IsAssignableFrom(f.FieldType) && f.GetValue(m) is MapSO map && map != null)
+                            try { map.GetPixelFloat(0.5, 0.5); Mode(map); } catch (Exception e) { Debug.Log("[VolumetricAsteroids] map " + map.name + " of " + m.GetType().Name + ": " + e.Message); }
+        }
+
         /// <summary>Mods that change nothing a vertex carries to us (bookkeeping, loading, ROC spawning).</summary>
         private static readonly HashSet<string> Inert = new HashSet<string> { "PQSMod_OnDemandHandler", "PQSROCControl" };
 
@@ -73,12 +89,14 @@ namespace VolumetricAsteroids
         public static PqsMap HeightMap(MapSO m)
         {
             if (m == null) throw new NotSupportedException("no map");
-            if (MapCache.TryGetValue(m, out PqsMap c) && c.Channels == 1) return c;
+            lock (MapCache) if (MapCache.TryGetValue(m, out PqsMap c) && c.Channels == 1) return c;
             int w = m.Width, h = m.Height, bpp = F<int>(m, "_bpp");
             m.GetPixelFloat(0.5, 0.5); // Kopernicus loads its maps on first use
             var px = new float[w * h];
             for (int y = 0, i = 0; y < h; y++) for (int x = 0; x < w; x++, i++) px[i] = bpp == 1 ? m.GreyFloat(x, y) : m.GetPixelFloat(x, y);
-            return MapCache[m] = new PqsMap(w, h, 1, px, Mode(m));
+            var r = new PqsMap(w, h, 1, px, Mode(m));
+            lock (MapCache) MapCache[m] = r;
+            return r;
         }
 
         public static PqsMap ColorMap(MapSO m)
@@ -98,7 +116,7 @@ namespace VolumetricAsteroids
         /// the patched arithmetic unless every such prefix leaves it alone.</summary>
         private static PqsMap.CoordMode Mode(MapSO m)
         {
-            if (_wrapPatches == null)
+            lock (MapCache) if (_wrapPatches == null)
             {
                 _wrapPatches = new List<Type>();
                 MethodInfo target = typeof(MapSO).GetMethod("ConstructBilinearCoords", Any, null, new[] { typeof(double), typeof(double) }, null);
@@ -363,6 +381,7 @@ namespace VolumetricAsteroids
             {
                 try { mods.Add(Mod(m, sphere)); }
                 catch (NotSupportedException e) { missing.Add(m.GetType().Name + " (" + e.Message + ")"); }
+                catch (UnityException) when (OnWorker) { throw; }
                 catch (Exception e) { missing.Add(m.GetType().Name + " (" + e.GetType().Name + ": " + e.Message + ")"); }
             }
             if (missing.Count > 0) { why = "unported: " + string.Join(", ", missing.Distinct().ToArray()); return null; }
@@ -387,6 +406,6 @@ namespace VolumetricAsteroids
         }
 
         /// <summary>Drops cached map copies (scene change).</summary>
-        public static void Forget() => MapCache.Clear();
+        public static void Forget() { lock (MapCache) MapCache.Clear(); }
     }
 }

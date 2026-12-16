@@ -73,6 +73,12 @@ namespace VolumetricAsteroids
         public static PqsStack Stack(PQS pqs, out string why)
         {
             if (Ported.TryGetValue(pqs, out PqsStack s)) { Why.TryGetValue(pqs, out why); return s; }
+            // a port already running on a worker: wait for it (only a scene load asks before it is done, behind its loading picture)
+            if (Porting.TryGetValue(pqs, out PortJob job))
+            {
+                using (MainClock.Use("port wait", true)) while (!job.Done) System.Threading.Thread.Sleep(1);
+                if (Adopt(pqs, job)) { Why.TryGetValue(pqs, out why); return Ported[pqs]; }
+            }
             CelestialBody b = pqs.GetComponentInParent<CelestialBody>();
             why = b != null && b.pqsController != pqs ? "not the body's terrain sphere" : Planets.Exempt(b);
             if (why == null)
@@ -82,12 +88,90 @@ namespace VolumetricAsteroids
                 using (MainClock.Use("port", true)) s = PlanetPort.Port(pqs, out why);
                 PortMs[pqs] = w.Elapsed.TotalMilliseconds;
             }
+            Record(pqs, s, why, "main thread");
+            return s;
+        }
+
+        /// <summary>Tests: ports made on the main thread at the SOI change (the old way), and forgetting a port.</summary>
+        public static bool TestSyncPorts;
+        public static void TestForget(PQS pqs) { Ported.Remove(pqs); Why.Remove(pqs); PortMs.Remove(pqs); PlanetPort.Forget(); }
+
+        private sealed class PortJob { public PqsStack S; public string Why; public double Ms; public Exception Error; public volatile bool Done; }
+        private static readonly Dictionary<PQS, PortJob> Porting = new Dictionary<PQS, PortJob>();
+
+        /// <summary>Whether a port is running on a worker now.</summary>
+        public static bool PortBusy { get { foreach (var j in Porting.Values) if (!j.Done) return true; return false; } }
+
+        /// <summary>Whether the sphere's port is known (made, or found impossible); takes a finished worker port. Main thread.</summary>
+        public static bool Ready(PQS pqs)
+        {
+            if (pqs == null || Ported.ContainsKey(pqs)) return true;
+            return Porting.TryGetValue(pqs, out PortJob job) && job.Done && Adopt(pqs, job);
+        }
+
+        /// <summary>
+        /// Ports a replaced body's terrain sphere on a worker, ahead of its first visit (an SOI change would otherwise port it on the
+        /// main thread, hundreds of ms in flight). The main thread sets the mods up and loads their maps (cheap); the worker reads
+        /// the maps' pixels and samples the height bound. False if there is nothing to do or a port is already running.
+        /// </summary>
+        public static bool PortAhead(CelestialBody b)
+        {
+            if (b == null || b.pqsController == null || Planets.Exempt(b) != null) return false;
+            PQS pqs = b.pqsController;
+            if (Ported.ContainsKey(pqs) || Porting.ContainsKey(pqs)) return false;
+            var w = Stopwatch.StartNew();
+            using (MainClock.Use("port touch", true))
+            {
+                try { Prepare(pqs); PlanetPort.Touch(pqs); }
+                catch (Exception e) { Debug.LogException(e); return false; }
+            }
+            double touch = w.Elapsed.TotalMilliseconds;
+            var job = new PortJob();
+            Porting[pqs] = job;
+            WorkQueue.Add(() =>
+            {
+                var t = Stopwatch.StartNew();
+                PlanetPort.OnWorker = true;
+                try { job.S = PlanetPort.Port(pqs, out job.Why); }
+                catch (Exception e) { job.Error = e; }
+                finally { PlanetPort.OnWorker = false; job.Ms = t.Elapsed.TotalMilliseconds; job.Done = true; }
+            });
+            Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + ": port started on a worker (main thread " + touch.ToString("F1") + " ms)");
+            return true;
+        }
+
+        /// <summary>Takes a finished worker port; one that failed on a Unity call ports on the main thread instead (false).</summary>
+        private static bool Adopt(PQS pqs, PortJob job)
+        {
+            Porting.Remove(pqs);
+            if (job.Error != null)
+            {
+                Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + ": worker port failed (" + job.Error.GetType().Name + ": " + job.Error.Message + "), ported on the main thread");
+                return false;
+            }
+            PortMs[pqs] = job.Ms;
+            Record(pqs, job.S, job.Why, "a worker");
+            return true;
+        }
+
+        private static void Record(PQS pqs, PqsStack s, string why, string where)
+        {
             bool wasOff = Flight && Settings.Planets && Pending(pqs);
             Ported[pqs] = s; Why[pqs] = why;
             // shut while it waited for its port, which failed: the body keeps stock's terrain, so its sphere may start again
             if (s == null && wasOff) { pqs.isDisabled = false; Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + ": port failed, stock terrain allowed to start"); }
-            Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + (s != null ? ": ours, stock PQS stays off in flight" : ": stock (" + why + ")") + (PortMs.TryGetValue(pqs, out double pm) ? ", ported in " + pm.ToString("F0") + " ms" : ""));
-            return s;
+            Debug.Log("[VolumetricAsteroids] sphere " + pqs.name + (s != null ? ": ours, stock PQS stays off in flight" : ": stock (" + why + ")") + (PortMs.TryGetValue(pqs, out double pm) ? ", ported in " + pm.ToString("F0") + " ms on " + where : ""));
+        }
+
+        /// <summary>Puts stock's loading picture up in flight (a body entered before its port is done); taken down by
+        /// <see cref="ReleaseMask"/> once <see cref="Holding"/> lets it.</summary>
+        public static bool ShowMask()
+        {
+            var inst = typeof(LoadingBufferMask).GetField("Instance", BindingFlags.NonPublic | BindingFlags.Static)?.GetValue(null);
+            MethodInfo show = typeof(LoadingBufferMask).GetMethod("Show", Any, null, Type.EmptyTypes, null);
+            if (inst == null || show == null) return false;
+            show.Invoke(inst, null);
+            return true;
         }
 
         /// <summary>A body's ocean (a child sphere of its terrain sphere): its mods set up and ported, never started; null and why if

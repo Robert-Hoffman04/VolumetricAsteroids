@@ -142,7 +142,9 @@ namespace VolumetricAsteroids
         /// loaded vessel, yet. Never longer than a minute.</summary>
         private bool Holding()
         {
-            if (!Settings.Planets || Time.realtimeSinceStartup - _start > 180) return false;
+            if (!Settings.Planets) return false;
+            if (NearWaiting() || (_covered && _waitBody == null && Time.realtimeSinceStartup - _waitSince < 30 && Body != null && (Surface == null || !Surface.Ready || Collision == null || !Collision.ReadyAroundVessels()))) return true;
+            if (Time.realtimeSinceStartup - _start > 180) return false;
             if (FlightGlobals.ActiveVessel == null) return true;
             if (Planets.Exempt(FlightGlobals.ActiveVessel.mainBody) != null || PlanetSphere.Stack(FlightGlobals.ActiveVessel.mainBody.pqsController, out _) == null) return false;
             string wait = Body != FlightGlobals.ActiveVessel.mainBody ? "body" : Surface == null || !Surface.Ready ? "surface" : Collision == null || !Collision.ReadyAroundVessels() ? "colliders" : null;
@@ -206,7 +208,62 @@ namespace VolumetricAsteroids
             }
         }
 
-        private void OnBody(GameEvents.FromToAction<CelestialBody, CelestialBody> a) { using (MainClock.Use("planet build")) Build(a.to); }
+        private void OnBody(GameEvents.FromToAction<CelestialBody, CelestialBody> a)
+        {
+            _waitBody = null;
+            // a body whose port is not made yet (an SOI change in flight): port it on a worker, build when it is done
+            if (!PlanetSphere.TestSyncPorts && a.to != null && a.to.pqsController != null && Planets.Exempt(a.to) == null && !PlanetSphere.Ready(a.to.pqsController))
+            {
+                Clear();
+                PlanetSphere.PortAhead(a.to);
+                _waitBody = a.to; _waitSince = Time.realtimeSinceStartup;
+                Debug.Log("[VolumetricAsteroids] planet " + a.to.bodyName + ": waiting for its port before building");
+                return;
+            }
+            using (MainClock.Use("planet build")) Build(a.to);
+        }
+
+        /// <summary>Tests: no port ahead of an SOI change.</summary>
+        public static bool TestNoAhead;
+        private CelestialBody _waitBody;
+        private float _waitSince, _aheadCheck;
+        private bool _covered;
+
+        /// <summary>The vessel is close enough to the body waiting for its port to see or touch its ground: it stays behind the
+        /// loading picture until the port is done (stock's terrain stays off, and our ground is not there yet).</summary>
+        private bool NearWaiting()
+        {
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (_waitBody == null || v == null || v.mainBody != _waitBody) return false;
+            return v.altitude < _waitBody.pqsController.radiusMax - _waitBody.Radius + 50000;
+        }
+
+        /// <summary>Main thread, each frame: build a body whose port finished; port ahead, on a worker, the bodies the active
+        /// vessel's planned orbit enters, then the bodies next to its own (lowest priority: only once the ground is shown).</summary>
+        private void Waiting()
+        {
+            if (_waitBody != null)
+            {
+                if (NearWaiting() && !_covered) _covered = PlanetSphere.ShowMask();
+                if (!PlanetSphere.Ready(_waitBody.pqsController)) return;
+                CelestialBody b = _waitBody;
+                _waitBody = null;
+                Debug.Log("[VolumetricAsteroids] planet " + b.bodyName + ": port done " + ((Time.realtimeSinceStartup - _waitSince) * 1000).ToString("F0") + " ms after the SOI change, building");
+                if (FlightGlobals.ActiveVessel != null && FlightGlobals.ActiveVessel.mainBody == b) using (MainClock.Use("planet build")) Build(b);
+                return;
+            }
+            // the cover goes once our ground and colliders are there (at most 30 s after the SOI change)
+            if (_covered && (Time.realtimeSinceStartup - _waitSince > 30 || Body == null || (Surface != null && Surface.Ready && Collision != null && Collision.ReadyAroundVessels()))) { _covered = false; PlanetSphere.ReleaseMask(); }
+            if (ShownAt < 0 || TestNoAhead || PlanetSphere.TestSyncPorts || PlanetSphere.PortBusy || Time.realtimeSinceStartup - _aheadCheck < 1f) return;
+            _aheadCheck = Time.realtimeSinceStartup;
+            Vessel v = FlightGlobals.ActiveVessel;
+            if (v == null || v.orbit == null) return;
+            for (Orbit o = v.orbit.nextPatch; o != null && o.activePatch; o = o.nextPatch) if (PlanetSphere.PortAhead(o.referenceBody)) return;
+            CelestialBody here = v.mainBody;
+            if (here == null) return;
+            if (PlanetSphere.PortAhead(here.referenceBody)) return;
+            foreach (CelestialBody c in here.orbitingBodies) if (PlanetSphere.PortAhead(c)) return;
+        }
 
         /// <summary>Starts our terrain, colliders and sites on a body; clears what was there. False if it keeps stock's.</summary>
         public bool Build(CelestialBody b)
@@ -378,6 +435,7 @@ namespace VolumetricAsteroids
 
         private void Update()
         {
+            if (Settings.Planets && FlightGlobals.ready) using (MainClock.Use("port ahead")) Waiting();
             if (Body == null) return;
             using (MainClock.Use("terrain update")) Tick();
         }
