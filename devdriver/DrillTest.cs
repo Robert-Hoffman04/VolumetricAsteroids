@@ -23,6 +23,7 @@ namespace VolumetricAsteroidsDev
             float tipBelowRoot = Vector3.Dot(d.rootPart.transform.position - head.position, d.rootPart.transform.up);
             Place(d, _mouth + _outward * (tipBelowRoot + 0.7f), _outward, Vector3.zero, 0.3);
             yield return Steps(25);
+            yield return PartSideShots(d, dp, "G-part");
             double share = _m.Share;
             drill.StartCutting();
             Check(drill.running && drill.Events["StopCutting"].active, "G started from its event, status " + drill.status);
@@ -107,6 +108,7 @@ namespace VolumetricAsteroidsDev
             float tipBelowRoot = Vector3.Dot(d.rootPart.transform.position - head.position, d.rootPart.transform.up);
             Place(d, _mouth + _outward * (tipBelowRoot + 3.5f), _outward, Vector3.zero, 0.3);
             yield return Steps(25);
+            yield return PartSideShots(d, dp, "G-part");
             double share = _m.Share;
             drill.StartCutting();
             float started = Time.time, deepest = 0;

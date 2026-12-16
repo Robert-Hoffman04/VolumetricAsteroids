@@ -12,6 +12,35 @@ namespace VolumetricAsteroidsDev
     // Every few metres the cut pauses and the shown set is compared with a fresh build of every piece the rock should have.
     public sealed partial class PhysicsSpike
     {
+        /// <summary>The game's camera on the craft from the side, pulled back so the drill part fills much of the frame, before it touches the rock.</summary>
+        private IEnumerator PartSideShots(Vessel d, Part dp, string tag)
+        {
+            if (d == null || dp == null) yield break;
+            Vessel was = FlightGlobals.ActiveVessel;
+            FlightGlobals.ForceSetActiveVessel(d);
+            yield return Steps(20);
+            FlightCamera cam = FlightCamera.fetch;
+            FlightCamera.SetTarget(dp);
+            try
+            {
+                float size = 1;
+                foreach (Renderer r in dp.GetComponentsInChildren<Renderer>()) size = Mathf.Max(size, r.bounds.size.magnitude);
+                GameEvents.onHideUI.Fire();
+                foreach (int a in new[] { 0, 120, 240 })
+                {
+                    cam.SetDistance(size * 1.8f);
+                    FlightCamera.CamHdg = a * Mathf.Deg2Rad;
+                    FlightCamera.CamPitch = 0.15f;
+                    for (int i = 0; i < 30; i++) yield return null;
+                    Trace("NOTE " + tag + " shot " + a + " deg, part size " + F(size, "F2") + " m");
+                    ScreenCapture.CaptureScreenshot(KSPUtil.ApplicationRootPath + "volasteroids-" + tag + "-" + a + ".png");
+                    yield return null; yield return null;
+                }
+            }
+            finally { GameEvents.onShowUI.Fire(); FlightCamera.SetTarget(was); FlightGlobals.ForceSetActiveVessel(was); }
+            yield return Steps(20);
+        }
+
         private IEnumerator DeepBore()
         {
             yield return Adopt(false);
@@ -27,6 +56,7 @@ namespace VolumetricAsteroidsDev
             float tipBelowRoot = Vector3.Dot(d.rootPart.transform.position - head.position, d.rootPart.transform.up);
             Place(d, _mouth + _outward * (tipBelowRoot + 1.5f), _outward, Vector3.zero, 0.3);
             yield return Steps(40);
+            yield return PartSideShots(d, dp, "Q-part");
             float deepest = -9, next = 5, started = Time.time;
             int bad = 0, sets = 0, seen = s.Swaps;
             drill.StartCutting();
